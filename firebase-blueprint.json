@@ -1,0 +1,601 @@
+{
+  "entities": {
+    "UserCreator": {
+      "title": "UserCreator",
+      "description": "Creator profile, subscriber stats, watch-hours, monetization eligibility, and automated AdSense/AdMob balance & payout status",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the creator" },
+        "displayName": { "type": "string", "description": "Public creator channel display name" },
+        "handle": { "type": "string", "description": "Creator handle starting with @" },
+        "avatarInitials": { "type": "string", "description": "1-3 character initials fallback" },
+        "avatarColorHex": { "type": "integer", "description": "ARGB color value for creator badge" },
+        "bio": { "type": "string", "description": "Optional creator channel bio/about text (max 500 chars)" },
+        "avatarPhotoUri": { "type": "string", "description": "Optional profile photo URI or URL" },
+        "coverPhotoUri": { "type": "string", "description": "Optional channel cover banner photo URI or URL" },
+        "subscriberCount": { "type": "integer", "description": "Total channel subscriber count" },
+        "totalViews": { "type": "integer", "description": "Combined views across videos and shorts" },
+        "shortsViews": { "type": "integer", "description": "Cumulative Shorts view count (100,000 required for Shorts monetization)" },
+        "watchHours": { "type": "number", "description": "Cumulative Long-Format watch hours (2,000 required for Long-Format monetization)" },
+        "shortsMonetized": { "type": "boolean", "description": "True when subscriberCount >= 500, totalViews/shortsViews >= 100000, and one-time monetization setup is APPROVED (70% creator / 30% platform split)" },
+        "longFormatMonetized": { "type": "boolean", "description": "True automatically when subscriberCount >= 1000 and watchHours >= 2000 (65% creator / 35% platform split)" },
+        "publicCreator": { "type": "boolean", "description": "Whether this creator profile is discoverable in the public Vizmo creator directory" },
+        "monetizationSetupCompleted": { "type": "boolean", "description": "True once the creator submits the one-time Monetization, Bank, PAN & Address setup form" },
+        "monetizationSetupStatus": { "type": "string", "enum": ["NOT_SUBMITTED", "PENDING", "APPROVED", "REJECTED"], "description": "Verification state reviewed in Vizmo Master" },
+        "streetAddress": { "type": "string", "description": "Creator street/village/house address" },
+        "cityDistrict": { "type": "string", "description": "Creator city or district" },
+        "state": { "type": "string", "description": "Creator state" },
+        "pinCode": { "type": "string", "description": "6-digit Indian PIN code" },
+        "contactPhone": { "type": "string", "description": "10-digit contact phone number" },
+        "fullAddress": { "type": "string", "description": "Formatted full address synced for KYC and administration" },
+        "creatorBalanceUsd": { "type": "number", "description": "Unpaid accrued creator share awaiting $50 USD minimum payout" },
+        "lifetimeCreatorEarningsUsd": { "type": "number", "description": "Cumulative lifetime creator ad share accrued across Shorts (70%) and Long-format (65%)" },
+        "totalPaidOutUsd": { "type": "number", "description": "Cumulative payouts settled" },
+        "adSenseProfileStatus": { "type": "string", "description": "Linked payout readiness status" },
+        "payoutThresholdUsd": { "type": "number", "description": "Minimum payout threshold ($50 USD)" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "handle",
+        "avatarInitials",
+        "avatarColorHex",
+        "subscriberCount",
+        "totalViews",
+        "shortsViews",
+        "watchHours",
+        "shortsMonetized",
+        "longFormatMonetized",
+        "publicCreator",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserLibraryState": {
+      "title": "UserLibraryState",
+      "description": "Authenticated user subscriptions, likes, watch later, and watch history",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "subscribedChannelIds": { "type": "array", "description": "Subscribed creator IDs" },
+        "likedVideoIds": { "type": "array", "description": "Liked video IDs" },
+        "dislikedVideoIds": { "type": "array", "description": "Disliked video IDs" },
+        "watchLaterIds": { "type": "array", "description": "Saved Watch Later video IDs" },
+        "likedShortIds": { "type": "array", "description": "Liked Shorts IDs" },
+        "historyVideoIds": { "type": "array", "description": "Recent watch history video IDs" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" }
+      },
+      "required": [
+        "userId",
+        "subscribedChannelIds",
+        "likedVideoIds",
+        "dislikedVideoIds",
+        "watchLaterIds",
+        "likedShortIds",
+        "historyVideoIds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CreatorPayout": {
+      "title": "CreatorPayout",
+      "description": "Automated Google AdSense/AdMob payout settlement record triggered once creator balance >= $50 USD",
+      "type": "object",
+      "properties": {
+        "payoutId": { "type": "string" },
+        "userId": { "type": "string" },
+        "amountUsd": { "type": "number", "description": "Payout amount (>= 50.0 USD)" },
+        "paymentMethod": { "type": "string", "enum": ["GOOGLE_ADSENSE_ADMOB"] },
+        "linkedEmail": { "type": "string" },
+        "status": { "type": "string", "enum": ["AUTO_COMPLETED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["payoutId", "userId", "amountUsd", "paymentMethod", "linkedEmail", "status", "createdAt", "updatedAt"]
+    },
+    "RevenueLedgerEntry": {
+      "title": "RevenueLedgerEntry",
+      "description": "Immutable ad revenue split audit entry recording 70/30 Shorts, 65/35 Long-format, or 100% pre-monetization platform AdMob routing",
+      "type": "object",
+      "properties": {
+        "entryId": { "type": "string" },
+        "videoId": { "type": "string" },
+        "creatorId": { "type": "string" },
+        "viewerUserId": { "type": "string" },
+        "formatType": { "type": "string", "enum": ["LONG_FORMAT", "SHORTS"] },
+        "beneficiary": { "type": "string", "enum": ["CREATOR_PARTNER", "PLATFORM_ADMOB"] },
+        "creatorSharePercent": { "type": "integer", "description": "70 for eligible Shorts, 65 for eligible Long-format, 0 pre-monetization" },
+        "platformSharePercent": { "type": "integer", "description": "30 for eligible Shorts, 35 for eligible Long-format, 100 pre-monetization" },
+        "grossRevenueUsd": { "type": "number" },
+        "creatorRevenueUsd": { "type": "number" },
+        "platformRevenueUsd": { "type": "number" },
+        "adUnitType": { "type": "string", "enum": ["BANNER", "INTERSTITIAL"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "entryId",
+        "videoId",
+        "creatorId",
+        "viewerUserId",
+        "formatType",
+        "beneficiary",
+        "creatorSharePercent",
+        "platformSharePercent",
+        "grossRevenueUsd",
+        "creatorRevenueUsd",
+        "platformRevenueUsd",
+        "adUnitType",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VideoRecord": {
+      "title": "VideoRecord",
+      "description": "Streaming video or Short stored in Firestore with view count and format type",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the uploader/record owner" },
+        "creatorId": { "type": "string", "description": "Channel or creator identifier" },
+        "creatorName": { "type": "string", "description": "Creator display name" },
+        "creatorHandle": { "type": "string", "description": "Creator handle" },
+        "creatorAvatarColorHex": { "type": "integer", "description": "Creator avatar ARGB color" },
+        "title": { "type": "string", "description": "Video or Short title" },
+        "description": { "type": "string", "description": "Video description or Shorts caption" },
+        "videoUrl": { "type": "string", "description": "Primary streaming URL or watch URL" },
+        "fallbackStreamUrl": { "type": "string", "description": "Fallback direct MP4 stream URL" },
+        "youtubeVideoId": { "type": "string", "description": "Optional YouTube embed video ID" },
+        "thumbnailUrl": { "type": "string", "description": "Optional thumbnail URL" },
+        "formatType": { "type": "string", "enum": ["LONG_FORMAT", "SHORTS"], "description": "Format type for monetization & ad threshold calculation" },
+        "category": { "type": "string", "description": "Category enum name" },
+        "visibility": { "type": "string", "enum": ["PUBLIC", "PRIVATE"], "description": "Feed visibility" },
+        "viewCount": { "type": "integer", "description": "Current view count driving AdMob threshold (>=200 long-format, >=500 shorts)" },
+        "watchSeconds": { "type": "integer", "description": "Accumulated watch seconds" },
+        "baseLikesCount": { "type": "integer", "description": "Likes count" },
+        "durationLabel": { "type": "string", "description": "Formatted duration label or LIVE" },
+        "liveStream": { "type": "boolean", "description": "Whether video is currently live" },
+        "subtitleBadge": { "type": "string", "description": "Optional badge label" },
+        "location": { "type": "string", "description": "Optional shooting or geographic location tag" },
+        "uploadCategory": { "type": "string", "description": "Creator upload category label" },
+        "originalFileName": { "type": "string", "description": "Original device video file display name" },
+        "originalUpload": { "type": "boolean", "description": "True for direct original creator uploads (no external URL embeds)" },
+        "keywords": { "type": "array", "description": "Searchable keyword tags" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" }
+      },
+      "required": [
+        "userId",
+        "creatorId",
+        "creatorName",
+        "creatorHandle",
+        "creatorAvatarColorHex",
+        "title",
+        "description",
+        "videoUrl",
+        "fallbackStreamUrl",
+        "formatType",
+        "category",
+        "visibility",
+        "viewCount",
+        "watchSeconds",
+        "baseLikesCount",
+        "durationLabel",
+        "liveStream",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VideoEngagement": {
+      "title": "VideoEngagement",
+      "description": "Shared real-time like, dislike, and comment counters for a video",
+      "type": "object",
+      "properties": {
+        "videoId": { "type": "string", "description": "Video identifier" },
+        "likesCount": { "type": "integer", "description": "Real-time like count" },
+        "dislikesCount": { "type": "integer", "description": "Real-time dislike count" },
+        "commentsCount": { "type": "integer", "description": "Real-time comment count" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["videoId", "likesCount", "dislikesCount", "commentsCount", "createdAt", "updatedAt"]
+    },
+    "VideoComment": {
+      "title": "VideoComment",
+      "description": "User comment on a Vizmo video synced in real time",
+      "type": "object",
+      "properties": {
+        "commentId": { "type": "string" },
+        "videoId": { "type": "string" },
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorInitials": { "type": "string" },
+        "authorColorHex": { "type": "integer" },
+        "text": { "type": "string" },
+        "likesCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["commentId", "videoId", "userId", "authorName", "authorInitials", "authorColorHex", "text", "likesCount", "createdAt", "updatedAt"]
+    },
+    "ChannelStat": {
+      "title": "ChannelStat",
+      "description": "Shared real-time subscriber counter for curated channels",
+      "type": "object",
+      "properties": {
+        "channelId": { "type": "string" },
+        "subscriberCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channelId", "subscriberCount", "createdAt", "updatedAt"]
+    },
+    "UserFcmDevice": {
+      "title": "UserFcmDevice",
+      "description": "FCM device token registration for push delivery",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string" },
+        "userId": { "type": "string" },
+        "fcmToken": { "type": "string" },
+        "platform": { "type": "string", "enum": ["ANDROID"] },
+        "pushEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["deviceId", "userId", "fcmToken", "platform", "pushEnabled", "createdAt", "updatedAt"]
+    },
+    "UserNotification": {
+      "title": "UserNotification",
+      "description": "Real-time push & in-app alert for subscription uploads, likes, comments, subscribers, and milestones",
+      "type": "object",
+      "properties": {
+        "notificationId": { "type": "string" },
+        "recipientUserId": { "type": "string" },
+        "actorUserId": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actorColorHex": { "type": "integer" },
+        "type": { "type": "string", "enum": ["UPLOAD", "LIKE", "COMMENT", "SUBSCRIBER", "MILESTONE"] },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "videoId": { "type": "string" },
+        "channelId": { "type": "string" },
+        "unread": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "notificationId", "recipientUserId", "actorUserId", "actorName",
+        "actorColorHex", "type", "title", "message", "unread", "createdAt", "updatedAt"
+      ]
+    },
+    "CreatorFollowerLink": {
+      "title": "CreatorFollowerLink",
+      "description": "Authenticated subscription link enabling instant upload alert fan-out to followers",
+      "type": "object",
+      "properties": {
+        "linkId": { "type": "string" },
+        "creatorId": { "type": "string" },
+        "followerUserId": { "type": "string" },
+        "followerName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["linkId", "creatorId", "followerUserId", "followerName", "createdAt", "updatedAt"]
+    },
+    "CreatorProfile": {
+      "title": "CreatorProfile",
+      "description": "Public creator channel record synced to the top-level /creators collection",
+      "type": "object",
+      "properties": {
+        "creatorId": { "type": "string" },
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "handle": { "type": "string" },
+        "avatarInitials": { "type": "string" },
+        "avatarColorHex": { "type": "integer" },
+        "bio": { "type": "string" },
+        "avatarPhotoUri": { "type": "string" },
+        "coverPhotoUri": { "type": "string" },
+        "subscriberCount": { "type": "integer" },
+        "totalViews": { "type": "integer" },
+        "shortsViews": { "type": "integer" },
+        "watchHours": { "type": "number" },
+        "shortsMonetized": { "type": "boolean" },
+        "longFormatMonetized": { "type": "boolean" },
+        "publicCreator": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "creatorId", "userId", "displayName", "handle", "avatarInitials", "avatarColorHex",
+        "subscriberCount", "totalViews", "shortsViews", "watchHours",
+        "shortsMonetized", "longFormatMonetized", "publicCreator", "createdAt", "updatedAt"
+      ]
+    },
+    "AdReport": {
+      "title": "AdReport",
+      "description": "Immutable AdMob impression and revenue telemetry report written on active video or Shorts playback",
+      "type": "object",
+      "properties": {
+        "reportId": { "type": "string" },
+        "adUnitId": { "type": "string" },
+        "adFormat": { "type": "string" },
+        "surface": { "type": "string", "enum": ["LONG_FORMAT_PLAYER", "SHORTS_VERTICAL_FEED"] },
+        "videoId": { "type": "string" },
+        "creatorId": { "type": "string" },
+        "viewerUserId": { "type": "string" },
+        "formatType": { "type": "string", "enum": ["LONG_FORMAT", "SHORTS"] },
+        "beneficiary": { "type": "string", "enum": ["CREATOR_PARTNER", "PLATFORM_ADMOB"] },
+        "grossRevenueUsd": { "type": "number" },
+        "creatorRevenueUsd": { "type": "number" },
+        "platformRevenueUsd": { "type": "number" },
+        "impressionsCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "reportId", "adUnitId", "adFormat", "surface", "videoId", "creatorId", "viewerUserId",
+        "formatType", "beneficiary", "grossRevenueUsd", "creatorRevenueUsd", "platformRevenueUsd",
+        "impressionsCount", "createdAt", "updatedAt"
+      ]
+    },
+    "CreatorEarnings": {
+      "title": "CreatorEarnings",
+      "description": "Real-time accrued earnings summary per creator across Shorts (70/30) and Long-Format (65/35)",
+      "type": "object",
+      "properties": {
+        "creatorId": { "type": "string" },
+        "userId": { "type": "string" },
+        "balanceUsd": { "type": "number" },
+        "lifetimeEarningsUsd": { "type": "number" },
+        "shortsEarningsUsd": { "type": "number" },
+        "longFormatEarningsUsd": { "type": "number" },
+        "totalPaidOutUsd": { "type": "number" },
+        "payoutThresholdUsd": { "type": "number" },
+        "shortsMonetized": { "type": "boolean" },
+        "longFormatMonetized": { "type": "boolean" },
+        "adSenseProfileStatus": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "creatorId", "userId", "balanceUsd", "lifetimeEarningsUsd", "shortsEarningsUsd",
+        "longFormatEarningsUsd", "totalPaidOutUsd", "payoutThresholdUsd",
+        "shortsMonetized", "longFormatMonetized", "adSenseProfileStatus", "createdAt", "updatedAt"
+      ]
+    },
+    "PayoutRequest": {
+      "title": "PayoutRequest",
+      "description": "Creator payout request created once balance reaches the $50 USD threshold, synced to Vizmo Master",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string" },
+        "userId": { "type": "string" },
+        "creatorId": { "type": "string" },
+        "creatorName": { "type": "string" },
+        "creatorHandle": { "type": "string" },
+        "amountUsd": { "type": "number" },
+        "transferAmountUsd": { "type": "number" },
+        "shortsSplitPercent": { "type": "integer" },
+        "longSplitPercent": { "type": "integer" },
+        "paymentMethod": { "type": "string", "enum": ["BANK_TRANSFER_NEFT_IMPS", "GOOGLE_ADSENSE_ADMOB"] },
+        "linkedEmail": { "type": "string" },
+        "accountHolderName": { "type": "string" },
+        "bankName": { "type": "string" },
+        "ifscCode": { "type": "string" },
+        "maskedAccountNumber": { "type": "string" },
+        "panNumber": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "PAID", "AUTO_COMPLETED", "REJECTED"] },
+        "transactionRef": { "type": "string" },
+        "reviewNotes": { "type": "string" },
+        "processedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requestId", "userId", "creatorId", "amountUsd", "paymentMethod", "linkedEmail", "status", "createdAt", "updatedAt"]
+    },
+    "PayoutTransaction": {
+      "title": "PayoutTransaction",
+      "description": "Completed payout transaction settlement record linked to a payout request",
+      "type": "object",
+      "properties": {
+        "transactionId": { "type": "string" },
+        "requestId": { "type": "string" },
+        "userId": { "type": "string" },
+        "creatorId": { "type": "string" },
+        "amountUsd": { "type": "number" },
+        "transferAmountUsd": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["BANK_TRANSFER_NEFT_IMPS", "GOOGLE_ADSENSE_ADMOB"] },
+        "linkedEmail": { "type": "string" },
+        "status": { "type": "string", "enum": ["PAID", "AUTO_COMPLETED"] },
+        "utrReference": { "type": "string" },
+        "processedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["transactionId", "requestId", "userId", "creatorId", "amountUsd", "paymentMethod", "linkedEmail", "status", "createdAt", "updatedAt"]
+    },
+    "PayoutSettings": {
+      "title": "PayoutSettings",
+      "description": "Private creator Bank, PAN, and Full Address KYC settings stored under /users/{userId}/payoutSettings/default",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "creatorId": { "type": "string" },
+        "accountHolderName": { "type": "string" },
+        "bankName": { "type": "string" },
+        "accountNumber": { "type": "string" },
+        "ifscCode": { "type": "string" },
+        "panNumber": { "type": "string" },
+        "streetAddress": { "type": "string" },
+        "cityDistrict": { "type": "string" },
+        "state": { "type": "string" },
+        "pinCode": { "type": "string" },
+        "contactPhone": { "type": "string" },
+        "fullAddress": { "type": "string" },
+        "kycStatus": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "creatorId", "accountHolderName", "bankName", "accountNumber",
+        "ifscCode", "panNumber", "streetAddress", "cityDistrict", "state",
+        "pinCode", "contactPhone", "fullAddress", "kycStatus", "createdAt", "updatedAt"
+      ]
+    },
+    "MonetizationApplication": {
+      "title": "MonetizationApplication",
+      "description": "One-time creator monetization & KYC application submitted at >= 500 followers and >= 100,000 views for Vizmo Master review",
+      "type": "object",
+      "properties": {
+        "applicationId": { "type": "string" },
+        "userId": { "type": "string" },
+        "creatorId": { "type": "string" },
+        "creatorName": { "type": "string" },
+        "creatorHandle": { "type": "string" },
+        "creatorEmail": { "type": "string" },
+        "subscriberCount": { "type": "integer" },
+        "totalViews": { "type": "integer" },
+        "shortsViews": { "type": "integer" },
+        "watchHours": { "type": "number" },
+        "accountHolderName": { "type": "string" },
+        "bankName": { "type": "string" },
+        "maskedAccountNumber": { "type": "string" },
+        "ifscCode": { "type": "string" },
+        "panNumber": { "type": "string" },
+        "streetAddress": { "type": "string" },
+        "cityDistrict": { "type": "string" },
+        "state": { "type": "string" },
+        "pinCode": { "type": "string" },
+        "contactPhone": { "type": "string" },
+        "fullAddress": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "shortsSplitPercent": { "type": "integer" },
+        "longSplitPercent": { "type": "integer" },
+        "payoutThresholdUsd": { "type": "number" },
+        "reviewNotes": { "type": "string" },
+        "reviewedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "applicationId", "userId", "creatorId", "creatorName", "creatorHandle", "creatorEmail",
+        "subscriberCount", "totalViews", "shortsViews", "watchHours",
+        "accountHolderName", "bankName", "maskedAccountNumber", "ifscCode", "panNumber",
+        "streetAddress", "cityDistrict", "state", "pinCode", "contactPhone", "fullAddress",
+        "status", "createdAt", "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized Vizmo Master admin allowlist document",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "role": { "type": "string" }
+      },
+      "required": ["uid", "role"]
+    },
+    "MilestoneGift": {
+      "title": "MilestoneGift",
+      "description": "Master-admin-only internal creator milestone fulfillment tracking",
+      "type": "object",
+      "properties": {
+        "creatorId": { "type": "string" },
+        "milestoneTier": { "type": "integer" },
+        "status": { "type": "string" }
+      },
+      "required": ["creatorId", "milestoneTier", "status"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserCreator" },
+      "description": "User accounts, profile preferences, address fields, and creator summary metrics"
+    },
+    "/users/{userId}/payoutSettings/{docId}": {
+      "schema": { "$ref": "#/entities/PayoutSettings" },
+      "description": "Private creator Bank, PAN, and Full Address payout KYC settings readable only by owner and Vizmo Master admins"
+    },
+    "/monetization_applications/{applicationId}": {
+      "schema": { "$ref": "#/entities/MonetizationApplication" },
+      "description": "One-time creator monetization KYC applications reviewed in Vizmo Master"
+    },
+    "/admin_users/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Vizmo Master administrator access registry"
+    },
+    "/milestone_gifts/{giftId}": {
+      "schema": { "$ref": "#/entities/MilestoneGift" },
+      "description": "Master-admin-only internal milestone fulfillment records"
+    },
+    "/creator_milestones/{milestoneId}": {
+      "schema": { "$ref": "#/entities/MilestoneGift" },
+      "description": "Master-admin-only internal creator milestone tracking records"
+    },
+    "/creators/{creatorId}": {
+      "schema": { "$ref": "#/entities/CreatorProfile" },
+      "description": "Public creator channels, handles, subscriber counts, watch hours, and monetization status"
+    },
+    "/videos/{videoId}": {
+      "schema": { "$ref": "#/entities/VideoRecord" },
+      "description": "Long-format videos and vertical Shorts with view counts and format metadata"
+    },
+    "/ad_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/AdReport" },
+      "description": "Immutable AdMob impression and revenue telemetry reports for active video and Shorts playback"
+    },
+    "/creator_earnings/{creatorId}": {
+      "schema": { "$ref": "#/entities/CreatorEarnings" },
+      "description": "Real-time accrued creator balance, lifetime earnings, payout readiness, and paid-out totals"
+    },
+    "/revenue_ledger/{entryId}": {
+      "schema": { "$ref": "#/entities/RevenueLedgerEntry" },
+      "description": "Immutable revenue-sharing ledger enforcing 70/30 Shorts, 65/35 Long-format, and 100% pre-monetization platform AdMob rules"
+    },
+    "/payout_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/PayoutRequest" },
+      "description": "Creator payout requests triggered once accrued balance reaches $50 USD"
+    },
+    "/payout_transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/PayoutTransaction" },
+      "description": "Immutable completed payout settlement transactions"
+    },
+    "/users/{userId}/library/{docId}": {
+      "schema": { "$ref": "#/entities/UserLibraryState" },
+      "description": "Authenticated user's private library preferences, subscriptions, likes, and watch history"
+    },
+    "/users/{userId}/payouts/{payoutId}": {
+      "schema": { "$ref": "#/entities/CreatorPayout" },
+      "description": "Creator $50 USD payout settlement history"
+    },
+    "/videoEngagement/{videoId}": {
+      "schema": { "$ref": "#/entities/VideoEngagement" },
+      "description": "Real-time like, dislike, and comment counts per video"
+    },
+    "/videoEngagement/{videoId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/VideoComment" },
+      "description": "Real-time comments thread for a video"
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/UserFcmDevice" },
+      "description": "Owner FCM registration tokens for push alert delivery"
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/UserNotification" },
+      "description": "Owner inbox of real-time subscription upload alerts and creator activity/milestone notifications"
+    },
+    "/creatorFollowerLinks/{linkId}": {
+      "schema": { "$ref": "#/entities/CreatorFollowerLink" },
+      "description": "Creator-to-follower subscription links for instant upload alert fan-out"
+    },
+    "/channelStats/{channelId}": {
+      "schema": { "$ref": "#/entities/ChannelStat" },
+      "description": "Real-time subscriber count for curated channels"
+    }
+  }
+}

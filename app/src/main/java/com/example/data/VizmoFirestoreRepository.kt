@@ -1,0 +1,1966 @@
+package com.example.data
+
+import android.content.Context
+import android.util.Log
+import com.example.R
+import com.example.ads.VizmoAdConfig
+import com.example.data.model.VideoCategory
+import com.example.data.model.VideoFormatType
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.MetadataChanges
+import com.google.firebase.firestore.firestoreSettings
+import com.google.firebase.firestore.persistentCacheSettings
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import java.util.UUID
+import kotlin.math.roundToInt
+
+class VizmoFirestoreRepository(private val appContext: Context) {
+
+    private val db: FirebaseFirestore by lazy {
+        val databaseId = runCatching {
+            appContext.getString(R.string.firestore_database_id).trim()
+        }.getOrDefault("")
+        val instance = if (databaseId.isBlank() || databaseId == "(default)") {
+            FirebaseFirestore.getInstance()
+        } else {
+            FirebaseFirestore.getInstance(databaseId)
+        }
+        instance.apply {
+            firestoreSettings = firestoreSettings {
+                setLocalCacheSettings(persistentCacheSettings {})
+            }
+        }
+    }
+
+    suspend fun ensureUserCreatorInitialized(user: FirebaseUser): Result<Unit> {
+        val uid = user.uid
+        val userDocPath = "users/$uid"
+        val libraryDocPath = "users/$uid/library/state"
+        return try {
+            val userRef = db.collection("users").document(uid)
+            val existingUser = userRef.get().await()
+            if (!existingUser.exists()) {
+                val cleanName = user.displayName?.trim().takeIf { !it.isNullOrBlank() }
+                    ?: user.phoneNumber?.takeLast(4)?.let { "Vizmo User $it" }
+                    ?: "Vizmo Creator"
+                val handleBase = cleanName.lowercase().replace(Regex("[^a-z0-9]"), "").ifBlank { "creator" }
+                val initials = cleanName.split(" ")
+                    .filter { it.isNotBlank() }
+                    .take(2)
+                    .joinToString("") { it.first().uppercaseChar().toString() }
+                    .ifBlank { "VC" }
+                val initialCreator = FirestoreUserCreator(
+                    userId = uid,
+                    displayName = cleanName,
+                    handle = "@${handleBase.take(20)}_vizmo",
+                    avatarInitials = initials,
+                    avatarColorHex = 0xFFFF6600,
+                    bio = "",
+                    avatarPhotoUri = user.photoUrl?.toString()?.take(1000),
+                    coverPhotoUri = null,
+                    subscriberCount = 0L,
+                    totalViews = 0L,
+                    shortsViews = 0L,
+                    watchHours = 0.0,
+                    shortsMonetized = false,
+                    longFormatMonetized = false,
+                    publicCreator = false
+                )
+                userRef.set(initialCreator.toCreateMap()).await()
+            }
+
+            val libraryRef = userRef.collection("library").document("state")
+            val existingLibrary = libraryRef.get().await()
+            if (!existingLibrary.exists()) {
+                val initialLibrary = FirestoreUserLibrary(
+                    userId = uid,
+                    subscribedChannelIds = VizmoSampleCatalog.initialSubscribedChannelIds.toList(),
+                    likedVideoIds = emptyList(),
+                    dislikedVideoIds = emptyList(),
+                    watchLaterIds = listOf("yt_1ZYbU82GVz4", "yt_LXb3EKWsInQ"),
+                    likedShortIds = emptyList(),
+                    historyVideoIds = listOf("yt_4xDzrJKXOOY", "yt_n61ULEU7CO0", "yt_M7lc1UVf-VE")
+                )
+                libraryRef.set(initialLibrary.toCreateMap()).await()
+            }
+
+            val earningsRef = db.collection(VizmoFirestoreCollections.CREATOR_EARNINGS).document(uid)
+            val existingEarnings = runCatching { earningsRef.get().await() }.getOrNull()
+            if (existingEarnings == null || !existingEarnings.exists()) {
+                val initialEarnings = FirestoreCreatorEarnings(
+                    creatorId = uid,
+                    userId = uid,
+                    balanceUsd = 0.0,
+                    lifetimeEarningsUsd = 0.0,
+                    shortsEarningsUsd = 0.0,
+                    longFormatEarningsUsd = 0.0,
+                    totalPaidOutUsd = 0.0,
+                    payoutThresholdUsd = MonetizationEngine.PAYOUT_THRESHOLD_USD,
+                    shortsMonetized = false,
+                    longFormatMonetized = false,
+                    adSenseProfileStatus = "PLATFORM_ADMOB_PRE_ELIGIBILITY"
+                )
+                runCatching { earningsRef.set(initialEarnings.toCreateMap()).await() }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "$userDocPath | $libraryDocPath")
+            Result.failure(e)
+        }
+    }
+
+    fun observeCurrentUser(uid: String): Flow<Result<FirestoreUserCreator?>> {
+        val path = "users/$uid"
+        return db.collection("users").document(uid)
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                val data = snapshot.toObject(
+                    FirestoreUserCreator::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+                Result.success(data)
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.GET, path)
+                emit(Result.failure(exception))
+            }
+    }
+
+    fun observeUserLibrary(uid: String): Flow<Result<FirestoreUserLibrary?>> {
+        val path = "users/$uid/library/state"
+        return db.collection("users").document(uid)
+            .collection("library").document("state")
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                val data = snapshot.toObject(
+                    FirestoreUserLibrary::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+                Result.success(data)
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.GET, path)
+                emit(Result.failure(exception))
+            }
+    }
+
+    fun observePublicCreators(): Flow<Result<List<FirestoreUserCreator>>> {
+        val creatorsFlow = db.collection(VizmoFirestoreCollections.CREATORS)
+            .whereEqualTo("publicCreator", true)
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                val items = snapshot.documents.mapNotNull { doc ->
+                    doc.toObject(
+                        FirestoreCreatorProfile::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )?.toUserCreator()
+                }
+                Result.success(items)
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.LIST, VizmoFirestoreCollections.CREATORS)
+                emit(Result.success(emptyList()))
+            }
+
+        val usersFlow = db.collection(VizmoFirestoreCollections.USERS)
+            .whereEqualTo("publicCreator", true)
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                val items = snapshot.documents.mapNotNull { doc ->
+                    doc.toObject(
+                        FirestoreUserCreator::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                Result.success(items)
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.LIST, VizmoFirestoreCollections.USERS)
+                emit(Result.failure(exception))
+            }
+
+        return combine(creatorsFlow, usersFlow) { creatorsRes, usersRes ->
+            val fromCreators = creatorsRes.getOrNull().orEmpty()
+            val fromUsers = usersRes.getOrNull().orEmpty()
+            if (fromCreators.isEmpty() && usersRes.isFailure) {
+                usersRes
+            } else {
+                Result.success((fromCreators + fromUsers).distinctBy { it.userId.ifBlank { it.id } })
+            }
+        }
+    }
+
+    fun observeCreatorEarnings(uid: String): Flow<Result<FirestoreCreatorEarnings?>> {
+        val cleanUid = sanitizeId(uid)
+        val path = "${VizmoFirestoreCollections.CREATOR_EARNINGS}/$cleanUid"
+        return db.collection(VizmoFirestoreCollections.CREATOR_EARNINGS).document(cleanUid)
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                val data = snapshot.toObject(
+                    FirestoreCreatorEarnings::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+                Result.success(data)
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.GET, path)
+                emit(Result.failure(exception))
+            }
+    }
+
+    fun observeCreatorAdReports(uid: String): Flow<Result<List<FirestoreAdReport>>> {
+        val cleanUid = sanitizeId(uid)
+        val path = VizmoFirestoreCollections.AD_REPORTS
+        return db.collection(VizmoFirestoreCollections.AD_REPORTS)
+            .whereEqualTo("creatorId", cleanUid)
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                val reports = snapshot.documents.mapNotNull { doc ->
+                    doc.toObject(
+                        FirestoreAdReport::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                Result.success(reports)
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.LIST, path)
+                emit(Result.failure(exception))
+            }
+    }
+
+    fun observePayoutSettings(uid: String): Flow<Result<FirestorePayoutSettings?>> {
+        val cleanUid = sanitizeId(uid)
+        val path = "${VizmoFirestoreCollections.USERS}/$cleanUid/${VizmoFirestoreCollections.PAYOUT_SETTINGS_SUBCOLLECTION}/${VizmoFirestoreCollections.PAYOUT_SETTINGS_DOC_ID}"
+        return db.collection(VizmoFirestoreCollections.USERS).document(cleanUid)
+            .collection(VizmoFirestoreCollections.PAYOUT_SETTINGS_SUBCOLLECTION)
+            .document(VizmoFirestoreCollections.PAYOUT_SETTINGS_DOC_ID)
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                val data = snapshot.toObject(
+                    FirestorePayoutSettings::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+                Result.success(data)
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.GET, path)
+                emit(Result.failure(exception))
+            }
+    }
+
+    fun observeMonetizationApplication(uid: String): Flow<Result<FirestoreMonetizationApplication?>> {
+        val cleanUid = sanitizeId(uid)
+        val path = "${VizmoFirestoreCollections.MONETIZATION_APPLICATIONS}/$cleanUid"
+        return db.collection(VizmoFirestoreCollections.MONETIZATION_APPLICATIONS).document(cleanUid)
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                val data = snapshot.toObject(
+                    FirestoreMonetizationApplication::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+                Result.success(data)
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.GET, path)
+                emit(Result.failure(exception))
+            }
+    }
+
+    suspend fun submitMonetizationSetupAndKyc(
+        uid: String,
+        creatorName: String,
+        creatorHandle: String,
+        creatorEmail: String,
+        subscriberCount: Long,
+        totalViews: Long,
+        shortsViews: Long,
+        watchHours: Double,
+        formInput: MonetizationSetupFormInput
+    ): Result<Unit> {
+        val cleanUid = sanitizeId(uid)
+        val validation = MonetizationFormValidator.validate(formInput)
+        if (!validation.isValid) {
+            return Result.failure(IllegalArgumentException("Please fix all highlighted Bank, PAN, and Address fields before submitting."))
+        }
+        val effectiveTotalViews = maxOf(totalViews, shortsViews)
+        if (!MonetizationEngine.isMonetizationSetupUnlocked(subscriberCount, effectiveTotalViews)) {
+            return Result.failure(
+                IllegalStateException("Monetization setup unlocks at 500 followers and 100,000 total views.")
+            )
+        }
+        val normalizedIfsc = MonetizationFormValidator.normalizeIfsc(formInput.ifscCode)
+        val normalizedPan = MonetizationFormValidator.normalizePan(formInput.panNumber)
+        val normalizedAcc = MonetizationFormValidator.normalizeDigits(formInput.accountNumber, 18)
+        val normalizedPin = MonetizationFormValidator.normalizeDigits(formInput.pinCode, 6)
+        val normalizedPhone = MonetizationFormValidator.normalizeDigits(formInput.contactPhone, 10)
+        val fullAddress = MonetizationFormValidator.formatFullAddress(
+            streetAddress = formInput.streetAddress,
+            cityDistrict = formInput.cityDistrict,
+            state = formInput.state,
+            pinCode = normalizedPin
+        )
+        val maskedAcc = MonetizationFormValidator.maskAccountNumber(normalizedAcc)
+
+        val payoutSettingsPath =
+            "${VizmoFirestoreCollections.USERS}/$cleanUid/${VizmoFirestoreCollections.PAYOUT_SETTINGS_SUBCOLLECTION}/${VizmoFirestoreCollections.PAYOUT_SETTINGS_DOC_ID}"
+        val appPath = "${VizmoFirestoreCollections.MONETIZATION_APPLICATIONS}/$cleanUid"
+
+        return try {
+            val userRef = db.collection(VizmoFirestoreCollections.USERS).document(cleanUid)
+            val payoutSettingsRef = userRef
+                .collection(VizmoFirestoreCollections.PAYOUT_SETTINGS_SUBCOLLECTION)
+                .document(VizmoFirestoreCollections.PAYOUT_SETTINGS_DOC_ID)
+            val appRef = db.collection(VizmoFirestoreCollections.MONETIZATION_APPLICATIONS).document(cleanUid)
+            val creatorRef = db.collection(VizmoFirestoreCollections.CREATORS).document(cleanUid)
+            val earningsRef = db.collection(VizmoFirestoreCollections.CREATOR_EARNINGS).document(cleanUid)
+
+            val payoutSettingsModel = FirestorePayoutSettings(
+                userId = cleanUid,
+                creatorId = cleanUid,
+                accountHolderName = formInput.accountHolderName.trim(),
+                bankName = formInput.bankName.trim(),
+                accountNumber = normalizedAcc,
+                ifscCode = normalizedIfsc,
+                panNumber = normalizedPan,
+                streetAddress = formInput.streetAddress.trim(),
+                cityDistrict = formInput.cityDistrict.trim(),
+                state = formInput.state.trim(),
+                pinCode = normalizedPin,
+                contactPhone = normalizedPhone,
+                fullAddress = fullAddress,
+                kycStatus = "PENDING"
+            )
+            val existingSettings = runCatching { payoutSettingsRef.get().await() }.getOrNull()
+            if (existingSettings != null && existingSettings.exists()) {
+                payoutSettingsRef.update(payoutSettingsModel.toUpdateMap()).await()
+            } else {
+                payoutSettingsRef.set(payoutSettingsModel.toCreateMap()).await()
+            }
+
+            val applicationModel = FirestoreMonetizationApplication(
+                applicationId = cleanUid,
+                userId = cleanUid,
+                creatorId = cleanUid,
+                creatorName = creatorName,
+                creatorHandle = creatorHandle,
+                creatorEmail = creatorEmail,
+                subscriberCount = subscriberCount,
+                totalViews = effectiveTotalViews,
+                shortsViews = shortsViews,
+                watchHours = watchHours,
+                accountHolderName = formInput.accountHolderName.trim(),
+                bankName = formInput.bankName.trim(),
+                maskedAccountNumber = maskedAcc,
+                ifscCode = normalizedIfsc,
+                panNumber = normalizedPan,
+                streetAddress = formInput.streetAddress.trim(),
+                cityDistrict = formInput.cityDistrict.trim(),
+                state = formInput.state.trim(),
+                pinCode = normalizedPin,
+                contactPhone = normalizedPhone,
+                fullAddress = fullAddress,
+                status = "PENDING"
+            )
+            val existingApp = runCatching { appRef.get().await() }.getOrNull()
+            if (existingApp != null && existingApp.exists()) {
+                val resubmissionUpdates = mapOf(
+                    "creatorName" to applicationModel.creatorName.take(80).ifBlank { "Vizmo Creator" },
+                    "creatorHandle" to applicationModel.creatorHandle.take(60).ifBlank { "@vizmo_creator" },
+                    "creatorEmail" to applicationModel.creatorEmail.take(160).ifBlank { "creator@vizmo.app" },
+                    "subscriberCount" to subscriberCount.coerceAtLeast(0L),
+                    "totalViews" to effectiveTotalViews.coerceAtLeast(0L),
+                    "shortsViews" to shortsViews.coerceAtLeast(0L),
+                    "watchHours" to watchHours.coerceAtLeast(0.0),
+                    "accountHolderName" to applicationModel.accountHolderName.take(100),
+                    "bankName" to applicationModel.bankName.take(100),
+                    "maskedAccountNumber" to maskedAcc,
+                    "ifscCode" to normalizedIfsc,
+                    "panNumber" to normalizedPan,
+                    "streetAddress" to applicationModel.streetAddress.take(200),
+                    "cityDistrict" to applicationModel.cityDistrict.take(80),
+                    "state" to applicationModel.state.take(80),
+                    "pinCode" to normalizedPin,
+                    "contactPhone" to normalizedPhone,
+                    "fullAddress" to fullAddress.take(400),
+                    "status" to "PENDING",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                appRef.update(resubmissionUpdates).await()
+            } else {
+                appRef.set(applicationModel.toCreateMap()).await()
+            }
+
+            val profileSyncUpdates = mapOf(
+                "monetizationSetupCompleted" to true,
+                "monetizationSetupStatus" to "PENDING",
+                "streetAddress" to formInput.streetAddress.trim().take(200),
+                "cityDistrict" to formInput.cityDistrict.trim().take(80),
+                "state" to formInput.state.trim().take(80),
+                "pinCode" to normalizedPin,
+                "contactPhone" to normalizedPhone,
+                "fullAddress" to fullAddress.take(400),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            runCatching { userRef.update(profileSyncUpdates).await() }
+
+            val existingCreator = runCatching { creatorRef.get().await() }.getOrNull()
+            if (existingCreator != null && existingCreator.exists()) {
+                runCatching { creatorRef.update(profileSyncUpdates).await() }
+            }
+
+            val existingEarnings = runCatching { earningsRef.get().await() }.getOrNull()
+            if (existingEarnings != null && existingEarnings.exists()) {
+                runCatching {
+                    earningsRef.update(
+                        mapOf(
+                            "monetizationSetupStatus" to "PENDING",
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "$payoutSettingsPath | $appPath")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun submitCreatorPayoutRequest(
+        uid: String,
+        creatorName: String,
+        creatorHandle: String,
+        linkedEmail: String,
+        amountUsd: Double,
+        payoutSettings: FirestorePayoutSettings?
+    ): Result<String> {
+        val cleanUid = sanitizeId(uid)
+        if (!MonetizationEngine.isPayoutThresholdReached(amountUsd)) {
+            return Result.failure(IllegalStateException("Minimum payout threshold is $50.00 USD."))
+        }
+        val suffix = "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}"
+        val requestId = sanitizeId("preq_$suffix")
+        val path = "${VizmoFirestoreCollections.PAYOUT_REQUESTS}/$requestId"
+        return try {
+            val safeAmount = MonetizationEngine.roundMicroUsd(amountUsd)
+                .coerceAtLeast(MonetizationEngine.PAYOUT_THRESHOLD_USD)
+            val requestModel = FirestorePayoutRequest(
+                requestId = requestId,
+                userId = cleanUid,
+                creatorId = cleanUid,
+                creatorName = creatorName,
+                creatorHandle = creatorHandle,
+                amountUsd = safeAmount,
+                transferAmountUsd = safeAmount,
+                shortsSplitPercent = MonetizationEngine.SHORTS_CREATOR_PERCENT,
+                longSplitPercent = MonetizationEngine.LONG_CREATOR_PERCENT,
+                paymentMethod = if (payoutSettings != null) "BANK_TRANSFER_NEFT_IMPS" else "GOOGLE_ADSENSE_ADMOB",
+                linkedEmail = linkedEmail,
+                accountHolderName = payoutSettings?.accountHolderName,
+                bankName = payoutSettings?.bankName,
+                ifscCode = payoutSettings?.ifscCode,
+                maskedAccountNumber = payoutSettings?.accountNumber?.let {
+                    MonetizationFormValidator.maskAccountNumber(it)
+                },
+                panNumber = payoutSettings?.panNumber,
+                status = "PENDING"
+            )
+            db.collection(VizmoFirestoreCollections.PAYOUT_REQUESTS).document(requestId)
+                .set(requestModel.toCreateMap())
+                .await()
+            Result.success(requestId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeCreatorPayoutRequests(uid: String): Flow<Result<List<FirestorePayoutRequest>>> {
+        val cleanUid = sanitizeId(uid)
+        val path = VizmoFirestoreCollections.PAYOUT_REQUESTS
+        return db.collection(VizmoFirestoreCollections.PAYOUT_REQUESTS)
+            .whereEqualTo("userId", cleanUid)
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                val requests = snapshot.documents.mapNotNull { doc ->
+                    doc.toObject(
+                        FirestorePayoutRequest::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                Result.success(requests)
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.LIST, path)
+                emit(Result.failure(exception))
+            }
+    }
+
+    fun observePublicVideos(): Flow<Result<List<FirestoreVideoRecord>>> {
+        val path = "videos"
+        return db.collection("videos")
+            .whereEqualTo("visibility", "PUBLIC")
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                val items = snapshot.documents.mapNotNull { doc ->
+                    doc.toObject(
+                        FirestoreVideoRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                Result.success(items)
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.LIST, path)
+                emit(Result.failure(exception))
+            }
+    }
+
+    fun observeCreatorVideos(uid: String): Flow<Result<List<FirestoreVideoRecord>>> {
+        val path = "videos"
+        return db.collection("videos")
+            .whereEqualTo("userId", uid)
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                val items = snapshot.documents.mapNotNull { doc ->
+                    doc.toObject(
+                        FirestoreVideoRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                Result.success(items)
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.LIST, path)
+                emit(Result.failure(exception))
+            }
+    }
+
+    suspend fun publishVideoRecord(
+        videoId: String,
+        record: FirestoreVideoRecord
+    ): Result<Unit> {
+        val cleanId = videoId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(128)
+        val path = "videos/$cleanId"
+        return try {
+            db.collection("videos").document(cleanId)
+                .set(record.toCreateMap())
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recordViewAndWatchTime(
+        videoId: String,
+        watchDeltaSeconds: Long = 30L
+    ): Result<Unit> {
+        val cleanId = videoId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(128)
+        val path = "videos/$cleanId"
+        return try {
+            val docRef = db.collection("videos").document(cleanId)
+            db.runTransaction { tx ->
+                val snap = tx.get(docRef)
+                if (!snap.exists()) return@runTransaction null
+                val currentViews = snap.getLong("viewCount") ?: 0L
+                val currentWatchSec = snap.getLong("watchSeconds") ?: 0L
+                val clampedDelta = watchDeltaSeconds.coerceIn(0L, 3600L)
+                tx.update(
+                    docRef,
+                    mapOf(
+                        "viewCount" to (currentViews + 1L),
+                        "watchSeconds" to (currentWatchSec + clampedDelta),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                null
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveUserLibraryState(
+        uid: String,
+        subscribedChannelIds: List<String>,
+        likedVideoIds: List<String>,
+        dislikedVideoIds: List<String>,
+        watchLaterIds: List<String>,
+        likedShortIds: List<String>,
+        historyVideoIds: List<String>
+    ): Result<Unit> {
+        val path = "users/$uid/library/state"
+        return try {
+            val ref = db.collection("users").document(uid)
+                .collection("library").document("state")
+            ref.update(
+                mapOf(
+                    "subscribedChannelIds" to subscribedChannelIds.take(250),
+                    "likedVideoIds" to likedVideoIds.take(250),
+                    "dislikedVideoIds" to dislikedVideoIds.take(250),
+                    "watchLaterIds" to watchLaterIds.take(250),
+                    "likedShortIds" to likedShortIds.take(250),
+                    "historyVideoIds" to historyVideoIds.take(250),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun activateCreatorChannel(
+        uid: String,
+        channelName: String,
+        rawHandle: String
+    ): Result<Unit> {
+        val path = "users/$uid"
+        return try {
+            require(uid.isNotBlank()) { "User ID must not be blank" }
+            val cleanName = channelName.trim().take(80).ifBlank { "Vizmo Creator" }
+            val strippedHandle = rawHandle.trim().removePrefix("@")
+                .lowercase()
+                .replace(Regex("[^a-z0-9_.]"), "")
+                .take(40)
+                .ifBlank {
+                    cleanName.lowercase().replace(Regex("[^a-z0-9]"), "").take(20).ifBlank { "creator" }
+                }
+            val finalHandle = "@$strippedHandle".take(60)
+            val initials = cleanName.split(" ")
+                .filter { it.isNotBlank() }
+                .take(2)
+                .joinToString("") { it.first().uppercaseChar().toString() }
+                .ifBlank { "VC" }
+                .take(4)
+
+            val userRef = db.collection(VizmoFirestoreCollections.USERS).document(uid)
+            userRef.update(
+                mapOf(
+                    "displayName" to cleanName,
+                    "handle" to finalHandle,
+                    "avatarInitials" to initials,
+                    "publicCreator" to true,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            val userSnap = runCatching { userRef.get().await() }.getOrNull()
+            val creatorRef = db.collection(VizmoFirestoreCollections.CREATORS).document(uid)
+            val existingCreator = runCatching { creatorRef.get().await() }.getOrNull()
+            if (existingCreator != null && existingCreator.exists()) {
+                runCatching {
+                    creatorRef.update(
+                        mapOf(
+                            "displayName" to cleanName,
+                            "handle" to finalHandle,
+                            "avatarInitials" to initials,
+                            "publicCreator" to true,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            } else {
+                val creatorProfile = FirestoreCreatorProfile(
+                    creatorId = uid,
+                    userId = uid,
+                    displayName = cleanName,
+                    handle = finalHandle,
+                    avatarInitials = initials,
+                    avatarColorHex = userSnap?.getLong("avatarColorHex") ?: 0xFFFF6600,
+                    bio = userSnap?.getString("bio"),
+                    avatarPhotoUri = userSnap?.getString("avatarPhotoUri"),
+                    coverPhotoUri = userSnap?.getString("coverPhotoUri"),
+                    subscriberCount = userSnap?.getLong("subscriberCount") ?: 0L,
+                    totalViews = userSnap?.getLong("totalViews") ?: 0L,
+                    shortsViews = userSnap?.getLong("shortsViews") ?: 0L,
+                    watchHours = userSnap?.getDouble("watchHours") ?: 0.0,
+                    publicCreator = true
+                )
+                runCatching { creatorRef.set(creatorProfile.toCreateMap()).await() }
+            }
+
+            val earningsRef = db.collection(VizmoFirestoreCollections.CREATOR_EARNINGS).document(uid)
+            val existingEarnings = runCatching { earningsRef.get().await() }.getOrNull()
+            if (existingEarnings == null || !existingEarnings.exists()) {
+                val initialEarnings = FirestoreCreatorEarnings(
+                    creatorId = uid,
+                    userId = uid,
+                    balanceUsd = userSnap?.getDouble("creatorBalanceUsd") ?: 0.0,
+                    lifetimeEarningsUsd = userSnap?.getDouble("lifetimeCreatorEarningsUsd") ?: 0.0,
+                    shortsEarningsUsd = 0.0,
+                    longFormatEarningsUsd = 0.0,
+                    totalPaidOutUsd = userSnap?.getDouble("totalPaidOutUsd") ?: 0.0,
+                    payoutThresholdUsd = MonetizationEngine.PAYOUT_THRESHOLD_USD,
+                    shortsMonetized = userSnap?.getBoolean("shortsMonetized") == true,
+                    longFormatMonetized = userSnap?.getBoolean("longFormatMonetized") == true,
+                    adSenseProfileStatus = userSnap?.getString("adSenseProfileStatus") ?: "PLATFORM_ADMOB_PRE_ELIGIBILITY"
+                )
+                runCatching { earningsRef.set(initialEarnings.toCreateMap()).await() }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateCreatorProfile(
+        uid: String,
+        channelName: String,
+        rawHandle: String,
+        bio: String,
+        avatarPhotoUri: String?,
+        coverPhotoUri: String?
+    ): Result<Unit> {
+        val path = "users/$uid"
+        return try {
+            require(uid.isNotBlank()) { "User ID must not be blank" }
+            val cleanName = channelName.trim().take(80).ifBlank { "Vizmo Creator" }
+            val strippedHandle = rawHandle.trim().removePrefix("@")
+                .lowercase()
+                .replace(Regex("[^a-z0-9_.]"), "")
+                .take(40)
+                .ifBlank {
+                    cleanName.lowercase().replace(Regex("[^a-z0-9]"), "").take(20).ifBlank { "creator" }
+                }
+            val finalHandle = "@$strippedHandle".take(60)
+            val initials = cleanName.split(" ")
+                .filter { it.isNotBlank() }
+                .take(2)
+                .joinToString("") { it.first().uppercaseChar().toString() }
+                .ifBlank { "VC" }
+                .take(4)
+
+            val updates = mutableMapOf<String, Any>(
+                "displayName" to cleanName,
+                "handle" to finalHandle,
+                "avatarInitials" to initials,
+                "bio" to bio.trim().take(500),
+                "avatarPhotoUri" to avatarPhotoUri?.trim()?.take(1000).orEmpty(),
+                "coverPhotoUri" to coverPhotoUri?.trim()?.take(1000).orEmpty(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection(VizmoFirestoreCollections.USERS).document(uid).update(updates).await()
+
+            val creatorRef = db.collection(VizmoFirestoreCollections.CREATORS).document(uid)
+            val existingCreator = runCatching { creatorRef.get().await() }.getOrNull()
+            if (existingCreator != null && existingCreator.exists()) {
+                runCatching { creatorRef.update(updates).await() }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun boostOrSyncCreatorMetrics(
+        uid: String,
+        subscribers: Long,
+        shortsViews: Long,
+        watchHours: Double,
+        totalViews: Long
+    ): Result<Unit> {
+        val path = "users/$uid"
+        return try {
+            val safeSubs = subscribers.coerceAtLeast(0L)
+            val safeShorts = shortsViews.coerceAtLeast(0L)
+            val safeHours = ((watchHours * 10.0).roundToInt() / 10.0).coerceAtLeast(0.0)
+            val safeTotal = totalViews.coerceAtLeast(safeShorts)
+            val userSnap = runCatching {
+                db.collection(VizmoFirestoreCollections.USERS).document(uid).get().await()
+            }.getOrNull()
+            val setupStatus = com.example.data.model.MonetizationSetupStatus.fromFirestoreValue(
+                userSnap?.getString("monetizationSetupStatus")
+            )
+            val shortsMonetized = MonetizationEngine.isShortsMonetized(
+                subscribers = safeSubs,
+                shortsViews = safeShorts,
+                totalViews = safeTotal,
+                setupStatus = setupStatus
+            )
+            val longMonetized = MonetizationEngine.isLongFormatMonetized(safeSubs, safeHours)
+            val adStatus = if (shortsMonetized || longMonetized) {
+                "ACTIVE_REVENUE_SPLIT"
+            } else {
+                "PLATFORM_ADMOB_PRE_ELIGIBILITY"
+            }
+            db.collection(VizmoFirestoreCollections.USERS).document(uid).update(
+                mapOf(
+                    "subscriberCount" to safeSubs,
+                    "shortsViews" to safeShorts,
+                    "watchHours" to safeHours,
+                    "totalViews" to safeTotal,
+                    "shortsMonetized" to shortsMonetized,
+                    "longFormatMonetized" to longMonetized,
+                    "adSenseProfileStatus" to adStatus,
+                    "payoutThresholdUsd" to MonetizationEngine.PAYOUT_THRESHOLD_USD,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            val creatorRef = db.collection(VizmoFirestoreCollections.CREATORS).document(uid)
+            val existingCreator = runCatching { creatorRef.get().await() }.getOrNull()
+            if (existingCreator != null && existingCreator.exists()) {
+                runCatching {
+                    creatorRef.update(
+                        mapOf(
+                            "subscriberCount" to safeSubs,
+                            "shortsViews" to safeShorts,
+                            "watchHours" to safeHours,
+                            "totalViews" to safeTotal,
+                            "shortsMonetized" to shortsMonetized,
+                            "longFormatMonetized" to longMonetized,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+
+            val earningsRef = db.collection(VizmoFirestoreCollections.CREATOR_EARNINGS).document(uid)
+            val existingEarnings = runCatching { earningsRef.get().await() }.getOrNull()
+            if (existingEarnings != null && existingEarnings.exists()) {
+                runCatching {
+                    earningsRef.update(
+                        mapOf(
+                            "shortsMonetized" to shortsMonetized,
+                            "longFormatMonetized" to longMonetized,
+                            "monetizationSetupStatus" to setupStatus.name,
+                            "adSenseProfileStatus" to adStatus,
+                            "payoutThresholdUsd" to MonetizationEngine.PAYOUT_THRESHOLD_USD,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeCreatorPayouts(uid: String): Flow<Result<List<FirestoreCreatorPayout>>> {
+        val cleanUid = sanitizeId(uid)
+        val transactionsFlow = db.collection(VizmoFirestoreCollections.PAYOUT_TRANSACTIONS)
+            .whereEqualTo("userId", cleanUid)
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                val payouts = snapshot.documents.mapNotNull { doc ->
+                    doc.toObject(
+                        FirestorePayoutTransaction::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )?.toCreatorPayout()
+                }
+                Result.success(payouts)
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.LIST, VizmoFirestoreCollections.PAYOUT_TRANSACTIONS)
+                emit(Result.success(emptyList()))
+            }
+
+        val legacyPayoutsPath = "users/$cleanUid/payouts"
+        val legacyFlow = db.collection(VizmoFirestoreCollections.USERS).document(cleanUid)
+            .collection("payouts")
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                val payouts = snapshot.documents.mapNotNull { doc ->
+                    doc.toObject(
+                        FirestoreCreatorPayout::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                Result.success(payouts)
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.LIST, legacyPayoutsPath)
+                emit(Result.failure(exception))
+            }
+
+        return combine(transactionsFlow, legacyFlow) { txRes, legacyRes ->
+            val fromTx = txRes.getOrNull().orEmpty()
+            val fromLegacy = legacyRes.getOrNull().orEmpty()
+            if (fromTx.isEmpty() && legacyRes.isFailure) {
+                legacyRes
+            } else {
+                val merged = (fromTx + fromLegacy)
+                    .distinctBy { it.payoutId.ifBlank { it.id } }
+                    .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                Result.success(merged)
+            }
+        }
+    }
+
+    fun observeCreatorRevenueLedger(uid: String): Flow<Result<List<FirestoreRevenueLedgerEntry>>> {
+        val cleanUid = sanitizeId(uid)
+        val path = VizmoFirestoreCollections.REVENUE_LEDGER
+        return db.collection(VizmoFirestoreCollections.REVENUE_LEDGER)
+            .whereEqualTo("creatorId", cleanUid)
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                val entries = snapshot.documents.mapNotNull { doc ->
+                    doc.toObject(
+                        FirestoreRevenueLedgerEntry::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                Result.success(entries)
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.LIST, path)
+                emit(Result.failure(exception))
+            }
+    }
+
+    suspend fun recordMonetizedPlaybackEvent(
+        videoId: String,
+        creatorId: String,
+        viewerUid: String,
+        formatType: VideoFormatType,
+        watchDeltaSeconds: Long,
+        viewCountAfterIncrement: Long,
+        fallbackIsFormatMonetized: Boolean = false,
+        isInterstitialAd: Boolean = false,
+        adFormat: VizmoAdFormat? = null,
+        surface: VizmoAdSurface? = null
+    ): Result<RevenueSplitAllocation?> {
+        if (viewerUid.isBlank()) return Result.success(null)
+        val cleanVideoId = sanitizeId(videoId)
+        val cleanCreatorId = creatorId.trim()
+        recordViewAndWatchTime(cleanVideoId, watchDeltaSeconds)
+
+        val resolvedFormat = adFormat ?: when {
+            isInterstitialAd && formatType == VideoFormatType.SHORTS -> VizmoAdFormat.SHORTS_VERTICAL_INTERSTITIAL
+            isInterstitialAd -> VizmoAdFormat.LONG_FORMAT_VIDEO_INTERSTITIAL
+            else -> VizmoAdFormat.IN_PLAYER_BANNER
+        }
+        val resolvedSurface = surface ?: if (formatType == VideoFormatType.SHORTS) {
+            VizmoAdSurface.SHORTS_VERTICAL_FEED
+        } else {
+            VizmoAdSurface.LONG_FORMAT_PLAYER
+        }
+        val grossUsd = MonetizationEngine.evaluateAdImpressionGrossUsd(
+            formatType = formatType,
+            adFormat = resolvedFormat
+        )
+        var resolvedAllocation: RevenueSplitAllocation? = null
+
+        if (cleanCreatorId.isNotBlank() && !cleanCreatorId.startsWith("ch_") && cleanCreatorId != "guest_creator") {
+            val safeCreatorId = sanitizeId(cleanCreatorId)
+            val userPath = "${VizmoFirestoreCollections.USERS}/$safeCreatorId"
+            try {
+                val userRef = db.collection(VizmoFirestoreCollections.USERS).document(safeCreatorId)
+                val creatorRef = db.collection(VizmoFirestoreCollections.CREATORS).document(safeCreatorId)
+                val earningsRef = db.collection(VizmoFirestoreCollections.CREATOR_EARNINGS).document(safeCreatorId)
+                val isOwnerViewing = safeCreatorId == viewerUid
+                resolvedAllocation = db.runTransaction { tx ->
+                    val snap = tx.get(userRef)
+                    if (!snap.exists()) return@runTransaction null
+                    val creatorSnap = tx.get(creatorRef)
+                    val earningsSnap = if (isOwnerViewing) tx.get(earningsRef) else null
+                    val isPublicCreator = snap.getBoolean("publicCreator") == true
+                    if (!isOwnerViewing && !isPublicCreator) return@runTransaction null
+
+                    val subs = snap.getLong("subscriberCount") ?: 0L
+                    val currentTotal = snap.getLong("totalViews") ?: 0L
+                    val currentShorts = snap.getLong("shortsViews") ?: 0L
+                    val currentHours = snap.getDouble("watchHours") ?: 0.0
+                    val currentBalance = snap.getDouble("creatorBalanceUsd") ?: 0.0
+                    val currentLifetime = snap.getDouble("lifetimeCreatorEarningsUsd") ?: 0.0
+
+                    val clampedSec = watchDeltaSeconds.coerceIn(0L, 3600L)
+                    val watchDeltaHours = (clampedSec.toDouble() / 3600.0).coerceIn(0.0, 1.0)
+                    val nextTotal = currentTotal + 1L
+                    val nextShorts = if (formatType == VideoFormatType.SHORTS) currentShorts + 1L else currentShorts
+                    val nextHours = if (formatType == VideoFormatType.LONG_FORMAT) {
+                        MonetizationEngine.roundMicroUsd(currentHours + watchDeltaHours)
+                            .coerceAtLeast(currentHours)
+                            .coerceAtMost(currentHours + 1.0)
+                    } else {
+                        currentHours
+                    }
+
+                    val setupStatus = com.example.data.model.MonetizationSetupStatus.fromFirestoreValue(
+                        snap.getString("monetizationSetupStatus")
+                    )
+                    val nowShortsMonetized = snap.getBoolean("shortsMonetized") == true ||
+                        MonetizationEngine.isShortsMonetized(
+                            subscribers = subs,
+                            shortsViews = nextShorts,
+                            totalViews = nextTotal,
+                            setupStatus = setupStatus
+                        )
+                    val nowLongMonetized = MonetizationEngine.isLongFormatMonetized(subs, nextHours)
+                    val formatActive = if (formatType == VideoFormatType.SHORTS) {
+                        nowShortsMonetized
+                    } else {
+                        nowLongMonetized
+                    }
+
+                    val split = MonetizationEngine.resolveRevenueSplitForStatus(
+                        isFormatMonetized = formatActive,
+                        formatType = formatType,
+                        viewCount = viewCountAfterIncrement,
+                        grossRevenueUsd = grossUsd
+                    )
+                    val safeCreatorCredit = split.creatorRevenueUsd.coerceIn(0.0, 0.095)
+                    val nextBalance = MonetizationEngine.roundMicroUsd(currentBalance + safeCreatorCredit)
+                        .coerceAtLeast(currentBalance)
+                        .coerceAtMost(currentBalance + 0.10)
+                    val nextLifetime = MonetizationEngine.roundMicroUsd(currentLifetime + safeCreatorCredit)
+                        .coerceAtLeast(currentLifetime)
+                        .coerceAtMost(currentLifetime + 0.10)
+
+                    val adStatus = if (nowShortsMonetized || nowLongMonetized) {
+                        "ACTIVE_REVENUE_SPLIT"
+                    } else {
+                        "PLATFORM_ADMOB_PRE_ELIGIBILITY"
+                    }
+
+                    tx.update(
+                        userRef,
+                        mapOf(
+                            "totalViews" to nextTotal,
+                            "shortsViews" to nextShorts,
+                            "watchHours" to nextHours,
+                            "shortsMonetized" to nowShortsMonetized,
+                            "longFormatMonetized" to nowLongMonetized,
+                            "creatorBalanceUsd" to nextBalance,
+                            "lifetimeCreatorEarningsUsd" to nextLifetime,
+                            "adSenseProfileStatus" to adStatus,
+                            "payoutThresholdUsd" to MonetizationEngine.PAYOUT_THRESHOLD_USD,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    if (creatorSnap.exists()) {
+                        tx.update(
+                            creatorRef,
+                            mapOf(
+                                "totalViews" to nextTotal,
+                                "shortsViews" to nextShorts,
+                                "watchHours" to nextHours,
+                                "shortsMonetized" to nowShortsMonetized,
+                                "longFormatMonetized" to nowLongMonetized,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    if (earningsSnap != null && earningsSnap.exists()) {
+                        val curEarnBalance = earningsSnap.getDouble("balanceUsd") ?: currentBalance
+                        val curEarnLifetime = earningsSnap.getDouble("lifetimeEarningsUsd") ?: currentLifetime
+                        val curShortsEarn = earningsSnap.getDouble("shortsEarningsUsd") ?: 0.0
+                        val curLongEarn = earningsSnap.getDouble("longFormatEarningsUsd") ?: 0.0
+                        val nextEarnBalance = MonetizationEngine.roundMicroUsd(curEarnBalance + safeCreatorCredit)
+                            .coerceAtLeast(curEarnBalance)
+                            .coerceAtMost(curEarnBalance + 0.10)
+                        val nextEarnLifetime = MonetizationEngine.roundMicroUsd(curEarnLifetime + safeCreatorCredit)
+                            .coerceAtLeast(curEarnLifetime)
+                            .coerceAtMost(curEarnLifetime + 0.10)
+                        val nextShortsEarn = if (formatType == VideoFormatType.SHORTS) {
+                            MonetizationEngine.roundMicroUsd(curShortsEarn + safeCreatorCredit)
+                                .coerceAtLeast(curShortsEarn)
+                                .coerceAtMost(curShortsEarn + 0.10)
+                        } else {
+                            curShortsEarn
+                        }
+                        val nextLongEarn = if (formatType == VideoFormatType.LONG_FORMAT) {
+                            MonetizationEngine.roundMicroUsd(curLongEarn + safeCreatorCredit)
+                                .coerceAtLeast(curLongEarn)
+                                .coerceAtMost(curLongEarn + 0.10)
+                        } else {
+                            curLongEarn
+                        }
+                        tx.update(
+                            earningsRef,
+                            mapOf(
+                                "balanceUsd" to nextEarnBalance,
+                                "lifetimeEarningsUsd" to nextEarnLifetime,
+                                "shortsEarningsUsd" to nextShortsEarn,
+                                "longFormatEarningsUsd" to nextLongEarn,
+                                "shortsMonetized" to nowShortsMonetized,
+                                "longFormatMonetized" to nowLongMonetized,
+                                "readyForPayout" to MonetizationEngine.isPayoutThresholdReached(nextEarnBalance),
+                                "adSenseProfileStatus" to adStatus,
+                                "payoutThresholdUsd" to MonetizationEngine.PAYOUT_THRESHOLD_USD,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    split
+                }.await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.d("VizmoFirestore", "Optional remote creator revenue sync skipped for $userPath: ${e.message}")
+            }
+        }
+
+        val finalAllocation = resolvedAllocation ?: MonetizationEngine.resolveRevenueSplitForStatus(
+            isFormatMonetized = fallbackIsFormatMonetized,
+            formatType = formatType,
+            viewCount = viewCountAfterIncrement,
+            grossRevenueUsd = grossUsd
+        )
+
+        if (finalAllocation.beneficiary != RevenueBeneficiary.AD_FREE_BELOW_THRESHOLD) {
+            val resolvedCreatorId = cleanCreatorId.ifBlank { viewerUid }
+            val entryId = sanitizeId("rev_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}")
+            val ledgerPath = "${VizmoFirestoreCollections.REVENUE_LEDGER}/$entryId"
+            try {
+                val entry = FirestoreRevenueLedgerEntry(
+                    entryId = entryId,
+                    videoId = cleanVideoId,
+                    creatorId = resolvedCreatorId,
+                    viewerUserId = viewerUid,
+                    formatType = formatType.name,
+                    beneficiary = finalAllocation.beneficiary.name,
+                    creatorSharePercent = finalAllocation.creatorSharePercent,
+                    platformSharePercent = finalAllocation.platformSharePercent,
+                    grossRevenueUsd = finalAllocation.grossRevenueUsd,
+                    creatorRevenueUsd = finalAllocation.creatorRevenueUsd,
+                    platformRevenueUsd = finalAllocation.platformRevenueUsd,
+                    adUnitType = resolvedFormat.firestoreAdUnitType
+                )
+                db.collection(VizmoFirestoreCollections.REVENUE_LEDGER).document(entryId)
+                    .set(entry.toCreateMap())
+                    .await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.CREATE, ledgerPath)
+                return Result.failure(e)
+            }
+
+            val reportId = sanitizeId("adr_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}")
+            val adReportPath = "${VizmoFirestoreCollections.AD_REPORTS}/$reportId"
+            try {
+                val adReport = FirestoreAdReport(
+                    reportId = reportId,
+                    adUnitId = VizmoAdConfig.resolveAdUnitId(resolvedFormat),
+                    adFormat = resolvedFormat.name,
+                    surface = resolvedSurface.name,
+                    videoId = cleanVideoId,
+                    creatorId = resolvedCreatorId,
+                    viewerUserId = viewerUid,
+                    formatType = formatType.name,
+                    beneficiary = finalAllocation.beneficiary.name,
+                    grossRevenueUsd = finalAllocation.grossRevenueUsd,
+                    creatorRevenueUsd = finalAllocation.creatorRevenueUsd,
+                    platformRevenueUsd = finalAllocation.platformRevenueUsd,
+                    impressionsCount = 1L
+                )
+                db.collection(VizmoFirestoreCollections.AD_REPORTS).document(reportId)
+                    .set(adReport.toCreateMap())
+                    .await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.CREATE, adReportPath)
+            }
+        }
+
+        return Result.success(finalAllocation)
+    }
+
+    suspend fun processAutomatedAdSensePayoutIfEligible(
+        uid: String,
+        linkedEmail: String
+    ): Result<Double> {
+        if (uid.isBlank()) return Result.success(0.0)
+        val cleanUid = sanitizeId(uid)
+        val suffix = "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}"
+        val payoutId = sanitizeId("payout_$suffix")
+        val requestId = sanitizeId("preq_$suffix")
+        val transactionId = sanitizeId("ptx_$suffix")
+        val userPath = "${VizmoFirestoreCollections.USERS}/$cleanUid"
+        return try {
+            val userRef = db.collection(VizmoFirestoreCollections.USERS).document(cleanUid)
+            val earningsRef = db.collection(VizmoFirestoreCollections.CREATOR_EARNINGS).document(cleanUid)
+            val payoutRef = userRef.collection("payouts").document(payoutId)
+            val payoutRequestRef = db.collection(VizmoFirestoreCollections.PAYOUT_REQUESTS).document(requestId)
+            val payoutTxRef = db.collection(VizmoFirestoreCollections.PAYOUT_TRANSACTIONS).document(transactionId)
+            val paidAmount = db.runTransaction { tx ->
+                val snap = tx.get(userRef)
+                if (!snap.exists()) return@runTransaction 0.0
+                val earningsSnap = tx.get(earningsRef)
+                val userBalance = snap.getDouble("creatorBalanceUsd") ?: 0.0
+                val earningsBalance = earningsSnap.getDouble("balanceUsd") ?: 0.0
+                val effectiveBalance = maxOf(userBalance, earningsBalance)
+                if (!MonetizationEngine.isPayoutThresholdReached(effectiveBalance)) {
+                    return@runTransaction 0.0
+                }
+                val settledAmount = MonetizationEngine.roundMicroUsd(effectiveBalance)
+                    .coerceAtLeast(MonetizationEngine.PAYOUT_THRESHOLD_USD)
+                val currentPaidOut = maxOf(
+                    snap.getDouble("totalPaidOutUsd") ?: 0.0,
+                    earningsSnap.getDouble("totalPaidOutUsd") ?: 0.0
+                )
+                val nextPaidOut = MonetizationEngine.roundMicroUsd(currentPaidOut + settledAmount)
+
+                tx.update(
+                    userRef,
+                    mapOf(
+                        "creatorBalanceUsd" to 0.0,
+                        "totalPaidOutUsd" to nextPaidOut,
+                        "adSenseProfileStatus" to "AUTO_PAYOUT_COMPLETED",
+                        "payoutThresholdUsd" to MonetizationEngine.PAYOUT_THRESHOLD_USD,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                if (earningsSnap.exists()) {
+                    tx.update(
+                        earningsRef,
+                        mapOf(
+                            "balanceUsd" to 0.0,
+                            "totalPaidOutUsd" to nextPaidOut,
+                            "adSenseProfileStatus" to "AUTO_PAYOUT_COMPLETED",
+                            "payoutThresholdUsd" to MonetizationEngine.PAYOUT_THRESHOLD_USD,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                val payoutModel = FirestoreCreatorPayout(
+                    payoutId = payoutId,
+                    userId = cleanUid,
+                    amountUsd = settledAmount,
+                    paymentMethod = "GOOGLE_ADSENSE_ADMOB",
+                    linkedEmail = linkedEmail,
+                    status = "AUTO_COMPLETED"
+                )
+                val payoutRequest = FirestorePayoutRequest(
+                    requestId = requestId,
+                    userId = cleanUid,
+                    creatorId = cleanUid,
+                    amountUsd = settledAmount,
+                    paymentMethod = "GOOGLE_ADSENSE_ADMOB",
+                    linkedEmail = linkedEmail,
+                    status = "AUTO_COMPLETED"
+                )
+                val payoutTransaction = FirestorePayoutTransaction(
+                    transactionId = transactionId,
+                    requestId = requestId,
+                    userId = cleanUid,
+                    creatorId = cleanUid,
+                    amountUsd = settledAmount,
+                    paymentMethod = "GOOGLE_ADSENSE_ADMOB",
+                    linkedEmail = linkedEmail,
+                    status = "AUTO_COMPLETED"
+                )
+                tx.set(payoutRef, payoutModel.toCreateMap())
+                tx.set(payoutRequestRef, payoutRequest.toCreateMap())
+                tx.set(payoutTxRef, payoutTransaction.toCreateMap())
+                settledAmount
+            }.await()
+            Result.success(paidAmount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "$userPath | ${VizmoFirestoreCollections.PAYOUT_TRANSACTIONS}/$transactionId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun togglePublicCreatorSubscriptionCount(
+        creatorUid: String,
+        increment: Boolean
+    ): Result<Unit> {
+        return try {
+            val docRef = db.collection(VizmoFirestoreCollections.USERS).document(creatorUid)
+            val creatorRef = db.collection(VizmoFirestoreCollections.CREATORS).document(creatorUid)
+            db.runTransaction { tx ->
+                val snap = tx.get(docRef)
+                if (!snap.exists() || snap.getBoolean("publicCreator") != true) return@runTransaction null
+                val creatorSnap = tx.get(creatorRef)
+                val currentSubs = snap.getLong("subscriberCount") ?: 0L
+                val nextSubs = if (increment) currentSubs + 1L else (currentSubs - 1L).coerceAtLeast(0L)
+                val totalViews = snap.getLong("totalViews") ?: 0L
+                val shortsViews = snap.getLong("shortsViews") ?: 0L
+                val watchHours = snap.getDouble("watchHours") ?: 0.0
+                val setupStatus = com.example.data.model.MonetizationSetupStatus.fromFirestoreValue(
+                    snap.getString("monetizationSetupStatus")
+                )
+                val nowShortsMonetized = snap.getBoolean("shortsMonetized") == true ||
+                    MonetizationEngine.isShortsMonetized(
+                        subscribers = nextSubs,
+                        shortsViews = shortsViews,
+                        totalViews = totalViews,
+                        setupStatus = setupStatus
+                    )
+                val updates = mapOf(
+                    "subscriberCount" to nextSubs,
+                    "shortsMonetized" to nowShortsMonetized,
+                    "longFormatMonetized" to MonetizationEngine.isLongFormatMonetized(nextSubs, watchHours),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                tx.update(docRef, updates)
+                if (creatorSnap.exists() && creatorSnap.getBoolean("publicCreator") == true) {
+                    tx.update(creatorRef, updates)
+                }
+                null
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.d("VizmoFirestore", "Optional remote sub sync skipped for $creatorUid: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    fun observeAllVideoEngagement(): Flow<Result<Map<String, FirestoreVideoEngagement>>> {
+        val path = "videoEngagement"
+        return db.collection("videoEngagement")
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                val byVideo = LinkedHashMap<String, FirestoreVideoEngagement>()
+                snapshot.documents.forEach { doc ->
+                    val parsed = doc.toObject(
+                        FirestoreVideoEngagement::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                    if (parsed != null) {
+                        val key = parsed.videoId.ifBlank { doc.id }
+                        byVideo[key] = parsed
+                    }
+                }
+                Result.success(byVideo)
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.LIST, path)
+                emit(Result.failure(exception))
+            }
+    }
+
+    fun observeVideoComments(videoId: String): Flow<Result<List<FirestoreVideoComment>>> {
+        val cleanId = sanitizeId(videoId)
+        val path = "videoEngagement/$cleanId/comments"
+        return db.collection("videoEngagement").document(cleanId)
+            .collection("comments")
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                val comments = snapshot.documents.mapNotNull { doc ->
+                    doc.toObject(
+                        FirestoreVideoComment::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                Result.success(comments)
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.LIST, path)
+                emit(Result.failure(exception))
+            }
+    }
+
+    fun observeChannelStats(): Flow<Result<Map<String, Long>>> {
+        val path = "channelStats"
+        return db.collection("channelStats")
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                val byChannel = LinkedHashMap<String, Long>()
+                snapshot.documents.forEach { doc ->
+                    val parsed = doc.toObject(
+                        FirestoreChannelStat::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                    if (parsed != null) {
+                        val key = parsed.channelId.ifBlank { doc.id }
+                        byChannel[key] = parsed.subscriberCount
+                    }
+                }
+                Result.success(byChannel)
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.LIST, path)
+                emit(Result.failure(exception))
+            }
+    }
+
+    suspend fun syncVideoReaction(
+        videoId: String,
+        initialLikes: Long,
+        initialDislikes: Long,
+        initialComments: Long,
+        likesDelta: Long,
+        dislikesDelta: Long
+    ): Result<Unit> {
+        val cleanId = sanitizeId(videoId)
+        val path = "videoEngagement/$cleanId"
+        return try {
+            val docRef = db.collection("videoEngagement").document(cleanId)
+            db.runTransaction { tx ->
+                val snap = tx.get(docRef)
+                if (!snap.exists()) {
+                    val createModel = FirestoreVideoEngagement(
+                        videoId = cleanId,
+                        likesCount = (initialLikes + likesDelta).coerceAtLeast(0L),
+                        dislikesCount = (initialDislikes + dislikesDelta).coerceAtLeast(0L),
+                        commentsCount = initialComments.coerceAtLeast(0L)
+                    )
+                    tx.set(docRef, createModel.toCreateMap())
+                } else {
+                    val currentLikes = snap.getLong("likesCount") ?: initialLikes
+                    val currentDislikes = snap.getLong("dislikesCount") ?: initialDislikes
+                    val boundedLikesDelta = likesDelta.coerceIn(-1L, 1L)
+                    val boundedDislikesDelta = dislikesDelta.coerceIn(-1L, 1L)
+                    tx.update(
+                        docRef,
+                        mapOf(
+                            "likesCount" to (currentLikes + boundedLikesDelta).coerceAtLeast(0L),
+                            "dislikesCount" to (currentDislikes + boundedDislikesDelta).coerceAtLeast(0L),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                null
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun postVideoComment(
+        videoId: String,
+        commentId: String,
+        authorUid: String,
+        authorName: String,
+        authorInitials: String,
+        authorColorHex: Long,
+        text: String,
+        initialLikes: Long,
+        initialDislikes: Long,
+        initialComments: Long
+    ): Result<Unit> {
+        val cleanVideoId = sanitizeId(videoId)
+        val cleanCommentId = sanitizeId(commentId)
+        val trimmedText = text.trim().take(1000)
+        if (trimmedText.isBlank()) return Result.success(Unit)
+        val path = "videoEngagement/$cleanVideoId/comments/$cleanCommentId"
+        return try {
+            val engagementRef = db.collection("videoEngagement").document(cleanVideoId)
+            val commentRef = engagementRef.collection("comments").document(cleanCommentId)
+            db.runTransaction { tx ->
+                val engSnap = tx.get(engagementRef)
+                if (!engSnap.exists()) {
+                    tx.set(
+                        engagementRef,
+                        FirestoreVideoEngagement(
+                            videoId = cleanVideoId,
+                            likesCount = initialLikes.coerceAtLeast(0L),
+                            dislikesCount = initialDislikes.coerceAtLeast(0L),
+                            commentsCount = (initialComments + 1L).coerceAtLeast(1L)
+                        ).toCreateMap()
+                    )
+                } else {
+                    val currentComments = engSnap.getLong("commentsCount") ?: initialComments
+                    tx.update(
+                        engagementRef,
+                        mapOf(
+                            "commentsCount" to (currentComments + 1L).coerceAtLeast(1L),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                val commentModel = FirestoreVideoComment(
+                    commentId = cleanCommentId,
+                    videoId = cleanVideoId,
+                    userId = authorUid,
+                    authorName = authorName,
+                    authorInitials = authorInitials,
+                    authorColorHex = authorColorHex,
+                    text = trimmedText,
+                    likesCount = 0L
+                )
+                tx.set(commentRef, commentModel.toCreateMap())
+                null
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleCommentLike(
+        videoId: String,
+        commentId: String,
+        increment: Boolean
+    ): Result<Unit> {
+        val cleanVideoId = sanitizeId(videoId)
+        val cleanCommentId = sanitizeId(commentId)
+        val path = "videoEngagement/$cleanVideoId/comments/$cleanCommentId"
+        return try {
+            val commentRef = db.collection("videoEngagement")
+                .document(cleanVideoId)
+                .collection("comments")
+                .document(cleanCommentId)
+            db.runTransaction { tx ->
+                val snap = tx.get(commentRef)
+                if (!snap.exists()) return@runTransaction null
+                val currentLikes = snap.getLong("likesCount") ?: 0L
+                val nextLikes = if (increment) currentLikes + 1L else (currentLikes - 1L).coerceAtLeast(0L)
+                tx.update(
+                    commentRef,
+                    mapOf(
+                        "likesCount" to nextLikes,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                null
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleChannelSubscriptionStats(
+        channelId: String,
+        fallbackBaseSubscribers: Long,
+        increment: Boolean
+    ): Result<Unit> {
+        // First attempt public Firestore creator document update
+        val creatorUpdate = togglePublicCreatorSubscriptionCount(channelId, increment)
+        val cleanChannelId = sanitizeId(channelId)
+        val path = "channelStats/$cleanChannelId"
+        return try {
+            val statRef = db.collection("channelStats").document(cleanChannelId)
+            db.runTransaction { tx ->
+                val snap = tx.get(statRef)
+                if (!snap.exists()) {
+                    val delta = if (increment) 1L else -1L
+                    val nextCount = (fallbackBaseSubscribers + delta).coerceAtLeast(0L)
+                    tx.set(
+                        statRef,
+                        FirestoreChannelStat(
+                            channelId = cleanChannelId,
+                            subscriberCount = nextCount
+                        ).toCreateMap()
+                    )
+                } else {
+                    val currentCount = snap.getLong("subscriberCount") ?: fallbackBaseSubscribers
+                    val nextCount = if (increment) currentCount + 1L else (currentCount - 1L).coerceAtLeast(0L)
+                    tx.update(
+                        statRef,
+                        mapOf(
+                            "subscriberCount" to nextCount,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                null
+            }.await()
+            if (creatorUpdate.isSuccess) Result.success(Unit) else Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun registerFcmDeviceToken(
+        uid: String,
+        token: String,
+        pushEnabled: Boolean = true
+    ): Result<Unit> {
+        if (uid.isBlank() || token.trim().length < 10) return Result.success(Unit)
+        val cleanUid = sanitizeId(uid)
+        val cleanDeviceId = sanitizeId("fcm_${token.hashCode().toUInt()}")
+        val path = "users/$cleanUid/devices/$cleanDeviceId"
+        return try {
+            val deviceRef = db.collection("users").document(cleanUid)
+                .collection("devices").document(cleanDeviceId)
+            val snap = deviceRef.get().await()
+            if (!snap.exists()) {
+                val model = FirestoreUserDevice(
+                    deviceId = cleanDeviceId,
+                    userId = cleanUid,
+                    fcmToken = token,
+                    pushEnabled = pushEnabled
+                )
+                deviceRef.set(model.toCreateMap()).await()
+            } else {
+                deviceRef.update(
+                    mapOf(
+                        "fcmToken" to token.trim().take(512),
+                        "pushEnabled" to pushEnabled,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun syncFollowerLink(
+        creatorId: String,
+        followerUid: String,
+        followerName: String,
+        isSubscribed: Boolean
+    ): Result<Unit> {
+        if (creatorId.isBlank() || followerUid.isBlank()) return Result.success(Unit)
+        val cleanCreatorId = sanitizeId(creatorId)
+        val cleanFollowerId = sanitizeId(followerUid)
+        val cleanLinkId = sanitizeId("${cleanCreatorId}_${cleanFollowerId}")
+        val path = "creatorFollowerLinks/$cleanLinkId"
+        return try {
+            val ref = db.collection("creatorFollowerLinks").document(cleanLinkId)
+            if (isSubscribed) {
+                val snap = ref.get().await()
+                if (!snap.exists()) {
+                    val model = FirestoreCreatorFollowerLink(
+                        linkId = cleanLinkId,
+                        creatorId = cleanCreatorId,
+                        followerUserId = cleanFollowerId,
+                        followerName = followerName
+                    )
+                    ref.set(model.toCreateMap()).await()
+                }
+            } else {
+                ref.delete().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeUserNotifications(uid: String): Flow<Result<List<FirestoreUserNotification>>> {
+        val cleanUid = sanitizeId(uid)
+        val path = "users/$cleanUid/notifications"
+        return db.collection("users").document(cleanUid)
+            .collection("notifications")
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                val list = snapshot.documents.mapNotNull { doc ->
+                    doc.toObject(
+                        FirestoreUserNotification::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                Result.success(list)
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.LIST, path)
+                emit(Result.failure(exception))
+            }
+    }
+
+    suspend fun createNotificationIfAbsent(
+        recipientUid: String,
+        notification: FirestoreUserNotification
+    ): Result<Unit> {
+        if (recipientUid.isBlank()) return Result.success(Unit)
+        val cleanRecipient = sanitizeId(recipientUid)
+        val cleanNotifId = sanitizeId(notification.notificationId.ifBlank {
+            "notif_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+        })
+        val path = "users/$cleanRecipient/notifications/$cleanNotifId"
+        return try {
+            val docRef = db.collection("users").document(cleanRecipient)
+                .collection("notifications").document(cleanNotifId)
+            val model = notification.copy(
+                notificationId = cleanNotifId,
+                recipientUserId = cleanRecipient
+            )
+            val snap = docRef.get().await()
+            if (!snap.exists()) {
+                docRef.set(model.toCreateMap()).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun notifyFollowersOfNewUpload(
+        creatorUid: String,
+        creatorName: String,
+        creatorColorHex: Long,
+        videoId: String,
+        videoTitle: String,
+        isShort: Boolean
+    ): Result<Int> {
+        if (creatorUid.isBlank()) return Result.success(0)
+        val cleanCreatorUid = sanitizeId(creatorUid)
+        val linksPath = "creatorFollowerLinks"
+        return try {
+            val linksSnap = db.collection(linksPath)
+                .whereEqualTo("creatorId", cleanCreatorUid)
+                .get()
+                .await()
+            val followerUids = linksSnap.documents.mapNotNull { doc ->
+                doc.getString("followerUserId")?.takeIf { it.isNotBlank() && it != cleanCreatorUid }
+            }.distinct()
+
+            var dispatchedCount = 0
+            val label = if (isShort) "new Short" else "new video"
+            followerUids.forEach { followerUid ->
+                val notifId = sanitizeId("up_${videoId}_${followerUid}")
+                val notif = FirestoreUserNotification(
+                    notificationId = notifId,
+                    recipientUserId = followerUid,
+                    actorUserId = cleanCreatorUid,
+                    actorName = creatorName,
+                    actorColorHex = creatorColorHex,
+                    type = "UPLOAD",
+                    title = "$creatorName uploaded a $label",
+                    message = videoTitle,
+                    videoId = videoId,
+                    channelId = cleanCreatorUid,
+                    unread = true
+                )
+                val res = createNotificationIfAbsent(followerUid, notif)
+                if (res.isSuccess) dispatchedCount++
+            }
+            Result.success(dispatchedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, linksPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markNotificationRead(uid: String, notificationId: String): Result<Unit> {
+        if (uid.isBlank() || notificationId.isBlank()) return Result.success(Unit)
+        val cleanUid = sanitizeId(uid)
+        val cleanNotifId = sanitizeId(notificationId)
+        val path = "users/$cleanUid/notifications/$cleanNotifId"
+        return try {
+            db.collection("users").document(cleanUid)
+                .collection("notifications").document(cleanNotifId)
+                .update(
+                    mapOf(
+                        "unread" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markAllNotificationsRead(uid: String, notificationIds: List<String>): Result<Unit> {
+        if (uid.isBlank() || notificationIds.isEmpty()) return Result.success(Unit)
+        val cleanUid = sanitizeId(uid)
+        val path = "users/$cleanUid/notifications"
+        return try {
+            val batch = db.batch()
+            val col = db.collection("users").document(cleanUid).collection("notifications")
+            notificationIds.take(450).forEach { rawId ->
+                val cleanId = sanitizeId(rawId)
+                batch.update(
+                    col.document(cleanId),
+                    mapOf(
+                        "unread" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteNotification(uid: String, notificationId: String): Result<Unit> {
+        if (uid.isBlank() || notificationId.isBlank()) return Result.success(Unit)
+        val cleanUid = sanitizeId(uid)
+        val cleanNotifId = sanitizeId(notificationId)
+        val path = "users/$cleanUid/notifications/$cleanNotifId"
+        return try {
+            db.collection("users").document(cleanUid)
+                .collection("notifications").document(cleanNotifId)
+                .delete()
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Real-time Firestore category filter query connected directly to /videos.
+     * Supports ALL, TRENDING, SHORTS, LIVE, ENTERTAINMENT (including COMEDY), and specific categories.
+     */
+    fun observeVideosByCategory(category: VideoCategory): Flow<Result<List<FirestoreVideoRecord>>> {
+        val path = "videos"
+        val baseQuery = db.collection("videos")
+            .whereEqualTo("visibility", "PUBLIC")
+        val scopedQuery = when (category) {
+            VideoCategory.ALL, VideoCategory.TRENDING -> baseQuery
+            VideoCategory.SHORTS -> baseQuery.whereEqualTo("formatType", VideoFormatType.SHORTS.name)
+            VideoCategory.LIVE -> baseQuery.whereEqualTo("liveStream", true)
+            VideoCategory.ENTERTAINMENT -> baseQuery.whereIn(
+                "category",
+                listOf(VideoCategory.ENTERTAINMENT.name, VideoCategory.COMEDY.name)
+            )
+            else -> baseQuery.whereEqualTo("category", category.name)
+        }
+        return scopedQuery
+            .limit(100)
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                val items = snapshot.documents.mapNotNull { doc ->
+                    doc.toObject(
+                        FirestoreVideoRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                Result.success(items)
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.LIST, path)
+                emit(Result.failure(exception))
+            }
+    }
+
+    /**
+     * Real-time Firestore search query matching indexed keywords/topics/titles/creator terms
+     * with live snapshot updates and category filtering.
+     */
+    fun searchVideosRealtime(
+        rawQuery: String,
+        category: VideoCategory
+    ): Flow<Result<List<FirestoreVideoRecord>>> {
+        val path = "videos"
+        val tokens = rawQuery.trim()
+            .lowercase()
+            .removePrefix("#")
+            .removePrefix("@")
+            .split(Regex("[\\s,]+"))
+            .map { it.trim().removePrefix("#").removePrefix("@") }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(10)
+
+        if (tokens.isEmpty()) {
+            return observeVideosByCategory(category)
+        }
+
+        val queryRef = db.collection("videos")
+            .whereEqualTo("visibility", "PUBLIC")
+            .whereArrayContainsAny("keywords", tokens)
+            .limit(60)
+
+        return queryRef
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                val items = snapshot.documents.mapNotNull { doc ->
+                    doc.toObject(
+                        FirestoreVideoRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }.filter { record ->
+                    when (category) {
+                        VideoCategory.ALL, VideoCategory.TRENDING -> true
+                        VideoCategory.SHORTS -> record.formatType == VideoFormatType.SHORTS.name
+                        VideoCategory.LIVE -> record.liveStream
+                        VideoCategory.ENTERTAINMENT -> record.category == VideoCategory.ENTERTAINMENT.name ||
+                            record.category == VideoCategory.COMEDY.name ||
+                            (record.uploadCategory?.contains("entertainment", ignoreCase = true) == true)
+                        else -> record.category == category.name
+                    }
+                }
+                Result.success(items)
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.LIST, path)
+                emit(Result.failure(exception))
+            }
+    }
+
+    private fun sanitizeId(rawId: String): String {
+        return rawId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+            .take(128)
+            .ifBlank { "default_id" }
+    }
+}

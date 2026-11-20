@@ -1,0 +1,297 @@
+package com.example.ui.components
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.Cast
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.ui.theme.OutfitFontFamily
+import com.example.ui.theme.VizmoBackground
+import com.example.ui.theme.VizmoChipSurface
+import com.example.ui.theme.VizmoOrange
+import com.example.ui.theme.VizmoTextPrimary
+import com.example.ui.theme.VizmoTextSecondary
+
+@Composable
+fun VizmoTopBar(
+    isSearchActive: Boolean,
+    searchQuery: String,
+    unreadNotificationsCount: Int,
+    onSearchToggle: (Boolean) -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onNotificationsClick: () -> Unit,
+    onCastClick: () -> Unit,
+    onLogoClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val searchFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(isSearchActive) {
+        if (isSearchActive) {
+            runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(VizmoBackground)
+            .statusBarsPadding()
+            .height(56.dp)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        AnimatedContent(
+            targetState = isSearchActive,
+            label = "TopBarSearchTransition",
+            modifier = Modifier
+                .widthIn(max = 1360.dp)
+                .fillMaxWidth()
+        ) { searching ->
+            if (searching) {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .widthIn(max = 680.dp)
+                            .fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                    IconButton(
+                        onClick = {
+                            keyboardController?.hide()
+                            onSearchToggle(false)
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("search_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Exit search",
+                            tint = VizmoTextPrimary
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                            .clip(RoundedCornerShape(21.dp))
+                            .background(VizmoChipSurface)
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "Search titles, creators, topics...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = VizmoTextSecondary
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = onSearchQueryChange,
+                            singleLine = true,
+                            cursorBrush = SolidColor(VizmoOrange),
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                color = VizmoTextPrimary,
+                                fontSize = 15.sp
+                            ),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = { keyboardController?.hide() }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(searchFocusRequester)
+                                .testTag("search_input")
+                        )
+                    }
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = { onSearchQueryChange("") },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("search_clear_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Clear search",
+                                tint = VizmoTextPrimary
+                            )
+                        }
+                    }
+                }
+            }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    // Brand Logo: Custom Orange Eye-Play Symbol + 'Vizmo' wordmark
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onLogoClick)
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                            .testTag("vizmo_brand_logo")
+                    ) {
+                        com.example.ui.screens.VizmoEyePlayLogo(
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Vizmo",
+                            fontFamily = OutfitFontFamily,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 23.sp,
+                            letterSpacing = (-0.6).sp,
+                            color = VizmoOrange
+                        )
+                    }
+
+                    // Right action icons: Cast, Notification Bell, Search
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        IconButton(
+                            onClick = onCastClick,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("cast_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Cast,
+                                contentDescription = "Cast to screen",
+                                tint = VizmoTextPrimary,
+                                modifier = Modifier.size(23.dp)
+                            )
+                        }
+
+                        Box(contentAlignment = Alignment.Center) {
+                            IconButton(
+                                onClick = onNotificationsClick,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("notifications_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Notifications,
+                                    contentDescription = "Notifications",
+                                    tint = VizmoTextPrimary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                            if (unreadNotificationsCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = (-8).dp, y = 9.dp)
+                                        .size(16.dp)
+                                        .clip(CircleShape)
+                                        .background(VizmoOrange),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = unreadNotificationsCount.toString(),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White
+                                        )
+                                    )
+                                }
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { onSearchToggle(true) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("search_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Search,
+                                contentDescription = "Search",
+                                tint = VizmoTextPrimary,
+                                modifier = Modifier.size(25.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun VizmoLogoMark(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        drawRoundRect(
+            color = VizmoOrange,
+            cornerRadius = CornerRadius(size.height * 0.28f, size.height * 0.28f)
+        )
+        val triangleWidth = size.width * 0.34f
+        val triangleHeight = size.height * 0.50f
+        val cx = size.width * 0.52f
+        val cy = size.height * 0.50f
+        val playPath = Path().apply {
+            moveTo(cx - triangleWidth * 0.45f, cy - triangleHeight * 0.5f)
+            lineTo(cx + triangleWidth * 0.55f, cy)
+            lineTo(cx - triangleWidth * 0.45f, cy + triangleHeight * 0.5f)
+            close()
+        }
+        drawPath(path = playPath, color = Color.White)
+    }
+}

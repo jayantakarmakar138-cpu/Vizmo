@@ -1,0 +1,6 @@
+{
+  "name": "Vizmo",
+  "description": "Mobile video streaming app featuring a dark theme, vibrant orange accents, curated video feed, 9:16 Shorts reels, subscriptions, and creator studio library.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

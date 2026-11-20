@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Vizmo</string>
+    <string name="fcm_default_channel_id">vizmo_alerts_channel</string>
+</resources>

@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "427971567327",
+    "project_id": "vizmo-fa12f",
+    "storage_bucket": "vizmo-fa12f.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:427971567327:android:298cef547e85d94caf536a",
+        "android_client_info": {
+          "package_name": "com.aistudio.vizmo.qxrktm"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDO2v-0kxv7p1AJclHDyNZDB0rLPIrBh8w"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
