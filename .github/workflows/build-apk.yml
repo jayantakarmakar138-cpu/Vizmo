@@ -73,6 +73,9 @@ jobs:
           elif [ -f google-services.json ]; then
             cp google-services.json app/google-services.json
             echo "Copied root google-services.json to app/google-services.json."
+          elif [ -f public/assets/aistudio/google-services__8__f30be5cd.json ]; then
+            cp public/assets/aistudio/google-services__8__f30be5cd.json app/google-services.json
+            echo "Restored app/google-services.json from public/assets/aistudio/google-services__8__f30be5cd.json."
           elif [ -f public/assets/aistudio/google-services__6__317f5d1f.json ]; then
             cp public/assets/aistudio/google-services__6__317f5d1f.json app/google-services.json
             echo "Restored app/google-services.json from public/assets/aistudio/google-services__6__317f5d1f.json."
@@ -91,23 +94,28 @@ jobs:
           fi
           ls -lh app/google-services.json
 
-      - name: Prepare debug.keystore
+      - name: Prepare dedicated vizmo-main.keystore (unique signing certificate for Vizmo)
+        env:
+          VIZMO_MAIN_KEYSTORE_BASE64: ${{ secrets.VIZMO_MAIN_KEYSTORE_BASE64 }}
         run: |
-          if [ -f debug.keystore.base64 ]; then
-            base64 --decode debug.keystore.base64 > debug.keystore
+          if [ -n "$VIZMO_MAIN_KEYSTORE_BASE64" ]; then
+            echo "$VIZMO_MAIN_KEYSTORE_BASE64" | base64 --decode > vizmo-main.keystore
+            cp vizmo-main.keystore debug.keystore
+            echo "Using dedicated Vizmo keystore from VIZMO_MAIN_KEYSTORE_BASE64 secret."
+          elif [ -f vizmo-main.keystore ]; then
+            cp vizmo-main.keystore debug.keystore
+            echo "Using dedicated repository keystore: vizmo-main.keystore"
+          elif [ -f vizmo-main.keystore.base64 ]; then
+            base64 --decode vizmo-main.keystore.base64 > vizmo-main.keystore
+            cp vizmo-main.keystore debug.keystore
+            echo "Restored dedicated Vizmo keystore from vizmo-main.keystore.base64"
           else
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+            echo "::error::Dedicated vizmo-main.keystore (or vizmo-main.keystore.base64) not found in repository."
+            exit 1
           fi
+          keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E 'Alias name:|Owner:|SHA1:|SHA256:'
 
-      - name: Build Debug APK (direct phone installation)
+      - name: Build APK signed with vizmo-main.keystore (direct phone installation)
         run: |
           gradle :app:assembleDebug \
             --no-daemon \
@@ -135,8 +143,8 @@ jobs:
           SHA1=$(printf '%s\n' "$CERT_INFO" | awk -F'SHA1: ' '/SHA1:/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}')
           SHA256=$(printf '%s\n' "$CERT_INFO" | awk -F'SHA256: ' '/SHA256:/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}')
 
-          if [ -z "$SHA1" ] && [ -f debug.keystore ]; then
-            KS_INFO=$(keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android 2>/dev/null || true)
+          if [ -z "$SHA1" ] && [ -f vizmo-main.keystore ]; then
+            KS_INFO=$(keytool -list -v -keystore vizmo-main.keystore -alias androiddebugkey -storepass android -keypass android 2>/dev/null || true)
             SHA1=$(printf '%s\n' "$KS_INFO" | awk -F'SHA1: ' '/SHA1:/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}')
             SHA256=$(printf '%s\n' "$KS_INFO" | awk -F'SHA256: ' '/SHA256:/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}')
           fi
@@ -144,10 +152,15 @@ jobs:
           SHA1="${SHA1:-Unavailable}"
           SHA256="${SHA256:-Unavailable}"
           echo "================================================================"
-          echo "APK Signing Certificate Fingerprints (com.aistudio.vizmo.qxrktm)"
+          echo "Vizmo Main APK Signing Certificate (vizmo-main.keystore)"
+          echo "Package: com.aistudio.vizmo.qxrktm"
           echo "SHA-1  : $SHA1"
           echo "SHA-256: $SHA256"
           echo "================================================================"
+          if [ "$SHA1" = "1F:5F:F9:2E:B5:65:B0:3E:6B:DB:13:E0:D0:43:C4:5E:22:64:AE:7D" ]; then
+            echo "::error::APK was unexpectedly signed with the old shared debug.keystore instead of vizmo-main.keystore!"
+            exit 1
+          fi
           echo "sha1=$SHA1" >> "$GITHUB_OUTPUT"
           echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
 
@@ -202,9 +215,10 @@ jobs:
             echo "- **App Name**: Vizmo"
             echo "- **Package / Application ID**: \`com.aistudio.vizmo.qxrktm\`"
             echo "- **Firebase Project**: \`vizmo-fa12f\`"
+            echo "- **Signing Keystore**: \`vizmo-main.keystore\` (Dedicated unique certificate for \`com.aistudio.vizmo.qxrktm\`)"
             echo "- **Direct Download (GitHub Releases)**: https://github.com/${{ github.repository }}/releases/tag/latest-apk"
             echo ""
-            echo "### APK Signing Certificate Fingerprints (Required for Google Sign-In)"
+            echo "### Unique APK Signing Certificate Fingerprints (Required for Google Sign-In)"
             echo "| Fingerprint | Value |"
             echo "| --- | --- |"
             echo "| **SHA-1** | \`${APK_SHA1}\` |"
