@@ -45,11 +45,15 @@ jobs:
           gradle-version: ${{ env.GRADLE_VERSION }}
 
       - name: Restore google-services.json from secret (optional override)
-        if: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 != '' }}
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
-          echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+            echo "Restored app/google-services.json from GitHub secret."
+          else
+            echo "Using repository app/google-services.json."
+          fi
 
       - name: Verify google-services.json exists
         run: |
@@ -112,8 +116,7 @@ jobs:
           else
             gh release create "$TAG" "$ASSET" \
               --title "$TITLE" \
-              --notes "$NOTES" \
-              --prerelease=false
+              --notes "$NOTES"
           fi
 
       - name: Publish Build Summary
