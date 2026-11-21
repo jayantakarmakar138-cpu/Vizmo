@@ -1,0 +1,166 @@
+name: Build Vizmo Play Store AAB
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: write
+
+concurrency:
+  group: vizmo-build-aab-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JAVA_VERSION: '17'
+  GRADLE_VERSION: '9.3.1'
+  VIZMO_ADMOB_APP_ID: ca-app-pub-8812356484715598~6323223899
+  VIZMO_ADMOB_INTERSTITIAL_UNIT_ID: ca-app-pub-8812356484715598/8757815549
+  VIZMO_ADSENSE_PUBLISHER_ID: pub-8812356484715598
+
+jobs:
+  build-aab:
+    name: Build Play Store Android App Bundle (AAB)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      - name: Restore google-services.json from secret (optional override)
+        if: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 != '' }}
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+
+      - name: Verify google-services.json exists
+        run: |
+          if [ ! -f app/google-services.json ]; then
+            echo "::error::app/google-services.json is missing. Commit it to app/google-services.json or set GOOGLE_SERVICES_JSON_BASE64 secret."
+            exit 1
+          fi
+
+      - name: Configure Release Signing Keystore (supports optional GitHub Secrets)
+        id: keystore
+        env:
+          SECRET_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          LEGACY_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          KEYSTORE_FILE="${GITHUB_WORKSPACE}/my-upload-key.jks"
+          B64_KEYSTORE="${SECRET_KEYSTORE_BASE64:-$LEGACY_KEYSTORE_BASE64}"
+          if [ -n "$B64_KEYSTORE" ] && [ -n "$SECRET_STORE_PASSWORD" ] && [ -n "$SECRET_KEY_PASSWORD" ]; then
+            echo "$B64_KEYSTORE" | base64 --decode > "$KEYSTORE_FILE"
+            USER_ALIAS="${SECRET_KEY_ALIAS:-upload}"
+            if [ "$USER_ALIAS" != "upload" ]; then
+              echo "Normalizing runner keystore alias '$USER_ALIAS' -> 'upload' for Gradle release signingConfig."
+              keytool -changealias \
+                -keystore "$KEYSTORE_FILE" \
+                -storepass "$SECRET_STORE_PASSWORD" \
+                -alias "$USER_ALIAS" \
+                -destalias upload \
+                -keypass "$SECRET_KEY_PASSWORD"
+            fi
+            echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=${SECRET_STORE_PASSWORD}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${SECRET_KEY_PASSWORD}" >> "$GITHUB_ENV"
+            echo "signing_mode=play-store-production" >> "$GITHUB_OUTPUT"
+            echo "Configured production Google Play Store upload keystore."
+          else
+            echo "::warning::Signing secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) are not configured yet. Using a temporary CI keystore so the AAB build still completes cleanly."
+            TEMP_PASS="vizmo-ci-temp-store-pass"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_FILE" \
+              -storepass "$TEMP_PASS" \
+              -alias upload \
+              -keypass "$TEMP_PASS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 365 \
+              -dname "CN=Vizmo CI Temp,O=Vizmo,C=US"
+            echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=${TEMP_PASS}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${TEMP_PASS}" >> "$GITHUB_ENV"
+            echo "signing_mode=temporary-ci-unsigned-for-play" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Release AAB (Google Play Store Android App Bundle)
+        run: gradle :app:bundleRelease --stacktrace --no-daemon
+
+      - name: Prepare cleanly named AAB
+        run: |
+          mkdir -p dist-aab
+          AAB_SOURCE=$(find app/build/outputs/bundle/release -name "*.aab" | head -n 1)
+          if [ -z "$AAB_SOURCE" ]; then
+            echo "::error::No release AAB was generated."
+            exit 1
+          fi
+          cp "$AAB_SOURCE" "dist-aab/Vizmo-com.aistudio.vizmo.qxrktm-release.aab"
+          ls -lh dist-aab/
+
+      - name: Upload AAB as GitHub Actions Artifact (non-blocking if quota is full)
+        id: upload_artifact
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: vizmo-play-store-aab
+          path: dist-aab/Vizmo-com.aistudio.vizmo.qxrktm-release.aab
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Publish / Update Direct Download AAB in GitHub Releases (latest-aab)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="latest-aab"
+          ASSET="dist-aab/Vizmo-com.aistudio.vizmo.qxrktm-release.aab"
+          TITLE="Vizmo Latest Play Store AAB (Android App Bundle)"
+          NOTES="Android App Bundle (\`.aab\`) for **Vizmo** (\`com.aistudio.vizmo.qxrktm\`, Firebase \`vizmo-fa12f\`). Signing mode: \`${{ steps.keystore.outputs.signing_mode }}\`. Built from commit \`${GITHUB_SHA}\`."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSET" --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
+          else
+            gh release create "$TAG" "$ASSET" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --prerelease=false
+          fi
+
+      - name: Clean up temporary keystore from workspace
+        if: always()
+        run: rm -f "${GITHUB_WORKSPACE}/my-upload-key.jks"
+
+      - name: Publish Build Summary
+        run: |
+          {
+            echo "### Vizmo Play Store AAB Ready"
+            echo "- **App Name**: Vizmo"
+            echo "- **Package / Application ID**: \`com.aistudio.vizmo.qxrktm\`"
+            echo "- **Firebase Project**: \`vizmo-fa12f\`"
+            echo "- **Signing Mode**: \`${{ steps.keystore.outputs.signing_mode }}\`"
+            echo "- **Direct Download (GitHub Releases)**: https://github.com/${{ github.repository }}/releases/tag/latest-aab"
+            if [ "${{ steps.keystore.outputs.signing_mode }}" != "play-store-production" ]; then
+              echo ""
+              echo "> **Before uploading to Google Play Console**: Add \`KEYSTORE_BASE64\`, \`STORE_PASSWORD\`, \`KEY_ALIAS\`, and \`KEY_PASSWORD\` in **Settings → Secrets and variables → Actions** and re-run this workflow."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

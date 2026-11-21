@@ -14,6 +14,7 @@ import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseException
 import com.google.firebase.FirebaseTooManyRequestsException
 import com.google.firebase.auth.FirebaseAuth
@@ -50,21 +51,36 @@ sealed interface PhoneVerificationEvent {
 
 class VizmoAuthManager(private val appContext: Context) {
 
-    private val auth: FirebaseAuth by lazy { FirebaseAuth.getInstance() }
+    private val auth: FirebaseAuth? by lazy {
+        runCatching {
+            if (FirebaseApp.getApps(appContext).isEmpty()) {
+                FirebaseApp.initializeApp(appContext)
+            }
+            FirebaseAuth.getInstance()
+        }.onFailure { error ->
+            Log.e("VizmoAuth", "FirebaseAuth unavailable during startup: ${error.message}", error)
+        }.getOrNull()
+    }
     private val credentialManager: CredentialManager by lazy { CredentialManager.create(appContext) }
 
     val authStateFlow: Flow<FirebaseUser?> = callbackFlow {
-        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
-            trySend(firebaseAuth.currentUser)
+        val firebaseAuth = auth
+        if (firebaseAuth == null) {
+            trySend(null)
+            awaitClose { }
+            return@callbackFlow
         }
-        trySend(auth.currentUser)
-        auth.addAuthStateListener(listener)
+        val listener = FirebaseAuth.AuthStateListener { instance ->
+            trySend(instance.currentUser)
+        }
+        trySend(firebaseAuth.currentUser)
+        firebaseAuth.addAuthStateListener(listener)
         awaitClose {
-            auth.removeAuthStateListener(listener)
+            runCatching { firebaseAuth.removeAuthStateListener(listener) }
         }
     }
 
-    fun currentUser(): FirebaseUser? = auth.currentUser
+    fun currentUser(): FirebaseUser? = runCatching { auth?.currentUser }.getOrNull()
 
     private fun resolveWebClientId(): String? {
         return runCatching { appContext.getString(R.string.default_web_client_id).trim() }
@@ -73,8 +89,9 @@ class VizmoAuthManager(private val appContext: Context) {
     }
 
     suspend fun trySilentSignIn(activityContext: Context): VizmoAuthResult {
-        if (auth.currentUser != null) {
-            return VizmoAuthResult.Success(auth.currentUser!!)
+        val firebaseAuth = auth ?: return VizmoAuthResult.Cancelled
+        firebaseAuth.currentUser?.let { existingUser ->
+            return VizmoAuthResult.Success(existingUser)
         }
         val webClientId = resolveWebClientId()
         if (webClientId == null) {
@@ -153,6 +170,11 @@ class VizmoAuthManager(private val appContext: Context) {
         resendToken: PhoneAuthProvider.ForceResendingToken? = null,
         onEvent: (PhoneVerificationEvent) -> Unit
     ) {
+        val firebaseAuth = auth
+        if (firebaseAuth == null) {
+            onEvent(PhoneVerificationEvent.Error("Firebase Authentication is initializing. Please try again."))
+            return
+        }
         val e164 = normalizePhoneNumberE164(rawPhoneNumber, countryCode)
         if (e164 == null) {
             onEvent(PhoneVerificationEvent.Error("Enter a valid phone number with country code (e.g. +91 9876543210)."))
@@ -161,7 +183,7 @@ class VizmoAuthManager(private val appContext: Context) {
 
         val callbacks = object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
             override fun onVerificationCompleted(credential: PhoneAuthCredential) {
-                auth.signInWithCredential(credential)
+                firebaseAuth.signInWithCredential(credential)
                     .addOnSuccessListener { result ->
                         val signedUser = result.user
                         if (signedUser != null) {
@@ -198,7 +220,7 @@ class VizmoAuthManager(private val appContext: Context) {
             }
         }
 
-        val optionsBuilder = PhoneAuthOptions.newBuilder(auth)
+        val optionsBuilder = PhoneAuthOptions.newBuilder(firebaseAuth)
             .setPhoneNumber(e164)
             .setTimeout(60L, TimeUnit.SECONDS)
             .setActivity(activity)
@@ -213,13 +235,15 @@ class VizmoAuthManager(private val appContext: Context) {
         verificationId: String,
         smsCode: String
     ): VizmoAuthResult {
+        val firebaseAuth = auth
+            ?: return VizmoAuthResult.Error("Firebase Authentication is currently unavailable. Please retry.")
         val cleanCode = smsCode.trim()
         if (cleanCode.length < 4) {
             return VizmoAuthResult.Error("Enter the 6-digit OTP code sent to your phone.")
         }
         return try {
             val credential = PhoneAuthProvider.getCredential(verificationId, cleanCode)
-            val authResult = auth.signInWithCredential(credential).await()
+            val authResult = firebaseAuth.signInWithCredential(credential).await()
             val firebaseUser = authResult.user
                 ?: return VizmoAuthResult.Error("OTP verified but no Firebase user was returned.")
             VizmoAuthResult.Success(firebaseUser)
@@ -236,12 +260,14 @@ class VizmoAuthManager(private val appContext: Context) {
     private suspend fun exchangeGoogleCredential(
         credential: androidx.credentials.Credential
     ): VizmoAuthResult {
+        val firebaseAuth = auth
+            ?: return VizmoAuthResult.Error("Firebase Authentication is currently unavailable. Please restart the app.")
         if (credential is CustomCredential &&
             credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
         ) {
             val googleTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
             val firebaseCredential = GoogleAuthProvider.getCredential(googleTokenCredential.idToken, null)
-            val authResult = auth.signInWithCredential(firebaseCredential).await()
+            val authResult = firebaseAuth.signInWithCredential(firebaseCredential).await()
             val firebaseUser = authResult.user
                 ?: return VizmoAuthResult.Error("Authentication succeeded but no Firebase user was returned.")
             return VizmoAuthResult.Success(firebaseUser)
@@ -251,7 +277,7 @@ class VizmoAuthManager(private val appContext: Context) {
 
     suspend fun signOut() = withContext(NonCancellable) {
         try {
-            auth.signOut()
+            auth?.signOut()
             credentialManager.clearCredentialState(ClearCredentialStateRequest())
         } catch (e: Exception) {
             Log.e("VizmoAuth", "Error clearing credential state during sign-out", e)

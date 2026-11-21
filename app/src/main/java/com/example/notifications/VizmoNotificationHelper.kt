@@ -29,30 +29,36 @@ object VizmoNotificationHelper {
 
     fun ensureNotificationChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                ?: return
-            val channel = NotificationChannel(
-                CHANNEL_ID_ALERTS,
-                "Vizmo Creator & Subscription Alerts",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = "Real-time alerts when creators you follow upload Videos or Shorts, plus creator likes, comments, and milestone alerts."
-                enableLights(true)
-                enableVibration(true)
+            runCatching {
+                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    ?: return
+                val channel = NotificationChannel(
+                    CHANNEL_ID_ALERTS,
+                    "Vizmo Creator & Subscription Alerts",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Real-time alerts when creators you follow upload Videos or Shorts, plus creator likes, comments, and milestone alerts."
+                    enableLights(true)
+                    enableVibration(true)
+                }
+                manager.createNotificationChannel(channel)
+            }.onFailure { error ->
+                Log.w(TAG, "Unable to create notification channel: ${error.message}")
             }
-            manager.createNotificationChannel(channel)
         }
     }
 
     fun hasNotificationPermission(context: Context): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-        } else {
-            NotificationManagerCompat.from(context).areNotificationsEnabled()
-        }
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+            } else {
+                NotificationManagerCompat.from(context).areNotificationsEnabled()
+            }
+        }.getOrDefault(false)
     }
 
     fun sanitizeTopicName(rawTopic: String): String {

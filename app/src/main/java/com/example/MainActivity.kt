@@ -94,11 +94,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        extractDeepLinks(intent)
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-        )
+        runCatching { extractDeepLinks(intent) }
+        runCatching {
+            enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+                navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+            )
+        }
         setContent {
             VizmoTheme {
                 VizmoRoot(
@@ -116,12 +118,16 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        extractDeepLinks(intent)
+        runCatching { extractDeepLinks(intent) }
     }
 
     private fun extractDeepLinks(intent: Intent?) {
-        val vid = intent?.getStringExtra(VizmoNotificationHelper.EXTRA_VIDEO_ID)?.takeIf { it.isNotBlank() }
-        val cid = intent?.getStringExtra(VizmoNotificationHelper.EXTRA_CHANNEL_ID)?.takeIf { it.isNotBlank() }
+        val vid = runCatching { intent?.getStringExtra(VizmoNotificationHelper.EXTRA_VIDEO_ID) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+        val cid = runCatching { intent?.getStringExtra(VizmoNotificationHelper.EXTRA_CHANNEL_ID) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
         if (vid != null) deepLinkVideoId = vid
         if (cid != null) deepLinkChannelId = cid
     }
@@ -156,8 +162,10 @@ fun VizmoRoot(
     var authError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
-        if (authManager.currentUser() == null) {
-            authManager.trySilentSignIn(context)
+        runCatching {
+            if (authManager.currentUser() == null) {
+                authManager.trySilentSignIn(context)
+            }
         }
     }
 
@@ -166,7 +174,9 @@ fun VizmoRoot(
         VizmoAnalyticsManager.setUserId(user?.uid)
         if (user != null) {
             withContext(Dispatchers.IO) {
-                firestoreRepository.ensureUserCreatorInitialized(user)
+                runCatching {
+                    firestoreRepository.ensureUserCreatorInitialized(user)
+                }
             }
         }
     }
@@ -282,7 +292,9 @@ private fun VizmoAppContent(
             !requestedPushPermissionOnce
         ) {
             requestedPushPermissionOnce = true
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            runCatching {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
     }
 
@@ -436,11 +448,15 @@ private fun VizmoAppContent(
         if (!mediaId.isNullOrBlank()) {
             viewModel.recordShare(mediaId, isShort = isShort)
         }
-        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, "Watch \"$title\" on Vizmo")
+        runCatching {
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, "Watch \"$title\" on Vizmo")
+            }
+            context.startActivity(Intent.createChooser(shareIntent, "Share via"))
+        }.onFailure {
+            viewModel.showMessage("Unable to open share sheet on this device.")
         }
-        context.startActivity(Intent.createChooser(shareIntent, "Share via"))
     }
 
     BoxWithConstraints(
@@ -878,7 +894,11 @@ private fun VizmoAppContent(
                 hasPushPermission = hasNotificationPermission,
                 onRequestPushPermission = {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        runCatching {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }.onFailure {
+                            viewModel.showMessage("Please enable notifications in Android system settings.")
+                        }
                     } else {
                         viewModel.showMessage("Notifications can be enabled in Android system settings.")
                     }

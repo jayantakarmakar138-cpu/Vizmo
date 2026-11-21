@@ -6,6 +6,7 @@ import com.example.R
 import com.example.ads.VizmoAdConfig
 import com.example.data.model.VideoCategory
 import com.example.data.model.VideoFormatType
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
@@ -21,11 +22,17 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 class VizmoFirestoreRepository(private val appContext: Context) {
 
     private val db: FirebaseFirestore by lazy {
+        runCatching {
+            if (FirebaseApp.getApps(appContext).isEmpty()) {
+                FirebaseApp.initializeApp(appContext)
+            }
+        }
         val databaseId = runCatching {
             appContext.getString(R.string.firestore_database_id).trim()
         }.getOrDefault("")
@@ -34,11 +41,16 @@ class VizmoFirestoreRepository(private val appContext: Context) {
         } else {
             FirebaseFirestore.getInstance(databaseId)
         }
-        instance.apply {
-            firestoreSettings = firestoreSettings {
-                setLocalCacheSettings(persistentCacheSettings {})
+        if (firestoreSettingsConfigured.compareAndSet(false, true)) {
+            runCatching {
+                instance.firestoreSettings = firestoreSettings {
+                    setLocalCacheSettings(persistentCacheSettings {})
+                }
+            }.onFailure { error ->
+                Log.d("VizmoFirestore", "Firestore settings already initialized: ${error.message}")
             }
         }
+        instance
     }
 
     suspend fun ensureUserCreatorInitialized(user: FirebaseUser): Result<Unit> {
@@ -1962,5 +1974,9 @@ class VizmoFirestoreRepository(private val appContext: Context) {
         return rawId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
             .take(128)
             .ifBlank { "default_id" }
+    }
+
+    companion object {
+        private val firestoreSettingsConfigured = AtomicBoolean(false)
     }
 }

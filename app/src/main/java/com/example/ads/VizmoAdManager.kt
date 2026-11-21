@@ -371,8 +371,15 @@ class VizmoInterstitialAdController(private val appContext: Context) {
             }
         }
         onBeforeAdShown()
-        ad.show(activity)
-        return true
+        return runCatching {
+            ad.show(activity)
+            true
+        }.getOrElse { error ->
+            Log.w("VizmoAds", "Interstitial show failed safely: ${error.message}")
+            onAfterAdDismissed()
+            preloadForActivePlayback(surface)
+            false
+        }
     }
 }
 
@@ -687,40 +694,44 @@ fun VizmoBannerAdPlacement(
     var adLoaded by remember { mutableStateOf(false) }
 
     val adView = remember {
-        VizmoAdConfig.ensureInitialized(context)
-        AdView(context).apply {
-            adUnitId = VizmoAdConfig.bannerAdUnitId
-            setAdSize(AdSize.BANNER)
-            adListener = object : AdListener() {
-                override fun onAdLoaded() {
-                    adLoaded = true
-                }
+        runCatching {
+            VizmoAdConfig.ensureInitialized(context)
+            AdView(context).apply {
+                adUnitId = VizmoAdConfig.bannerAdUnitId
+                setAdSize(AdSize.BANNER)
+                adListener = object : AdListener() {
+                    override fun onAdLoaded() {
+                        adLoaded = true
+                    }
 
-                override fun onAdFailedToLoad(error: LoadAdError) {
-                    adLoaded = false
+                    override fun onAdFailedToLoad(error: LoadAdError) {
+                        adLoaded = false
+                    }
+                }
+                try {
+                    loadAd(AdRequest.Builder().build())
+                } catch (t: Throwable) {
+                    Log.w("VizmoAds", "Banner load skipped: ${t.message}")
                 }
             }
-            try {
-                loadAd(AdRequest.Builder().build())
-            } catch (t: Throwable) {
-                Log.w("VizmoAds", "Banner load skipped: ${t.message}")
-            }
-        }
+        }.onFailure { error ->
+            Log.w("VizmoAds", "Banner AdView initialization skipped: ${error.message}")
+        }.getOrNull()
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, adView) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> adView.pause()
-                Lifecycle.Event.ON_RESUME -> adView.resume()
+                Lifecycle.Event.ON_PAUSE -> runCatching { adView?.pause() }
+                Lifecycle.Event.ON_RESUME -> runCatching { adView?.resume() }
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            adView.destroy()
+            runCatching { adView?.destroy() }
         }
     }
 
@@ -822,10 +833,12 @@ fun VizmoBannerAdPlacement(
                     )
                 }
             }
-            AndroidView(
-                factory = { adView },
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (adView != null) {
+                AndroidView(
+                    factory = { adView },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
     }
 }
