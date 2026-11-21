@@ -1,0 +1,76 @@
+{
+  "project_info": {
+    "project_number": "427971567327",
+    "project_id": "vizmo-fa12f",
+    "storage_bucket": "vizmo-fa12f.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:427971567327:android:278b93ec86fe552baf536a",
+        "android_client_info": {
+          "package_name": "com.aistudio.vizmo.master"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "427971567327-tbvisi8lidu8ia8rn0i6bijcjovjj2a7.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.vizmo.master",
+            "certificate_hash": "7968b140cb647e1359c138ac7aed60fce429ade9"
+          }
+        },
+        {
+          "client_id": "427971567327-dr6ji3tjt604br5q7rg4qvaocf32adf0.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDO2v-0kxv7p1AJclHDyNZDB0rLPIrBh8w"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "427971567327-dr6ji3tjt604br5q7rg4qvaocf32adf0.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:427971567327:android:298cef547e85d94caf536a",
+        "android_client_info": {
+          "package_name": "com.aistudio.vizmo.qxrktm"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "427971567327-dr6ji3tjt604br5q7rg4qvaocf32adf0.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDO2v-0kxv7p1AJclHDyNZDB0rLPIrBh8w"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "427971567327-dr6ji3tjt604br5q7rg4qvaocf32adf0.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

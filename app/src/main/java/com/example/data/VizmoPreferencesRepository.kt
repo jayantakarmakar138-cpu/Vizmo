@@ -5,7 +5,9 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
 private val Context.vizmoDataStore by preferencesDataStore(name = "vizmo_user_prefs")
@@ -30,25 +32,30 @@ class VizmoPreferencesRepository(private val context: Context) {
         val WATCH_HISTORY = stringPreferencesKey("watch_history_csv")
     }
 
-    val userState: Flow<PersistedUserState> = context.vizmoDataStore.data.map { prefs ->
-        val historyCsv = prefs[Keys.WATCH_HISTORY]
-        val historyList = if (historyCsv == null) {
-            listOf("yt_4xDzrJKXOOY", "yt_n61ULEU7CO0", "yt_M7lc1UVf-VE")
-        } else if (historyCsv.isBlank()) {
-            emptyList()
-        } else {
-            historyCsv.split(",").filter { it.isNotBlank() }
+    val userState: Flow<PersistedUserState> = context.vizmoDataStore.data
+        .map { prefs ->
+            val historyCsv = prefs[Keys.WATCH_HISTORY]
+            val historyList = if (historyCsv == null) {
+                listOf("yt_4xDzrJKXOOY", "yt_n61ULEU7CO0", "yt_M7lc1UVf-VE")
+            } else if (historyCsv.isBlank()) {
+                emptyList()
+            } else {
+                historyCsv.split(",").filter { it.isNotBlank() }
+            }
+            PersistedUserState(
+                subscribedChannelIds = prefs[Keys.SUBSCRIBED_CHANNELS]
+                    ?: VizmoSampleCatalog.initialSubscribedChannelIds,
+                likedVideoIds = prefs[Keys.LIKED_VIDEOS] ?: emptySet(),
+                dislikedVideoIds = prefs[Keys.DISLIKED_VIDEOS] ?: emptySet(),
+                watchLaterIds = prefs[Keys.WATCH_LATER] ?: setOf("yt_1ZYbU82GVz4", "yt_LXb3EKWsInQ"),
+                likedShortIds = prefs[Keys.LIKED_SHORTS] ?: emptySet(),
+                historyVideoIds = historyList
+            )
         }
-        PersistedUserState(
-            subscribedChannelIds = prefs[Keys.SUBSCRIBED_CHANNELS]
-                ?: VizmoSampleCatalog.initialSubscribedChannelIds,
-            likedVideoIds = prefs[Keys.LIKED_VIDEOS] ?: emptySet(),
-            dislikedVideoIds = prefs[Keys.DISLIKED_VIDEOS] ?: emptySet(),
-            watchLaterIds = prefs[Keys.WATCH_LATER] ?: setOf("yt_1ZYbU82GVz4", "yt_LXb3EKWsInQ"),
-            likedShortIds = prefs[Keys.LIKED_SHORTS] ?: emptySet(),
-            historyVideoIds = historyList
-        )
-    }
+        .catch { error ->
+            if (error is CancellationException) throw error
+            emit(PersistedUserState())
+        }
 
     suspend fun toggleSubscribe(channelId: String) {
         context.vizmoDataStore.edit { prefs ->

@@ -73,6 +73,9 @@ jobs:
           elif [ -f google-services.json ]; then
             cp google-services.json app/google-services.json
             echo "Copied root google-services.json to app/google-services.json."
+          elif [ -f public/assets/aistudio/google-services__6__317f5d1f.json ]; then
+            cp public/assets/aistudio/google-services__6__317f5d1f.json app/google-services.json
+            echo "Restored app/google-services.json from public/assets/aistudio/google-services__6__317f5d1f.json."
           elif [ -f public/assets/aistudio/google-services__4__e6e14ec3.json ]; then
             cp public/assets/aistudio/google-services__4__e6e14ec3.json app/google-services.json
             echo "Restored app/google-services.json from public/assets/aistudio/google-services__4__e6e14ec3.json."
@@ -157,6 +160,20 @@ jobs:
           cp "$AAB_SOURCE" "dist-aab/Vizmo-com.aistudio.vizmo.qxrktm-release.aab"
           ls -lh dist-aab/
 
+      - name: Extract AAB Signing Certificate Fingerprints (SHA-1 & SHA-256)
+        id: cert_fingerprints
+        run: |
+          AAB_PATH="dist-aab/Vizmo-com.aistudio.vizmo.qxrktm-release.aab"
+          CERT_INFO=$(keytool -printcert -jarfile "$AAB_PATH" 2>/dev/null || true)
+          SHA1=$(printf '%s\n' "$CERT_INFO" | awk -F'SHA1: ' '/SHA1:/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}')
+          SHA256=$(printf '%s\n' "$CERT_INFO" | awk -F'SHA256: ' '/SHA256:/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}')
+          SHA1="${SHA1:-Unavailable}"
+          SHA256="${SHA256:-Unavailable}"
+          echo "AAB Signing SHA-1  : $SHA1"
+          echo "AAB Signing SHA-256: $SHA256"
+          echo "sha1=$SHA1" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+
       - name: Upload AAB as GitHub Actions Artifact (non-blocking if quota is full)
         id: upload_artifact
         continue-on-error: true
@@ -172,11 +189,22 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AAB_SHA1: ${{ steps.cert_fingerprints.outputs.sha1 }}
+          AAB_SHA256: ${{ steps.cert_fingerprints.outputs.sha256 }}
         run: |
           TAG="latest-aab"
           ASSET="dist-aab/Vizmo-com.aistudio.vizmo.qxrktm-release.aab"
           TITLE="Vizmo Latest Play Store AAB (Android App Bundle)"
-          NOTES="Android App Bundle (\`.aab\`) for **Vizmo** (\`com.aistudio.vizmo.qxrktm\`, Firebase \`vizmo-fa12f\`). Signing mode: \`${{ steps.keystore.outputs.signing_mode }}\`. Built from commit \`${GITHUB_SHA}\`."
+          NOTES=$(cat <<EOF
+          Android App Bundle (\`.aab\`) for **Vizmo** (\`com.aistudio.vizmo.qxrktm\`, Firebase \`vizmo-fa12f\`).
+          Signing mode: \`${{ steps.keystore.outputs.signing_mode }}\`.
+          Built from commit \`${GITHUB_SHA}\`.
+
+          ### AAB Upload Key Certificate Fingerprints
+          - **SHA-1**: \`${AAB_SHA1}\`
+          - **SHA-256**: \`${AAB_SHA256}\`
+          EOF
+          )
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$ASSET" --clobber
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
@@ -191,6 +219,9 @@ jobs:
         run: rm -f "${GITHUB_WORKSPACE}/my-upload-key.jks"
 
       - name: Publish Build Summary
+        env:
+          AAB_SHA1: ${{ steps.cert_fingerprints.outputs.sha1 }}
+          AAB_SHA256: ${{ steps.cert_fingerprints.outputs.sha256 }}
         run: |
           {
             echo "### Vizmo Play Store AAB Ready"
@@ -199,6 +230,13 @@ jobs:
             echo "- **Firebase Project**: \`vizmo-fa12f\`"
             echo "- **Signing Mode**: \`${{ steps.keystore.outputs.signing_mode }}\`"
             echo "- **Direct Download (GitHub Releases)**: https://github.com/${{ github.repository }}/releases/tag/latest-aab"
+            echo ""
+            echo "### AAB Signing Certificate Fingerprints"
+            echo "| Fingerprint | Value |"
+            echo "| --- | --- |"
+            echo "| **SHA-1** | \`${AAB_SHA1}\` |"
+            echo "| **SHA-256** | \`${AAB_SHA256}\` |"
+            echo ""
             if [ "${{ steps.upload_artifact.outcome }}" != "success" ]; then
               echo "- **Artifact Upload**: Skipped (e.g., storage quota full) — use the **\`latest-aab\`** Release download link above."
             else

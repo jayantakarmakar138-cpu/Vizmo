@@ -162,20 +162,28 @@ fun VizmoRoot(
     var authError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
-        runCatching {
+        try {
             if (authManager.currentUser() == null) {
-                authManager.trySilentSignIn(context)
+                authManager.trySilentSignIn(activity ?: context)
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            android.util.Log.w("VizmoMain", "Silent sign-in skipped safely: ${t.message}")
         }
     }
 
     LaunchedEffect(currentUser?.uid) {
         val user = currentUser
-        VizmoAnalyticsManager.setUserId(user?.uid)
+        runCatching { VizmoAnalyticsManager.setUserId(user?.uid) }
         if (user != null) {
             withContext(Dispatchers.IO) {
-                runCatching {
+                try {
                     firestoreRepository.ensureUserCreatorInitialized(user)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    android.util.Log.w("VizmoMain", "Background profile bootstrap deferred safely: ${t.message}")
                 }
             }
         }
@@ -196,19 +204,28 @@ fun VizmoRoot(
                         coroutineScope.launch {
                             isSigningIn = true
                             authError = null
-                            when (val result = authManager.signInInteractive(context)) {
-                                is VizmoAuthResult.Success -> {
-                                    // Creator profile bootstrap runs asynchronously in LaunchedEffect(currentUser?.uid)
-                                    authError = null
+                            try {
+                                when (val result = authManager.signInInteractive(activity ?: context)) {
+                                    is VizmoAuthResult.Success -> {
+                                        // Any public Google account enters Home immediately;
+                                        // Firestore user profile auto-creates safely in LaunchedEffect(currentUser?.uid).
+                                        authError = null
+                                    }
+                                    is VizmoAuthResult.Cancelled -> {
+                                        authError = null
+                                    }
+                                    is VizmoAuthResult.Error -> {
+                                        authError = result.message
+                                    }
                                 }
-                                is VizmoAuthResult.Cancelled -> {
-                                    authError = null
-                                }
-                                is VizmoAuthResult.Error -> {
-                                    authError = result.message
-                                }
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (t: Throwable) {
+                                android.util.Log.e("VizmoMain", "Uncaught sign-in failure", t)
+                                authError = VizmoAuthManager.formatAuthException(t)
+                            } finally {
+                                isSigningIn = false
                             }
-                            isSigningIn = false
                         }
                     }
                 }

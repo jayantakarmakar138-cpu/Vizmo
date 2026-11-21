@@ -86,24 +86,36 @@ object VizmoNotificationHelper {
 
         added.forEach { channelId ->
             val topic = topicForCreatorUploads(channelId)
-            messaging.subscribeToTopic(topic)
-                .addOnFailureListener { e ->
-                    Log.d(TAG, "FCM topic subscribe deferred ($topic): ${e.message}")
-                }
+            runCatching {
+                messaging.subscribeToTopic(topic)
+                    .addOnFailureListener { e ->
+                        Log.d(TAG, "FCM topic subscribe deferred ($topic): ${e.message}")
+                    }
+            }.onFailure { e ->
+                Log.d(TAG, "FCM topic subscribe skipped ($topic): ${e.message}")
+            }
         }
         removed.forEach { channelId ->
             val topic = topicForCreatorUploads(channelId)
-            messaging.unsubscribeFromTopic(topic)
-                .addOnFailureListener { e ->
-                    Log.d(TAG, "FCM topic unsubscribe deferred ($topic): ${e.message}")
-                }
+            runCatching {
+                messaging.unsubscribeFromTopic(topic)
+                    .addOnFailureListener { e ->
+                        Log.d(TAG, "FCM topic unsubscribe deferred ($topic): ${e.message}")
+                    }
+            }.onFailure { e ->
+                Log.d(TAG, "FCM topic unsubscribe skipped ($topic): ${e.message}")
+            }
         }
         if (!ownCreatorUid.isNullOrBlank()) {
             val creatorTopic = topicForCreatorActivity(ownCreatorUid)
-            messaging.subscribeToTopic(creatorTopic)
-                .addOnFailureListener { e ->
-                    Log.d(TAG, "FCM creator activity topic deferred ($creatorTopic): ${e.message}")
-                }
+            runCatching {
+                messaging.subscribeToTopic(creatorTopic)
+                    .addOnFailureListener { e ->
+                        Log.d(TAG, "FCM creator activity topic deferred ($creatorTopic): ${e.message}")
+                    }
+            }.onFailure { e ->
+                Log.d(TAG, "FCM creator activity topic skipped ($creatorTopic): ${e.message}")
+            }
         }
     }
 
@@ -117,8 +129,10 @@ object VizmoNotificationHelper {
             if (!token.isNullOrBlank()) {
                 repository.registerFcmDeviceToken(uid = uid, token = token, pushEnabled = true)
             }
-        } catch (e: Exception) {
-            Log.d(TAG, "FCM token retrieval skipped/unavailable on device: ${e.message}")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.d(TAG, "FCM token retrieval skipped/unavailable on device: ${t.message}")
         }
     }
 

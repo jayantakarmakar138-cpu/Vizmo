@@ -54,14 +54,34 @@ class VizmoFirestoreRepository(private val appContext: Context) {
     }
 
     suspend fun ensureUserCreatorInitialized(user: FirebaseUser): Result<Unit> {
-        val uid = user.uid
+        val uid = user.uid.trim()
+        if (uid.isBlank()) {
+            return Result.failure(IllegalStateException("Authenticated FirebaseUser has blank uid"))
+        }
         val userDocPath = "users/$uid"
         val libraryDocPath = "users/$uid/library/state"
-        return try {
-            val userRef = db.collection("users").document(uid)
+        var primaryError: Throwable? = null
+
+        val userRef = try {
+            db.collection("users").document(uid)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            handleFirestoreError(t, OperationType.WRITE, userDocPath)
+            return Result.failure(t)
+        }
+
+        // 1. Auto-create public user profile document on first Google sign-in
+        try {
             val existingUser = userRef.get().await()
             if (!existingUser.exists()) {
-                val cleanName = user.displayName?.trim().takeIf { !it.isNullOrBlank() }
+                val emailFallbackName = user.email
+                    ?.substringBefore('@')
+                    ?.replace(Regex("[._\\-]+"), " ")
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                val cleanName = user.displayName?.trim()?.takeIf { it.isNotBlank() }
+                    ?: emailFallbackName
                     ?: user.phoneNumber?.takeLast(4)?.let { "Vizmo User $it" }
                     ?: "Vizmo Creator"
                 val handleBase = cleanName.lowercase().replace(Regex("[^a-z0-9]"), "").ifBlank { "creator" }
@@ -72,9 +92,9 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                     .ifBlank { "VC" }
                 val initialCreator = FirestoreUserCreator(
                     userId = uid,
-                    displayName = cleanName,
+                    displayName = cleanName.take(80),
                     handle = "@${handleBase.take(20)}_vizmo",
-                    avatarInitials = initials,
+                    avatarInitials = initials.take(4),
                     avatarColorHex = 0xFFFF6600,
                     bio = "",
                     avatarPhotoUri = user.photoUrl?.toString()?.take(1000),
@@ -89,7 +109,15 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                 )
                 userRef.set(initialCreator.toCreateMap()).await()
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            primaryError = t
+            handleFirestoreError(t, OperationType.WRITE, userDocPath)
+        }
 
+        // 2. Auto-create personal library state independently
+        try {
             val libraryRef = userRef.collection("library").document("state")
             val existingLibrary = libraryRef.get().await()
             if (!existingLibrary.exists()) {
@@ -104,7 +132,15 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                 )
                 libraryRef.set(initialLibrary.toCreateMap()).await()
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            if (primaryError == null) primaryError = t
+            handleFirestoreError(t, OperationType.WRITE, libraryDocPath)
+        }
 
+        // 3. Auto-create creator_earnings ledger document independently
+        try {
             val earningsRef = db.collection(VizmoFirestoreCollections.CREATOR_EARNINGS).document(uid)
             val existingEarnings = runCatching { earningsRef.get().await() }.getOrNull()
             if (existingEarnings == null || !existingEarnings.exists()) {
@@ -121,15 +157,15 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                     longFormatMonetized = false,
                     adSenseProfileStatus = "PLATFORM_ADMOB_PRE_ELIGIBILITY"
                 )
-                runCatching { earningsRef.set(initialEarnings.toCreateMap()).await() }
+                earningsRef.set(initialEarnings.toCreateMap()).await()
             }
-            Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, "$userDocPath | $libraryDocPath")
-            Result.failure(e)
+        } catch (t: Throwable) {
+            Log.w("VizmoFirestore", "Deferred creator_earnings bootstrap: ${t.message}")
         }
+
+        return if (primaryError == null) Result.success(Unit) else Result.failure(primaryError)
     }
 
     fun observeCurrentUser(uid: String): Flow<Result<FirestoreUserCreator?>> {

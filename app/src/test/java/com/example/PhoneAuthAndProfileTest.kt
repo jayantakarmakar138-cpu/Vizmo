@@ -60,4 +60,54 @@ class PhoneAuthAndProfileTest {
         assertEquals("file:///data/user/0/app/files/profile_media/avatar_1.jpg", fullMap["avatarPhotoUri"])
         assertEquals("file:///data/user/0/app/files/profile_media/cover_1.jpg", fullMap["coverPhotoUri"])
     }
+
+    @Test
+    fun formatAuthException_includesStatusCodeAndSha1HintForDeveloperError() {
+        val apiError = com.google.android.gms.common.api.ApiException(
+            com.google.android.gms.common.api.Status(
+                com.google.android.gms.common.api.CommonStatusCodes.DEVELOPER_ERROR,
+                "Developer console is not set up correctly"
+            )
+        )
+        val formatted = VizmoAuthManager.formatAuthException(apiError)
+        assertTrue(formatted.contains("code=10"))
+        assertTrue(formatted.contains("SHA-1"))
+        assertTrue(formatted.contains("com.aistudio.vizmo.qxrktm"))
+    }
+
+    @Test
+    fun formatAuthException_includesSignInFailedAndParsingDiagnostics() {
+        val signInFailed = com.google.android.gms.common.api.ApiException(
+            com.google.android.gms.common.api.Status(12500, "Sign-in failed")
+        )
+        val failedMsg = VizmoAuthManager.formatAuthException(signInFailed)
+        assertTrue(failedMsg.contains("code=12500"))
+        assertTrue(failedMsg.contains("Sign-in method"))
+        assertTrue(failedMsg.contains("SHA-1"))
+
+        val parseError = com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException(
+            IllegalArgumentException("Missing idToken field")
+        )
+        val parseMsg = VizmoAuthManager.formatAuthException(parseError)
+        assertTrue(parseMsg.contains("GoogleIdTokenParsingException"))
+    }
+
+    @Test
+    fun formatAuthException_formatsCredentialManagerAndGenericExceptionsSafely() {
+        val noCred = androidx.credentials.exceptions.NoCredentialException("No credentials available")
+        val noCredMsg = VizmoAuthManager.formatAuthException(noCred)
+        assertTrue(noCredMsg.contains("SHA-1"))
+
+        val unknownCred = androidx.credentials.exceptions.GetCredentialUnknownException(
+            "[28444] Developer console is not set up correctly"
+        )
+        val unknownMsg = VizmoAuthManager.formatAuthException(unknownCred)
+        assertTrue(unknownMsg.contains("28444"))
+        assertTrue(unknownMsg.contains("SHA-1"))
+
+        val unexpected = IllegalStateException("Simulated null token failure")
+        val unexpectedMsg = VizmoAuthManager.formatAuthException(unexpected)
+        assertTrue(unexpectedMsg.contains("IllegalStateException"))
+        assertTrue(unexpectedMsg.contains("Simulated null token failure"))
+    }
 }

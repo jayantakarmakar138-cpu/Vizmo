@@ -153,21 +153,34 @@ fun AuthScreen(
             }
 
             if (!errorMessage.isNullOrBlank()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(VizmoLiveRed.copy(alpha = 0.16f))
-                        .border(1.dp, VizmoLiveRed.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                        .testTag("auth_error_banner")
-                ) {
-                    Text(
-                        text = errorMessage,
-                        style = MaterialTheme.typography.bodySmall.copy(color = Color.White),
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(VizmoLiveRed.copy(alpha = 0.16f))
+                            .border(1.dp, VizmoLiveRed.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .testTag("auth_error_banner"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Google Sign-In Error",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                color = Color(0xFFFFB4AB),
+                                fontWeight = FontWeight.Bold
+                            )
+                        )
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = Color.White,
+                                lineHeight = 18.sp
+                            ),
+                            textAlign = TextAlign.Start,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
 

@@ -73,6 +73,9 @@ jobs:
           elif [ -f google-services.json ]; then
             cp google-services.json app/google-services.json
             echo "Copied root google-services.json to app/google-services.json."
+          elif [ -f public/assets/aistudio/google-services__6__317f5d1f.json ]; then
+            cp public/assets/aistudio/google-services__6__317f5d1f.json app/google-services.json
+            echo "Restored app/google-services.json from public/assets/aistudio/google-services__6__317f5d1f.json."
           elif [ -f public/assets/aistudio/google-services__4__e6e14ec3.json ]; then
             cp public/assets/aistudio/google-services__4__e6e14ec3.json app/google-services.json
             echo "Restored app/google-services.json from public/assets/aistudio/google-services__4__e6e14ec3.json."
@@ -124,6 +127,30 @@ jobs:
           cp "$APK_SOURCE" "dist-apk/Vizmo-com.aistudio.vizmo.qxrktm-debug.apk"
           ls -lh dist-apk/
 
+      - name: Extract APK Signing Certificate Fingerprints (SHA-1 & SHA-256)
+        id: cert_fingerprints
+        run: |
+          APK_PATH="dist-apk/Vizmo-com.aistudio.vizmo.qxrktm-debug.apk"
+          CERT_INFO=$(keytool -printcert -jarfile "$APK_PATH" 2>/dev/null || true)
+          SHA1=$(printf '%s\n' "$CERT_INFO" | awk -F'SHA1: ' '/SHA1:/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}')
+          SHA256=$(printf '%s\n' "$CERT_INFO" | awk -F'SHA256: ' '/SHA256:/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}')
+
+          if [ -z "$SHA1" ] && [ -f debug.keystore ]; then
+            KS_INFO=$(keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android 2>/dev/null || true)
+            SHA1=$(printf '%s\n' "$KS_INFO" | awk -F'SHA1: ' '/SHA1:/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}')
+            SHA256=$(printf '%s\n' "$KS_INFO" | awk -F'SHA256: ' '/SHA256:/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}')
+          fi
+
+          SHA1="${SHA1:-Unavailable}"
+          SHA256="${SHA256:-Unavailable}"
+          echo "================================================================"
+          echo "APK Signing Certificate Fingerprints (com.aistudio.vizmo.qxrktm)"
+          echo "SHA-1  : $SHA1"
+          echo "SHA-256: $SHA256"
+          echo "================================================================"
+          echo "sha1=$SHA1" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+
       - name: Upload APK as GitHub Actions Artifact (non-blocking if quota is full)
         id: upload_artifact
         continue-on-error: true
@@ -139,11 +166,23 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APK_SHA1: ${{ steps.cert_fingerprints.outputs.sha1 }}
+          APK_SHA256: ${{ steps.cert_fingerprints.outputs.sha256 }}
         run: |
           TAG="latest-apk"
           ASSET="dist-apk/Vizmo-com.aistudio.vizmo.qxrktm-debug.apk"
           TITLE="Vizmo Latest Android APK (Direct Download)"
-          NOTES="Direct installable Android APK for **Vizmo** (\`com.aistudio.vizmo.qxrktm\`, Firebase \`vizmo-fa12f\`). Built from commit \`${GITHUB_SHA}\`."
+          NOTES=$(cat <<EOF
+          Direct installable Android APK for **Vizmo** (\`com.aistudio.vizmo.qxrktm\`, Firebase \`vizmo-fa12f\`).
+          Built from commit \`${GITHUB_SHA}\`.
+
+          ### APK Signing Certificate Fingerprints (for Firebase Google Sign-In)
+          - **SHA-1**: \`${APK_SHA1}\`
+          - **SHA-256**: \`${APK_SHA256}\`
+
+          Add this **SHA-1** in **Firebase Console → Project settings → Your apps → \`com.aistudio.vizmo.qxrktm\` → Add fingerprint**, then download the updated \`google-services.json\`.
+          EOF
+          )
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$ASSET" --clobber
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
@@ -154,6 +193,9 @@ jobs:
           fi
 
       - name: Publish Build Summary
+        env:
+          APK_SHA1: ${{ steps.cert_fingerprints.outputs.sha1 }}
+          APK_SHA256: ${{ steps.cert_fingerprints.outputs.sha256 }}
         run: |
           {
             echo "### Vizmo Android APK Ready"
@@ -161,6 +203,15 @@ jobs:
             echo "- **Package / Application ID**: \`com.aistudio.vizmo.qxrktm\`"
             echo "- **Firebase Project**: \`vizmo-fa12f\`"
             echo "- **Direct Download (GitHub Releases)**: https://github.com/${{ github.repository }}/releases/tag/latest-apk"
+            echo ""
+            echo "### APK Signing Certificate Fingerprints (Required for Google Sign-In)"
+            echo "| Fingerprint | Value |"
+            echo "| --- | --- |"
+            echo "| **SHA-1** | \`${APK_SHA1}\` |"
+            echo "| **SHA-256** | \`${APK_SHA256}\` |"
+            echo ""
+            echo "> **Firebase Setup**: Open **Firebase Console → Project settings → Your apps → \`com.aistudio.vizmo.qxrktm\` → Add fingerprint**, paste the **SHA-1** above, save, and update \`app/google-services.json\` (or the \`GOOGLE_SERVICES_JSON\` GitHub secret)."
+            echo ""
             if [ "${{ steps.upload_artifact.outcome }}" != "success" ]; then
               echo "- **Artifact Upload**: Skipped (e.g., storage quota full) — use the **\`latest-apk\`** Release download link above."
             else

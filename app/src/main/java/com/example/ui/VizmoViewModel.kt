@@ -64,6 +64,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -766,6 +767,19 @@ class VizmoViewModel(
             selectedShortId = transient.selectedShortId,
             snackbarMessage = transient.snackbarMessage
         )
+    }.catch { error ->
+        if (error is kotlinx.coroutines.CancellationException) throw error
+        android.util.Log.e("VizmoViewModel", "Recovered from uiState combine error: ${error.message}", error)
+        emit(
+            VizmoUiState(
+                userProfile = VizmoSampleCatalog.userProfile.copy(
+                    uid = currentUserId,
+                    email = currentUserEmail,
+                    phoneNumber = currentUserPhone
+                ),
+                firestoreErrorMessage = error.localizedMessage ?: "Temporary cloud sync issue"
+            )
+        )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -787,47 +801,68 @@ class VizmoViewModel(
     private fun observePushTopicsAndRealTimeAlerts() {
         viewModelScope.launch {
             if (currentUserId.isNotBlank()) {
-                VizmoNotificationHelper.syncDeviceTokenWithFirestore(currentUserId, firestoreRepository)
+                runCatching {
+                    VizmoNotificationHelper.syncDeviceTokenWithFirestore(currentUserId, firestoreRepository)
+                }.onFailure { error ->
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    android.util.Log.d("VizmoViewModel", "Device token sync skipped: ${error.message}")
+                }
             }
         }
         viewModelScope.launch {
-            uiState
-                .map { it.subscribedChannelIds }
-                .distinctUntilChanged()
-                .collect { subscribedIds ->
-                    VizmoNotificationHelper.syncFcmSubscriptions(
-                        subscribedChannelIds = subscribedIds,
-                        previousSubscribedChannelIds = previousSyncedTopicChannels,
-                        ownCreatorUid = currentUserId.takeIf { it.isNotBlank() }
-                    )
-                    previousSyncedTopicChannels = subscribedIds
-                }
+            try {
+                uiState
+                    .map { it.subscribedChannelIds }
+                    .distinctUntilChanged()
+                    .collect { subscribedIds ->
+                        runCatching {
+                            VizmoNotificationHelper.syncFcmSubscriptions(
+                                subscribedChannelIds = subscribedIds,
+                                previousSubscribedChannelIds = previousSyncedTopicChannels,
+                                ownCreatorUid = currentUserId.takeIf { it.isNotBlank() }
+                            )
+                        }
+                        previousSyncedTopicChannels = subscribedIds
+                    }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                android.util.Log.d("VizmoViewModel", "Topic subscription observer stopped safely: ${t.message}")
+            }
         }
         if (currentUserId.isNotBlank() && appContext != null) {
             viewModelScope.launch {
-                var initialLoaded = false
-                val seenIds = HashSet<String>()
-                firestoreRepository.observeUserNotifications(currentUserId).collect { result ->
-                    val items = result.getOrNull() ?: return@collect
-                    if (!initialLoaded) {
-                        items.forEach { seenIds.add(it.notificationId) }
-                        initialLoaded = true
-                    } else {
-                        items.filter { it.unread && seenIds.add(it.notificationId) }
-                            .take(3)
-                            .forEach { doc ->
-                                val item = doc.toNotificationItem()
-                                VizmoNotificationHelper.showSystemNotification(
-                                    context = appContext,
-                                    notificationId = item.id,
-                                    title = item.title,
-                                    body = item.message,
-                                    category = item.category,
-                                    videoId = item.videoId,
-                                    channelId = item.channelId
-                                )
-                            }
+                try {
+                    var initialLoaded = false
+                    val seenIds = HashSet<String>()
+                    firestoreRepository.observeUserNotifications(currentUserId).collect { result ->
+                        val items = result.getOrNull() ?: return@collect
+                        if (!initialLoaded) {
+                            items.forEach { seenIds.add(it.notificationId) }
+                            initialLoaded = true
+                        } else {
+                            items.filter { it.unread && seenIds.add(it.notificationId) }
+                                .take(3)
+                                .forEach { doc ->
+                                    runCatching {
+                                        val item = doc.toNotificationItem()
+                                        VizmoNotificationHelper.showSystemNotification(
+                                            context = appContext,
+                                            notificationId = item.id,
+                                            title = item.title,
+                                            body = item.message,
+                                            category = item.category,
+                                            videoId = item.videoId,
+                                            channelId = item.channelId
+                                        )
+                                    }
+                                }
+                        }
                     }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    android.util.Log.d("VizmoViewModel", "Notification observer stopped safely: ${t.message}")
                 }
             }
         }
@@ -836,53 +871,66 @@ class VizmoViewModel(
     private fun observeAutoPayoutThreshold() {
         if (currentUserId.isBlank()) return
         viewModelScope.launch {
-            uiState
-                .map { it.userProfile }
-                .distinctUntilChanged()
-                .collect { profile ->
-                    if (profile.uid == currentUserId &&
-                        MonetizationEngine.isPayoutThresholdReached(profile.creatorBalanceUsd) &&
-                        payoutReadyNotified.compareAndSet(false, true)
-                    ) {
-                        showMessage(
-                            "Payout threshold reached (${MonetizationEngine.formatUsd(profile.creatorBalanceUsd)})! Request your payout in Earnings & Analytics."
-                        )
+            try {
+                uiState
+                    .map { it.userProfile }
+                    .distinctUntilChanged()
+                    .collect { profile ->
+                        if (profile.uid == currentUserId &&
+                            MonetizationEngine.isPayoutThresholdReached(profile.creatorBalanceUsd) &&
+                            payoutReadyNotified.compareAndSet(false, true)
+                        ) {
+                            showMessage(
+                                "Payout threshold reached (${MonetizationEngine.formatUsd(profile.creatorBalanceUsd)})! Request your payout in Earnings & Analytics."
+                            )
+                        }
                     }
-                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                android.util.Log.d("VizmoViewModel", "Payout threshold observer stopped safely: ${t.message}")
+            }
         }
     }
 
     private fun hydrateYouTubeMetadata() {
         viewModelScope.launch(Dispatchers.IO) {
-            // Let the first UI frame and main feed settle before firing background metadata hydration
-            delay(800L)
-            val currentVideos = transientState.value.videos
-            val showcaseIds = setOf("ch_rising_vibe", "ch_pulse_shorts", "ch_acoustic_hall")
-            val hydratedVideos = currentVideos.map { video ->
-                async {
-                    if (video.channel.id in showcaseIds) return@async video
-                    val ytId = video.youtubeVideoId ?: return@async video
-                    val info = YouTubeDynamicService.fetchOEmbedMetadata(ytId)
-                    if (info != null && info.title.isNotBlank()) {
-                        video.copy(
-                            title = info.title,
-                            channel = if (info.authorName.isNotBlank()) {
-                                video.channel.copy(name = info.authorName)
-                            } else {
-                                video.channel
-                            }
-                        )
-                    } else {
-                        video
+            try {
+                // Let the first UI frame and main feed settle before firing background metadata hydration
+                delay(800L)
+                val currentVideos = transientState.value.videos
+                val showcaseIds = setOf("ch_rising_vibe", "ch_pulse_shorts", "ch_acoustic_hall")
+                val hydratedVideos = currentVideos.map { video ->
+                    async {
+                        if (video.channel.id in showcaseIds) return@async video
+                        val ytId = video.youtubeVideoId ?: return@async video
+                        val info = runCatching { YouTubeDynamicService.fetchOEmbedMetadata(ytId) }.getOrNull()
+                        if (info != null && info.title.isNotBlank()) {
+                            video.copy(
+                                title = info.title,
+                                channel = if (info.authorName.isNotBlank()) {
+                                    video.channel.copy(name = info.authorName)
+                                } else {
+                                    video.channel
+                                }
+                            )
+                        } else {
+                            video
+                        }
                     }
-                }
-            }.awaitAll()
+                }.awaitAll()
 
-            transientState.update {
-                it.copy(
-                    videos = hydratedVideos,
-                    isHydratingRemoteFeed = false
-                )
+                transientState.update {
+                    it.copy(
+                        videos = hydratedVideos,
+                        isHydratingRemoteFeed = false
+                    )
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                android.util.Log.d("VizmoViewModel", "Background YouTube metadata hydration skipped: ${t.message}")
+                transientState.update { it.copy(isHydratingRemoteFeed = false) }
             }
         }
     }
