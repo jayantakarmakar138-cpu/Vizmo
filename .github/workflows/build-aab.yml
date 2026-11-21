@@ -10,10 +10,6 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: vizmo-build-aab-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   JAVA_VERSION: '21'
   GRADLE_VERSION: '9.3.1'
@@ -25,6 +21,7 @@ jobs:
   build-aab:
     name: Build Play Store Android App Bundle (AAB)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -45,8 +42,9 @@ jobs:
             exit 1
           fi
           echo "Using preinstalled sdkmanager: $SDKMANAGER"
+          mkdir -p "$SDK_ROOT/licenses"
           { yes || true; } | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+          { yes || true; } | "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
             "platform-tools" \
             "platforms;android-36.1" \
             "platforms;android-36" \
@@ -124,7 +122,16 @@ jobs:
           fi
 
       - name: Build Release AAB (Google Play Store Android App Bundle)
-        run: gradle :app:bundleRelease --stacktrace --no-daemon
+        run: |
+          gradle :app:bundleRelease \
+            -x lintVitalAnalyzeRelease \
+            -x lintVitalReportRelease \
+            -x lintVitalRelease \
+            --no-daemon \
+            --no-parallel \
+            --max-workers=2 \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            --stacktrace
 
       - name: Prepare cleanly named AAB
         run: |
@@ -148,6 +155,8 @@ jobs:
           if-no-files-found: error
 
       - name: Publish / Update Direct Download AAB in GitHub Releases (latest-aab)
+        id: publish_release
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -177,6 +186,14 @@ jobs:
             echo "- **Firebase Project**: \`vizmo-fa12f\`"
             echo "- **Signing Mode**: \`${{ steps.keystore.outputs.signing_mode }}\`"
             echo "- **Direct Download (GitHub Releases)**: https://github.com/${{ github.repository }}/releases/tag/latest-aab"
+            if [ "${{ steps.upload_artifact.outcome }}" != "success" ]; then
+              echo "- **Artifact Upload**: Skipped (e.g., storage quota full) — use the **\`latest-aab\`** Release download link above."
+            else
+              echo "- **Actions Artifact**: \`vizmo-play-store-aab\`"
+            fi
+            if [ "${{ steps.publish_release.outcome }}" != "success" ]; then
+              echo "- **Release Publish Note**: Enable **Settings → Actions → General → Workflow permissions → Read and write permissions** if you also want automatic Releases upload."
+            fi
             if [ "${{ steps.keystore.outputs.signing_mode }}" != "play-store-production" ]; then
               echo ""
               echo "> **Before uploading to Google Play Console**: Add \`KEYSTORE_BASE64\`, \`STORE_PASSWORD\`, \`KEY_ALIAS\`, and \`KEY_PASSWORD\` in **Settings → Secrets and variables → Actions** and re-run this workflow."

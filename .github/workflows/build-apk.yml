@@ -10,10 +10,6 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: vizmo-build-apk-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   JAVA_VERSION: '21'
   GRADLE_VERSION: '9.3.1'
@@ -25,6 +21,7 @@ jobs:
   build-apk:
     name: Build Installable Android APK
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -45,8 +42,9 @@ jobs:
             exit 1
           fi
           echo "Using preinstalled sdkmanager: $SDKMANAGER"
+          mkdir -p "$SDK_ROOT/licenses"
           { yes || true; } | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+          { yes || true; } | "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
             "platform-tools" \
             "platforms;android-36.1" \
             "platforms;android-36" \
@@ -94,7 +92,13 @@ jobs:
           fi
 
       - name: Build Debug APK (direct phone installation)
-        run: gradle :app:assembleDebug --stacktrace --no-daemon
+        run: |
+          gradle :app:assembleDebug \
+            --no-daemon \
+            --no-parallel \
+            --max-workers=2 \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            --stacktrace
 
       - name: Prepare cleanly named APK
         run: |
@@ -118,6 +122,8 @@ jobs:
           if-no-files-found: error
 
       - name: Publish / Update Direct Download APK in GitHub Releases (latest-apk)
+        id: publish_release
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -143,8 +149,11 @@ jobs:
             echo "- **Firebase Project**: \`vizmo-fa12f\`"
             echo "- **Direct Download (GitHub Releases)**: https://github.com/${{ github.repository }}/releases/tag/latest-apk"
             if [ "${{ steps.upload_artifact.outcome }}" != "success" ]; then
-              echo "- **Note**: Actions artifact upload was skipped (e.g., storage quota full), so download the APK directly from the **\`latest-apk\`** release link above."
+              echo "- **Artifact Upload**: Skipped (e.g., storage quota full) — use the **\`latest-apk\`** Release download link above."
             else
-              echo "- **Actions Artifact**: \`vizmo-android-apk\` (also mirrored in **Releases → \`latest-apk\`**)"
+              echo "- **Actions Artifact**: \`vizmo-android-apk\`"
+            fi
+            if [ "${{ steps.publish_release.outcome }}" != "success" ]; then
+              echo "- **Release Publish Note**: Enable **Settings → Actions → General → Workflow permissions → Read and write permissions** if you also want automatic Releases upload."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
