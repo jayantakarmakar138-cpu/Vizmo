@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MonetizationOn
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SmartDisplay
 import androidx.compose.material.icons.outlined.Subscriptions
 import androidx.compose.material.icons.outlined.SwitchAccount
@@ -139,6 +140,10 @@ fun YouProfileScreen(
     onOpenMonetizationSetup: () -> Unit = {},
     onRequestPayout: () -> Unit = {},
     onSignOutClick: () -> Unit = {},
+    onEditThumbnailClick: (CreatorMediaItem) -> Unit = {},
+    onBoostClick: (CreatorMediaItem) -> Unit = {},
+    onDeleteClick: (CreatorMediaItem) -> Unit = {},
+    onShareMyChannel: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedDashboardTab by remember { mutableStateOf(YouDashboardTab.PROFILE_LIBRARY) }
@@ -316,6 +321,14 @@ fun YouProfileScreen(
                                 icon = Icons.Outlined.SwitchAccount,
                                 label = "Open channel",
                                 onClick = onOpenMyChannel
+                            )
+                        }
+                        item {
+                            QuickProfilePill(
+                                icon = Icons.Outlined.Share,
+                                label = "Share channel",
+                                onClick = onShareMyChannel,
+                                modifier = Modifier.testTag("you_pill_share_channel")
                             )
                         }
                     } else {
@@ -643,7 +656,10 @@ fun YouProfileScreen(
                             item = mediaItem,
                             onVideoClick = onVideoClick,
                             onShortClick = onShortClick,
-                            onOptionsClick = onOptionsClick
+                            onOptionsClick = onOptionsClick,
+                            onEditThumbnailClick = onEditThumbnailClick,
+                            onBoostClick = onBoostClick,
+                            onDeleteClick = onDeleteClick
                         )
                     }
                 }
@@ -974,21 +990,22 @@ private fun MonetizationEligibilityCard(
     modifier: Modifier = Modifier
 ) {
     val effectiveTotalViews = maxOf(userProfile.totalViews, userProfile.shortsViews)
-    val setupUnlocked = MonetizationEngine.isMonetizationSetupUnlocked(
+    val isSuspendedByStrikes = MonetizationEngine.isMonetizationRevokedByStrikes(userProfile)
+    val setupUnlocked = !isSuspendedByStrikes && MonetizationEngine.isMonetizationSetupUnlocked(
         subscribers = userProfile.subscriberCount,
         totalViews = effectiveTotalViews
     )
     val tier = MonetizationEngine.resolveTier(userProfile)
-    val shortsUnlocked = userProfile.shortsMonetized || MonetizationEngine.isShortsMonetized(
+    val shortsUnlocked = !isSuspendedByStrikes && (userProfile.shortsMonetized || MonetizationEngine.isShortsMonetized(
         subscribers = userProfile.subscriberCount,
         shortsViews = userProfile.shortsViews,
         totalViews = userProfile.totalViews,
         setupStatus = userProfile.monetizationSetupStatus
-    )
-    val longUnlocked = userProfile.longFormatMonetized || MonetizationEngine.isLongFormatMonetized(
+    ))
+    val longUnlocked = !isSuspendedByStrikes && (userProfile.longFormatMonetized || MonetizationEngine.isLongFormatMonetized(
         subscribers = userProfile.subscriberCount,
         watchHours = userProfile.watchHours
-    )
+    ))
     val anyEligible = shortsUnlocked || longUnlocked
     val estimatedEarnings = MonetizationEngine.estimateCreatorEarningsUsd(userProfile)
     val unpaidBalance = userProfile.creatorBalanceUsd
@@ -1035,21 +1052,82 @@ private fun MonetizationEligibilityCard(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .background(if (anyEligible) VizmoOrange.copy(alpha = 0.16f) else VizmoChipSurface)
+                    .background(
+                        when {
+                            isSuspendedByStrikes -> Color(0xFFFF4D4F).copy(alpha = 0.18f)
+                            anyEligible -> VizmoOrange.copy(alpha = 0.16f)
+                            else -> VizmoChipSurface
+                        }
+                    )
                     .padding(horizontal = 8.dp, vertical = 3.dp)
             ) {
                 Text(
-                    text = when (tier) {
-                        ChannelMonetizationTier.BOTH_ACTIVE -> "SHORTS & LONG ON"
-                        ChannelMonetizationTier.SHORTS_ONLY -> "SHORTS 70/30 ON"
-                        ChannelMonetizationTier.LONG_FORMAT_ONLY -> "LONG 65/35 ON"
-                        ChannelMonetizationTier.IN_PROGRESS -> "IN PROGRESS"
+                    text = when {
+                        isSuspendedByStrikes -> "SUSPENDED (3/3)"
+                        tier == ChannelMonetizationTier.BOTH_ACTIVE -> "SHORTS & LONG ON"
+                        tier == ChannelMonetizationTier.SHORTS_ONLY -> "SHORTS 70/30 ON"
+                        tier == ChannelMonetizationTier.LONG_FORMAT_ONLY -> "LONG 65/35 ON"
+                        else -> "IN PROGRESS"
                     },
                     style = MaterialTheme.typography.labelSmall.copy(
-                        color = if (anyEligible) VizmoOrange else VizmoTextSecondary,
+                        color = when {
+                            isSuspendedByStrikes -> Color(0xFFD32F2F)
+                            anyEligible -> VizmoOrange
+                            else -> VizmoTextSecondary
+                        },
                         fontWeight = FontWeight.Bold
                     )
                 )
+            }
+        }
+
+        if (userProfile.strikeCount > 0 || isSuspendedByStrikes) {
+            val strikeBg = if (isSuspendedByStrikes) Color(0xFFD32F2F).copy(alpha = 0.10f) else VizmoOrange.copy(alpha = 0.10f)
+            val strikeBorder = if (isSuspendedByStrikes) Color(0xFFD32F2F).copy(alpha = 0.45f) else VizmoOrange.copy(alpha = 0.45f)
+            val strikeAccent = if (isSuspendedByStrikes) Color(0xFFD32F2F) else VizmoOrange
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(strikeBg)
+                    .border(1.dp, strikeBorder, RoundedCornerShape(12.dp))
+                    .padding(12.dp)
+                    .testTag("creator_strike_standing_banner"),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = if (isSuspendedByStrikes) {
+                        "Account Suspended · Monetization Disabled (${userProfile.strikeCount}/3 Strikes)"
+                    } else {
+                        "Policy Strike Warning: ${userProfile.strikeCount} / 3 Strikes"
+                    },
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        color = strikeAccent,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                )
+                Text(
+                    text = if (isSuspendedByStrikes) {
+                        userProfile.suspensionReason.ifBlank {
+                            "Monetization has been automatically disabled and uploads suspended after reaching 3 policy/copyright strikes."
+                        }
+                    } else {
+                        "Reaching 3 safety or copyright strikes will automatically disable monetization and suspend your account."
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        color = VizmoTextPrimary,
+                        lineHeight = 16.sp
+                    )
+                )
+                if (userProfile.lastStrikeReason.isNotBlank()) {
+                    Text(
+                        text = "Latest notice: ${userProfile.lastStrikeReason}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = VizmoTextSecondary,
+                            lineHeight = 15.sp
+                        )
+                    )
+                }
             }
         }
 
@@ -1218,11 +1296,21 @@ private fun MonetizationEligibilityCard(
                             )
                         )
                     }
-                    if (setupUnlocked) {
+                    if (isSuspendedByStrikes) {
                         Text(
-                            text = "Eligibility unlocked! Submit your Bank Account, PAN & Full Address once to enable creator monetization and payouts.",
+                            text = "Monetization activation is disabled because your account has reached 3 safety/copyright strikes.",
                             style = MaterialTheme.typography.labelSmall.copy(
-                                color = VizmoOrangeLight,
+                                color = Color(0xFFD32F2F),
+                                fontWeight = FontWeight.SemiBold,
+                                lineHeight = 16.sp
+                            )
+                        )
+                    } else if (setupUnlocked) {
+                        Text(
+                            text = "Eligibility unlocked! Accept Vizmo Guidelines & Terms, then submit your Bank Account, PAN & Address Proof once to enable monetization and payouts.",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                color = VizmoOrange,
+                                fontWeight = FontWeight.Medium,
                                 lineHeight = 15.sp
                             )
                         )
@@ -1242,7 +1330,7 @@ private fun MonetizationEligibilityCard(
                                 text = if (userProfile.monetizationSetupStatus == MonetizationSetupStatus.REJECTED) {
                                     "Update & Resubmit Monetization Form"
                                 } else {
-                                    "Complete One-Time Monetization Setup"
+                                    "Accept Terms & Setup Monetization"
                                 },
                                 fontWeight = FontWeight.Bold
                             )

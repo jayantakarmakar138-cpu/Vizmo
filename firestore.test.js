@@ -156,13 +156,37 @@ test("Owner library subcollection is strictly isolated per user", async () => {
       watchLaterIds: ["yt_LXb3EKWsInQ"],
       likedShortIds: [],
       historyVideoIds: ["yt_4xDzrJKXOOY"],
+      categoryInterests: { COMEDY: 18, MUSIC: 25, SHORTS: 12 },
       createdAt: now,
       updatedAt: now,
     })
   );
 
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("library").doc("state").update({
+      categoryInterests: { COMEDY: 24, MUSIC: 30, DEVOTIONAL: 15, VLOGS: 10, SHORTS: 16 },
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Oversized categoryInterests map (> 20 entries) or wrong type must fail
+  const oversizedInterests = {};
+  for (let i = 0; i < 21; i++) oversizedInterests[`CAT_${i}`] = i + 1;
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("library").doc("state").update({
+      categoryInterests: oversizedInterests,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
   await assertFails(
     bobDb.collection("users").doc(ALICE_UID).collection("library").doc("state").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("library").doc("state").update({
+      categoryInterests: { COMEDY: 99 },
+      updatedAt: new Date(Date.now() - 300),
+    })
   );
 });
 
@@ -1057,6 +1081,559 @@ test("Private payoutSettings, monetization_applications, Master admin approval/p
   await assertFails(aliceDb.collection("milestone_gifts").doc("gift_100k_alice").get());
   await assertFails(bobDb.collection("milestone_gifts").get());
 });
+
+test("Live cheers enforce sender identity, 70/30 creator share vs. platform commission, and immutability", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 1500);
+
+  const validCheer = {
+    cheerId: "cheer_live_1",
+    videoId: "live_stream_1",
+    creatorId: ALICE_UID,
+    creatorName: "Sonali Studio",
+    senderUserId: BOB_UID,
+    senderName: "Bob Viewer",
+    senderColorHex: 0xFFFF6600,
+    giftId: "SUPER_HEART",
+    giftName: "Super Heart",
+    giftEmoji: "💖",
+    coinsAmount: 500,
+    grossAmountUsd: 4.99,
+    creatorSharePercent: 70,
+    platformSharePercent: 30,
+    creatorShareUsd: 3.493,
+    platformCommissionUsd: 1.497,
+    message: "Awesome live session!",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Unauthenticated reads/writes fail
+  await assertFails(unauthDb.collection("live_cheers").doc("cheer_live_1").set(validCheer));
+  await assertFails(unauthDb.collection("live_cheers").where("videoId", "==", "live_stream_1").get());
+
+  // Spoofed senderUserId fails
+  await assertFails(
+    aliceDb.collection("live_cheers").doc("cheer_spoof").set({
+      ...validCheer,
+      cheerId: "cheer_spoof",
+    })
+  );
+
+  // Tampered platform commission split (e.g. 90/10 instead of 70/30) fails
+  await assertFails(
+    bobDb.collection("live_cheers").doc("cheer_bad_split").set({
+      ...validCheer,
+      cheerId: "cheer_bad_split",
+      creatorSharePercent: 90,
+      platformSharePercent: 10,
+      creatorShareUsd: 4.491,
+      platformCommissionUsd: 0.499,
+    })
+  );
+
+  // Valid cheer succeeds and can be read by viewers and host
+  await assertSucceeds(bobDb.collection("live_cheers").doc("cheer_live_1").set(validCheer));
+  await assertSucceeds(
+    aliceDb.collection("live_cheers").where("videoId", "==", "live_stream_1").get()
+  );
+
+  // Immutable: updates and deletes fail
+  await assertFails(
+    bobDb.collection("live_cheers").doc("cheer_live_1").update({
+      coinsAmount: 9999,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(bobDb.collection("live_cheers").doc("cheer_live_1").delete());
+});
+
+test("Channel memberships enforce member/creator isolation, tier validation, and 70/30 platform commission", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext("charlie_other_3").firestore();
+  const now = new Date(Date.now() - 1500);
+  const membershipId = `${ALICE_UID}_${BOB_UID}`;
+
+  const validMembership = {
+    membershipId,
+    creatorId: ALICE_UID,
+    creatorName: "Sonali Studio",
+    creatorHandle: "@sonali_vizmo",
+    memberUserId: BOB_UID,
+    memberName: "Bob Viewer",
+    tierId: "SUPPORTER",
+    tierName: "Supporter",
+    monthlyPriceUsd: 1.99,
+    creatorSharePercent: 70,
+    platformSharePercent: 30,
+    creatorShareUsd: 1.393,
+    platformCommissionUsd: 0.597,
+    status: "ACTIVE",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Unauthenticated denied
+  await assertFails(unauthDb.collection("channel_memberships").doc(membershipId).set(validMembership));
+
+  // Bad commission split denied
+  await assertFails(
+    bobDb.collection("channel_memberships").doc(membershipId).set({
+      ...validMembership,
+      creatorShareUsd: 1.99,
+      platformCommissionUsd: 0.0,
+    })
+  );
+
+  // Member joins successfully
+  await assertSucceeds(bobDb.collection("channel_memberships").doc(membershipId).set(validMembership));
+
+  // Both member and creator can query/read their membership; unrelated third user is denied
+  await assertSucceeds(
+    bobDb.collection("channel_memberships").where("memberUserId", "==", BOB_UID).get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("channel_memberships").where("creatorId", "==", ALICE_UID).get()
+  );
+  await assertFails(charlieDb.collection("channel_memberships").doc(membershipId).get());
+
+  // Member can upgrade tier to VIP_BACKER with valid 70/30 split
+  await assertSucceeds(
+    bobDb.collection("channel_memberships").doc(membershipId).update({
+      tierId: "VIP_BACKER",
+      tierName: "VIP Backer",
+      monthlyPriceUsd: 9.99,
+      creatorSharePercent: 70,
+      platformSharePercent: 30,
+      creatorShareUsd: 6.993,
+      platformCommissionUsd: 2.997,
+      status: "ACTIVE",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Unrelated user cannot cancel Bob's membership
+  await assertFails(
+    charlieDb.collection("channel_memberships").doc(membershipId).update({
+      status: "CANCELLED",
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Member can cancel their own membership
+  await assertSucceeds(
+    bobDb.collection("channel_memberships").doc(membershipId).update({
+      status: "CANCELLED",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+});
+
+test("Boost system enforces platform_settings read-only for creators, boost_requests isolation, and admin-only video boost activation", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const masterDb = testEnv.authenticatedContext("master_admin_uid", {
+    email: "karmakarsonali769@gmail.com",
+    email_verified: true,
+    admin: true,
+  }).firestore();
+  const now = new Date(Date.now() - 1500);
+
+  const bankConfig = {
+    accountHolderName: "Vizmo Digital Media Pvt Ltd",
+    bankName: "HDFC Bank",
+    accountNumber: "50200012345678",
+    ifscCode: "HDFC0001234",
+    branchName: "Kolkata Salt Lake",
+    upiId: "vizmo.boost@hdfcbank",
+    paymentInstructions: "Transfer exact package amount via IMPS/NEFT/UPI and submit your UTR.",
+    active: true,
+    updatedAt: now,
+  };
+
+  // Creators cannot write platform_settings; Master Admin can
+  await assertFails(aliceDb.collection("platform_settings").doc("funding_bank").set(bankConfig));
+  await assertSucceeds(masterDb.collection("platform_settings").doc("funding_bank").set(bankConfig));
+
+  // Unauthenticated cannot read; signed-in creators can read platform funding bank details
+  await assertFails(unauthDb.collection("platform_settings").doc("funding_bank").get());
+  await assertSucceeds(aliceDb.collection("platform_settings").doc("funding_bank").get());
+
+  // Alice uploads a video (cannot self-set isBoosted on create)
+  const videoBase = {
+    userId: ALICE_UID,
+    creatorId: ALICE_UID,
+    creatorName: "Alice Studio",
+    creatorHandle: "@alice_vizmo",
+    creatorAvatarColorHex: 0xffff6600,
+    title: "Boost Candidate Video",
+    description: "Original upload ready for promotion",
+    videoUrl: "https://storage.googleapis.com/exoplayer-test-media-0/BigBuckBunny_320x180.mp4",
+    fallbackStreamUrl: "https://storage.googleapis.com/exoplayer-test-media-0/BigBuckBunny_320x180.mp4",
+    formatType: "LONG_FORMAT",
+    category: "TECH",
+    visibility: "PUBLIC",
+    viewCount: 10,
+    watchSeconds: 120,
+    baseLikesCount: 2,
+    durationLabel: "03:20",
+    liveStream: false,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertFails(
+    aliceDb.collection("videos").doc("vid_boost_1").set({
+      ...videoBase,
+      isBoosted: true,
+    })
+  );
+  await assertSucceeds(aliceDb.collection("videos").doc("vid_boost_1").set(videoBase));
+
+  // Alice submits a valid boost request with UTR
+  const validBoostReq = {
+    requestId: "boost_req_001",
+    videoId: "vid_boost_1",
+    mediaTitle: "Boost Candidate Video",
+    formatType: "LONG_FORMAT",
+    creatorId: ALICE_UID,
+    userId: ALICE_UID,
+    creatorName: "Alice Studio",
+    creatorHandle: "@alice_vizmo",
+    packageId: "GROWTH_3D",
+    packageName: "Growth Boost",
+    durationHours: 72,
+    estimatedReachLabel: "8K - 18K views",
+    amountInr: 299,
+    utrNumber: "UTR411229988776",
+    fundingBankName: "HDFC Bank",
+    fundingBankAccount: "50200012345678",
+    fundingIfscCode: "HDFC0001234",
+    status: "PENDING",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Unauthenticated, self-approved status, or short invalid UTR are denied
+  await assertFails(unauthDb.collection("boost_requests").doc("boost_req_001").set(validBoostReq));
+  await assertFails(
+    aliceDb.collection("boost_requests").doc("boost_req_bad_status").set({
+      ...validBoostReq,
+      requestId: "boost_req_bad_status",
+      status: "ACTIVE",
+    })
+  );
+  await assertFails(
+    aliceDb.collection("boost_requests").doc("boost_req_short_utr").set({
+      ...validBoostReq,
+      requestId: "boost_req_short_utr",
+      utrNumber: "123",
+    })
+  );
+
+  // Valid PENDING boost request succeeds
+  await assertSucceeds(aliceDb.collection("boost_requests").doc("boost_req_001").set(validBoostReq));
+
+  // Owner & Master Admin can query/read; Bob is denied
+  await assertSucceeds(aliceDb.collection("boost_requests").where("userId", "==", ALICE_UID).get());
+  await assertSucceeds(masterDb.collection("boost_requests").doc("boost_req_001").get());
+  await assertFails(bobDb.collection("boost_requests").doc("boost_req_001").get());
+
+  // Creator cannot self-approve boost request or self-boost video
+  const futureExpiry = new Date(Date.now() + 72 * 3600 * 1000);
+  await assertFails(
+    aliceDb.collection("boost_requests").doc("boost_req_001").update({
+      status: "APPROVED",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("videos").doc("vid_boost_1").update({
+      isBoosted: true,
+      boostExpiresAt: futureExpiry,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Master Admin approves boost request and activates isBoosted + boostExpiresAt on the video
+  await assertSucceeds(
+    masterDb.collection("boost_requests").doc("boost_req_001").update({
+      status: "ACTIVE",
+      reviewedBy: "karmakarsonali769@gmail.com",
+      reviewNotes: "UTR verified",
+      boostExpiresAt: futureExpiry,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertSucceeds(
+    masterDb.collection("videos").doc("vid_boost_1").update({
+      isBoosted: true,
+      boostExpiresAt: futureExpiry,
+      boostPackageId: "GROWTH_3D",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+});
+
+test("17. Top-level /notifications cross-user Like & Comment alerts and owner-only video deletion", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com" }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com" }).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  const likeNotif = {
+    notificationId: "like_vid1_bob_100",
+    recipientUserId: ALICE_UID,
+    actorUserId: BOB_UID,
+    actorName: "Bob Viewer",
+    actorColorHex: 0xff2196f3,
+    type: "LIKE",
+    title: "New like on your video",
+    message: "Bob Viewer liked \"Vizmo Travel Vlog\"",
+    videoId: "vid_1",
+    channelId: ALICE_UID,
+    unread: true,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const commentNotif = {
+    notificationId: "comment_short1_bob_101",
+    recipientUserId: ALICE_UID,
+    actorUserId: BOB_UID,
+    actorName: "Bob Viewer",
+    actorColorHex: 0xff2196f3,
+    type: "COMMENT",
+    title: "New comment on your Short",
+    message: "Bob Viewer commented: Awesome edit!",
+    videoId: "short_1",
+    channelId: ALICE_UID,
+    unread: true,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Unauthenticated or spoofed actor cannot create notifications
+  await assertFails(unauthDb.collection("notifications").doc(likeNotif.notificationId).set(likeNotif));
+  await assertFails(
+    bobDb.collection("notifications").doc("spoof_notif").set({
+      ...likeNotif,
+      notificationId: "spoof_notif",
+      actorUserId: ALICE_UID,
+    })
+  );
+
+  // Bob directly creates Like & Comment notifications for Alice (without needing get() first)
+  await assertSucceeds(bobDb.collection("notifications").doc(likeNotif.notificationId).set(likeNotif));
+  await assertSucceeds(bobDb.collection("notifications").doc(commentNotif.notificationId).set(commentNotif));
+
+  // Alice can list, read, mark as read, and delete her own notifications
+  await assertSucceeds(
+    aliceDb.collection("notifications").where("recipientUserId", "==", ALICE_UID).get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("notifications").doc(likeNotif.notificationId).update({
+      unread: false,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertSucceeds(aliceDb.collection("notifications").doc(commentNotif.notificationId).delete());
+
+  // Bob cannot read, update, or delete Alice's notifications
+  await assertFails(bobDb.collection("notifications").doc(likeNotif.notificationId).get());
+  await assertFails(
+    bobDb.collection("notifications").doc(likeNotif.notificationId).update({
+      unread: false,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(bobDb.collection("notifications").doc(likeNotif.notificationId).delete());
+
+  // Owner-only deletion of uploaded videos/Shorts
+  await aliceDb.collection("videos").doc("vid_delete_me").set({
+    userId: ALICE_UID,
+    creatorId: ALICE_UID,
+    creatorName: "Alice Studio",
+    creatorHandle: "@alice_vizmo",
+    creatorAvatarColorHex: 0xffe53935,
+    title: "Draft Video To Remove",
+    description: "Testing owner delete",
+    videoUrl: "https://example.com/draft.mp4",
+    fallbackStreamUrl: "https://example.com/draft.mp4",
+    formatType: "LONG_FORMAT",
+    category: "Vlogs",
+    visibility: "PUBLIC",
+    viewCount: 0,
+    watchSeconds: 0,
+    baseLikesCount: 0,
+    durationLabel: "02:10",
+    liveStream: false,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  // Non-owner Bob cannot delete Alice's video
+  await assertFails(bobDb.collection("videos").doc("vid_delete_me").delete());
+  // Owner Alice can cleanly delete her own video
+  await assertSucceeds(aliceDb.collection("videos").doc("vid_delete_me").delete());
+});
+
+test("AI moderation 3-strike suspension, flagged_comments logging, and monetization Terms + Address Proof gate", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const masterDb = testEnv.authenticatedContext("master_admin_uid", {
+    email: "karmakarsonali769@gmail.com",
+    email_verified: true,
+    admin: true,
+  }).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Create Alice user doc with strikeCount = 0
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice Creator",
+      handle: "@alice_creator",
+      avatarInitials: "AC",
+      avatarColorHex: 0xffff6600,
+      subscriberCount: 1200,
+      totalViews: 200000,
+      shortsViews: 150000,
+      watchHours: 2400.0,
+      shortsMonetized: false,
+      longFormatMonetized: true,
+      publicCreator: true,
+      strikeCount: 0,
+      monetizationEnabled: true,
+      accountSuspended: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Increment strike 1 and 2 cleanly
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      strikeCount: 2,
+      lastStrikeReason: "copyright_violation: Re-uploaded clip",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Trying to reach strikeCount = 3 while keeping monetizationEnabled = true or accountSuspended = false MUST FAIL
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      strikeCount: 3,
+      monetizationEnabled: true,
+      accountSuspended: false,
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+
+  // Reaching strikeCount = 3 with monetizationEnabled = false, accountSuspended = true, and formats disabled SUCCEEDS
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      strikeCount: 3,
+      monetizationEnabled: false,
+      shortsMonetized: false,
+      longFormatMonetized: false,
+      accountSuspended: true,
+      suspensionReason: "Account suspended after 3 policy strikes.",
+      lastStrikeReason: "blocked_policy_violation: Harmful content",
+      updatedAt: new Date(Date.now() - 600),
+    })
+  );
+
+  // Owner CANNOT clear their own strikes or un-suspend themselves
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      strikeCount: 0,
+      accountSuspended: false,
+      monetizationEnabled: true,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Flagged abusive/threatening comment logging in /flagged_comments
+  const flaggedDoc = {
+    flagId: "flag_001",
+    videoId: "vid_123",
+    mediaType: "SHORT",
+    authorUserId: BOB_UID,
+    authorName: "Bob Viewer",
+    commentText: "Abusive threat removed by AI",
+    violationCategory: "THREAT_VIOLENCE",
+    severity: "HIGH",
+    reason: "Contains violent threat against creator",
+    status: "BLOCKED",
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertSucceeds(bobDb.collection("flagged_comments").doc("flag_001").set(flaggedDoc));
+  // Alice cannot read Bob's flagged comment, Master Admin CAN read & review it
+  await assertFails(aliceDb.collection("flagged_comments").doc("flag_001").get());
+  await assertSucceeds(masterDb.collection("flagged_comments").doc("flag_001").get());
+  await assertSucceeds(
+    masterDb.collection("flagged_comments").doc("flag_001").update({
+      status: "REVIEWED",
+      reviewNotes: "Confirmed threat",
+      reviewedBy: "karmakarsonali769@gmail.com",
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Monetization application with termsAccepted = false MUST FAIL; termsAccepted = true + addressProof SUCCEEDS
+  const appWithTerms = {
+    applicationId: BOB_UID,
+    userId: BOB_UID,
+    creatorId: BOB_UID,
+    creatorName: "Bob Studio",
+    creatorHandle: "@bob_vizmo",
+    creatorEmail: "bob@vizmo.app",
+    subscriberCount: 650,
+    totalViews: 140000,
+    shortsViews: 140000,
+    watchHours: 510.0,
+    accountHolderName: "Bob Kumar",
+    bankName: "HDFC Bank",
+    maskedAccountNumber: "XXXXXXXX4321",
+    ifscCode: "HDFC0001234",
+    panNumber: "ABCDE1234F",
+    streetAddress: "22 MG Road, Sector 4",
+    cityDistrict: "Bengaluru",
+    state: "Karnataka",
+    pinCode: "560001",
+    contactPhone: "9876543210",
+    fullAddress: "22 MG Road, Sector 4, Bengaluru, Karnataka - 560001",
+    addressProofType: "Aadhaar Card",
+    addressProofNumber: "XXXX-XXXX-9012",
+    termsAccepted: true,
+    termsAcceptedAt: now,
+    status: "PENDING",
+    shortsSplitPercent: 70,
+    longSplitPercent: 65,
+    payoutThresholdUsd: 50.0,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertFails(
+    bobDb.collection("monetization_applications").doc(BOB_UID).set({
+      ...appWithTerms,
+      termsAccepted: false,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("monetization_applications").doc(BOB_UID).set(appWithTerms)
+  );
+});
+
+
+
+
 
 
 

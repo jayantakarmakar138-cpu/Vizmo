@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -31,7 +32,10 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.MonetizationOn
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,18 +65,22 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.MonetizationEngine
 import com.example.data.model.Channel
+import com.example.data.model.ChannelMembershipRecord
 import com.example.data.model.CreatorMediaItem
 import com.example.data.model.CreatorPost
 import com.example.data.model.ShortItem
 import com.example.data.model.VideoItem
+import com.example.ui.components.BoostActionPill
 import com.example.ui.components.ChannelAvatar
 import com.example.ui.components.CreatorMediaListRow
+import com.example.ui.components.PromotedBadge
 import com.example.ui.components.ShortThumbnailArtwork
 import com.example.ui.components.formatCompactCount
 import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.VizmoBackground
 import com.example.ui.theme.VizmoChipSurface
 import com.example.ui.theme.VizmoDivider
+import com.example.ui.theme.VizmoLiveRed
 import com.example.ui.theme.VizmoOrange
 import com.example.ui.theme.VizmoSurface
 import com.example.ui.theme.VizmoSurfaceElevated
@@ -96,6 +104,12 @@ fun CreatorChannelScreen(
     onVideoClick: (VideoItem) -> Unit,
     onShortClick: (ShortItem) -> Unit,
     onOptionsClick: (VideoItem) -> Unit,
+    onEditThumbnailClick: ((CreatorMediaItem) -> Unit)? = null,
+    onBoostClick: ((CreatorMediaItem) -> Unit)? = null,
+    onDeleteClick: ((CreatorMediaItem) -> Unit)? = null,
+    onShareChannel: () -> Unit = {},
+    activeMembership: ChannelMembershipRecord? = null,
+    onOpenMembershipSheet: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -151,6 +165,19 @@ fun CreatorChannelScreen(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            IconButton(
+                onClick = onShareChannel,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("creator_channel_share")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Share,
+                    contentDescription = "Share ${channel.name}",
+                    tint = VizmoTextPrimary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
             Box(
                 modifier = Modifier
                     .padding(end = 8.dp)
@@ -185,7 +212,7 @@ fun CreatorChannelScreen(
                             else -> "Subscribe"
                         },
                         style = MaterialTheme.typography.labelLarge.copy(
-                            color = Color.White,
+                            color = if (isOwnChannel || isSubscribed) VizmoTextPrimary else Color.White,
                             fontWeight = FontWeight.Bold
                         )
                     )
@@ -333,6 +360,96 @@ fun CreatorChannelScreen(
                         }
                     }
 
+                    // Channel Membership & Creator Support Action Row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .padding(bottom = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val isMember = activeMembership?.isActive == true
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (isMember) VizmoOrange.copy(alpha = 0.16f) else VizmoSurfaceElevated
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isMember) VizmoOrange else VizmoOrange.copy(alpha = 0.5f),
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .clickable(onClick = onOpenMembershipSheet)
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .testTag("creator_channel_membership_button"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.WorkspacePremium,
+                                    contentDescription = "Channel Membership",
+                                    tint = VizmoOrange,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = when {
+                                            isOwnChannel -> "Channel Memberships Active"
+                                            isMember -> "Member · ${activeMembership?.tier?.displayName}"
+                                            else -> "Join Channel Membership"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            color = VizmoTextPrimary,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = when {
+                                            isOwnChannel -> "Supporter, Insider & VIP tiers · 70% creator / 30% Vizmo"
+                                            isMember -> "${MonetizationEngine.formatUsd(activeMembership?.monthlyPriceUsd ?: 0.0)}/mo · Manage tier & perks"
+                                            else -> "Unlock badges & perks from $1.99/mo · 70% goes to creator"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            color = VizmoTextSecondary,
+                                            fontSize = 11.sp
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (isMember || isOwnChannel) VizmoChipSurface else VizmoOrange)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = when {
+                                        isOwnChannel -> "Tiers"
+                                        isMember -> "Manage"
+                                        else -> "Join"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = if (isMember || isOwnChannel) VizmoTextPrimary else Color.White,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                )
+                            }
+                        }
+                    }
+
                     // Instant Tabs: Videos / Shorts / Posts
                     TabRow(
                         selectedTabIndex = selectedTabIndex,
@@ -411,7 +528,10 @@ fun CreatorChannelScreen(
                                     item = mediaItem,
                                     onVideoClick = onVideoClick,
                                     onShortClick = onShortClick,
-                                    onOptionsClick = onOptionsClick
+                                    onOptionsClick = onOptionsClick,
+                                    onEditThumbnailClick = if (isOwnChannel) onEditThumbnailClick else null,
+                                    onBoostClick = if (isOwnChannel) onBoostClick else null,
+                                    onDeleteClick = if (isOwnChannel) onDeleteClick else null
                                 )
                             }
                         }
@@ -430,7 +550,10 @@ fun CreatorChannelScreen(
                                     item = CreatorMediaItem.LongVideo(video),
                                     onVideoClick = onVideoClick,
                                     onShortClick = onShortClick,
-                                    onOptionsClick = onOptionsClick
+                                    onOptionsClick = onOptionsClick,
+                                    onEditThumbnailClick = if (isOwnChannel) onEditThumbnailClick else null,
+                                    onBoostClick = if (isOwnChannel) onBoostClick else null,
+                                    onDeleteClick = if (isOwnChannel) onDeleteClick else null
                                 )
                             }
                         }
@@ -500,12 +623,86 @@ fun CreatorChannelScreen(
                                                 )
                                             )
                                         }
+                                        if (isOwnChannel && (onEditThumbnailClick != null || onDeleteClick != null)) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(4.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally
+                                            ) {
+                                                if (onEditThumbnailClick != null) {
+                                                    IconButton(
+                                                        onClick = {
+                                                            onEditThumbnailClick(
+                                                                CreatorMediaItem.ShortClip(
+                                                                    short = shortItem,
+                                                                    formattedViewsLabel = "${formatCompactCount(shortItem.viewCount.toInt())} views"
+                                                                )
+                                                            )
+                                                        },
+                                                        modifier = Modifier
+                                                            .minimumInteractiveComponentSize()
+                                                            .testTag("edit_short_thumbnail_${shortItem.id}")
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(32.dp)
+                                                                .clip(CircleShape)
+                                                                .background(Color.Black.copy(alpha = 0.72f))
+                                                                .border(1.dp, VizmoOrange.copy(alpha = 0.85f), CircleShape),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Filled.Edit,
+                                                                contentDescription = "Edit thumbnail for ${shortItem.title}",
+                                                                tint = VizmoOrange,
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                if (onDeleteClick != null) {
+                                                    IconButton(
+                                                        onClick = {
+                                                            onDeleteClick(
+                                                                CreatorMediaItem.ShortClip(
+                                                                    short = shortItem,
+                                                                    formattedViewsLabel = "${formatCompactCount(shortItem.viewCount.toInt())} views"
+                                                                )
+                                                            )
+                                                        },
+                                                        modifier = Modifier
+                                                            .minimumInteractiveComponentSize()
+                                                            .testTag("delete_short_${shortItem.id}")
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(32.dp)
+                                                                .clip(CircleShape)
+                                                                .background(Color.Black.copy(alpha = 0.72f))
+                                                                .border(1.dp, VizmoLiveRed.copy(alpha = 0.85f), CircleShape),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Outlined.DeleteOutline,
+                                                                contentDescription = "Delete Short ${shortItem.title}",
+                                                                tint = VizmoLiveRed,
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                         Column(
                                             modifier = Modifier
                                                 .align(Alignment.BottomStart)
                                                 .padding(10.dp),
-                                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
+                                            if (shortItem.isActivelyBoosted()) {
+                                                PromotedBadge(compact = true)
+                                            }
                                             Text(
                                                 text = shortItem.title,
                                                 style = MaterialTheme.typography.titleSmall.copy(
@@ -524,6 +721,20 @@ fun CreatorChannelScreen(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
+                                            if (isOwnChannel && onBoostClick != null) {
+                                                BoostActionPill(
+                                                    onClick = {
+                                                        onBoostClick(
+                                                            CreatorMediaItem.ShortClip(
+                                                                short = shortItem,
+                                                                formattedViewsLabel = "${formatCompactCount(shortItem.viewCount.toInt())} views"
+                                                            )
+                                                        )
+                                                    },
+                                                    isCurrentlyBoosted = shortItem.isActivelyBoosted(),
+                                                    modifier = Modifier.testTag("boost_short_${shortItem.id}")
+                                                )
+                                            }
                                         }
                                     }
                                 }

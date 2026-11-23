@@ -298,7 +298,7 @@ fun SubscriptionsScreen(
                         Text(
                             text = filter.label,
                             style = MaterialTheme.typography.labelLarge.copy(
-                                color = Color.White,
+                                color = if (isSelected) Color.White else VizmoTextPrimary,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                             )
                         )

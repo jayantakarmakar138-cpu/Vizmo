@@ -20,6 +20,9 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,11 +32,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Bookmark
@@ -54,6 +59,7 @@ import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Subscriptions
 import androidx.compose.material.icons.filled.Tag
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.VideoLibrary
@@ -61,8 +67,10 @@ import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -90,6 +98,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -160,7 +169,9 @@ fun CreateContentBottomSheet(
         mediaDisplayName: String?,
         customThumbnailUri: String?,
         durationLabel: String?
-    ) -> Unit
+    ) -> Unit,
+    isRunningSafetyCheck: Boolean = false,
+    safetyCheckStatus: String? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -169,7 +180,11 @@ fun CreateContentBottomSheet(
     var description by remember(createMode) { mutableStateOf("") }
     var selectedCategory by remember(createMode) {
         mutableStateOf<UploadContentCategory?>(
-            if (createMode == CreateMode.CREATE_SHORT) UploadContentCategory.SHORTS_REELS else null
+            when (createMode) {
+                CreateMode.CREATE_SHORT -> UploadContentCategory.SHORTS_REELS
+                CreateMode.GO_LIVE -> UploadContentCategory.VLOGS_DAILY_LIFE
+                else -> null
+            }
         )
     }
     var categoryMenuExpanded by remember(createMode) { mutableStateOf(false) }
@@ -257,7 +272,7 @@ fun CreateContentBottomSheet(
     )
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isRunningSafetyCheck) onDismiss() },
         sheetState = sheetState,
         containerColor = VizmoSurfaceElevated,
         contentColor = VizmoTextPrimary
@@ -862,9 +877,12 @@ fun CreateContentBottomSheet(
                                 }
                             }
                         },
+                        enabled = !isRunningSafetyCheck,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (isLive) VizmoLiveRed else VizmoOrange,
-                            contentColor = Color.White
+                            contentColor = Color.White,
+                            disabledContainerColor = VizmoOrange.copy(alpha = 0.55f),
+                            disabledContentColor = Color.White
                         ),
                         shape = RoundedCornerShape(22.dp),
                         modifier = Modifier
@@ -872,14 +890,27 @@ fun CreateContentBottomSheet(
                             .height(48.dp)
                             .testTag(if (isShortMode) "publish_short_button" else "publish_video_button")
                     ) {
-                        Text(
-                            text = when {
-                                isLive -> "Start Live Broadcast"
-                                isShortMode -> "Upload Original Short"
-                                else -> "Upload Original Video"
-                            },
-                            fontWeight = FontWeight.Bold
-                        )
+                        if (isRunningSafetyCheck) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = safetyCheckStatus ?: "AI Safety & Copyright Check...",
+                                fontWeight = FontWeight.Bold
+                            )
+                        } else {
+                            Text(
+                                text = when {
+                                    isLive -> "Start Live Broadcast"
+                                    isShortMode -> "Upload Original Short"
+                                    else -> "Upload Original Video"
+                                },
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
@@ -1290,10 +1321,12 @@ fun VideoOptionsBottomSheet(
     video: VideoItem,
     isSavedWatchLater: Boolean,
     isSubscribed: Boolean,
+    isOwnUpload: Boolean = false,
     onToggleWatchLater: () -> Unit,
     onToggleSubscribe: () -> Unit,
     onShare: () -> Unit,
     onDownload: () -> Unit,
+    onDelete: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(
@@ -1304,6 +1337,7 @@ fun VideoOptionsBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(bottom = 24.dp)
         ) {
             Text(
@@ -1325,14 +1359,16 @@ fun VideoOptionsBottomSheet(
                     onDismiss()
                 }
             )
-            OptionMenuItem(
-                icon = Icons.Filled.Subscriptions,
-                label = if (isSubscribed) "Unsubscribe from ${video.channel.name}" else "Subscribe to ${video.channel.name}",
-                onClick = {
-                    onToggleSubscribe()
-                    onDismiss()
-                }
-            )
+            if (!isOwnUpload) {
+                OptionMenuItem(
+                    icon = Icons.Filled.Subscriptions,
+                    label = if (isSubscribed) "Unsubscribe from ${video.channel.name}" else "Subscribe to ${video.channel.name}",
+                    onClick = {
+                        onToggleSubscribe()
+                        onDismiss()
+                    }
+                )
+            }
             OptionMenuItem(
                 icon = Icons.Filled.DownloadForOffline,
                 label = "Download video",
@@ -1349,6 +1385,19 @@ fun VideoOptionsBottomSheet(
                     onDismiss()
                 }
             )
+            if (isOwnUpload && onDelete != null) {
+                HorizontalDivider(thickness = 0.5.dp, color = VizmoDivider)
+                OptionMenuItem(
+                    icon = Icons.Outlined.DeleteOutline,
+                    label = "Delete video",
+                    tint = VizmoLiveRed,
+                    onClick = {
+                        onDismiss()
+                        onDelete()
+                    },
+                    modifier = Modifier.testTag("options_delete_video")
+                )
+            }
         }
     }
 }
@@ -1358,10 +1407,11 @@ private fun OptionMenuItem(
     icon: ImageVector,
     label: String,
     tint: Color = VizmoTextPrimary,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .padding(horizontal = 20.dp, vertical = 14.dp),
@@ -1388,79 +1438,270 @@ private fun OptionMenuItem(
 @Composable
 fun ShortCommentsBottomSheet(
     shortItem: ShortItem,
+    comments: List<com.example.data.model.VideoComment>,
+    userInitials: String,
+    isCloudSynced: Boolean = true,
+    onAddComment: (String) -> Unit,
+    onToggleCommentLike: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var commentDraft by remember(shortItem.id) { mutableStateOf("") }
+    val displayCount = maxOf(shortItem.commentsCount, comments.size)
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = VizmoSurfaceElevated,
         contentColor = VizmoTextPrimary
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp)
-                .padding(bottom = 28.dp)
+                .imePadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 16.dp)
+                .testTag("short_comments_sheet")
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = "Comments · ${formatCompactCount(shortItem.commentsCount)}",
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        color = VizmoTextPrimary,
-                        fontWeight = FontWeight.Bold
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Comments · ${formatCompactCount(displayCount)}",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            color = VizmoTextPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
                     )
-                )
-                IconButton(onClick = onDismiss) {
+                    if (isCloudSynced) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(VizmoOrange.copy(alpha = 0.16f))
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "Live",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = VizmoOrange,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                        }
+                    }
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
                     Icon(
                         imageVector = Icons.Filled.Close,
-                        contentDescription = "Close",
+                        contentDescription = "Close comments",
                         tint = VizmoTextSecondary
                     )
                 }
             }
             HorizontalDivider(thickness = 0.5.dp, color = VizmoDivider)
-            Spacer(modifier = Modifier.height(12.dp))
-            listOf(
-                Triple("Neha Verma", "NV", "The transitions and lighting in this clip are next level!"),
-                Triple("Kabir Sen", "KS", "Vizmo Shorts audio quality feels super crisp."),
-                Triple("Samira Ali", "SA", "Subscribed right away — keep dropping these reels!")
-            ).forEach { (author, initials, text) ->
-                Row(
-                    modifier = Modifier.padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.Top
+            Spacer(modifier = Modifier.height(8.dp))
+
+            if (comments.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(140.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(VizmoOrange),
-                        contentAlignment = Alignment.Center
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = initials,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold
+                            text = "No comments yet",
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                color = VizmoTextPrimary,
+                                fontWeight = FontWeight.SemiBold
                             )
                         )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column {
                         Text(
-                            text = author,
-                            style = MaterialTheme.typography.labelMedium,
+                            text = "Be the first to drop a comment on this Short!",
+                            style = MaterialTheme.typography.bodySmall,
                             color = VizmoTextSecondary
                         )
-                        Spacer(modifier = Modifier.height(2.dp))
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp, max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(items = comments, key = { it.id }) { comment ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(comment.authorColorHex)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = comment.authorInitials.take(2).uppercase(),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = comment.authorName,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            color = VizmoTextSecondary,
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "· ${comment.timeAgo}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = VizmoTextSecondary.copy(alpha = 0.8f)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = comment.text,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = VizmoTextPrimary
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { onToggleCommentLike(comment.id) }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (comment.isLiked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
+                                        contentDescription = "Like comment",
+                                        tint = if (comment.isLiked) VizmoOrange else VizmoTextSecondary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    if (comment.likesCount > 0) {
+                                        Text(
+                                            text = formatCompactCount(comment.likesCount),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (comment.isLiked) VizmoOrange else VizmoTextSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(thickness = 0.5.dp, color = VizmoDivider)
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Pinned Real-Time Comment Composer
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(VizmoSurface)
+                    .border(
+                        width = 1.dp,
+                        color = if (commentDraft.isNotBlank()) VizmoOrange.copy(alpha = 0.75f) else VizmoDivider,
+                        shape = RoundedCornerShape(24.dp)
+                    )
+                    .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(VizmoOrange),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = userInitials.take(2).uppercase(),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    if (commentDraft.isEmpty()) {
                         Text(
-                            text = text,
+                            text = "Add a comment...",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = VizmoTextPrimary
+                            color = VizmoTextSecondary
                         )
                     }
+                    BasicTextField(
+                        value = commentDraft,
+                        onValueChange = { commentDraft = it.take(1000) },
+                        cursorBrush = SolidColor(VizmoOrange),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = VizmoTextPrimary
+                        ),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(
+                            onSend = {
+                                if (commentDraft.isNotBlank()) {
+                                    onAddComment(commentDraft)
+                                    commentDraft = ""
+                                }
+                            }
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("short_comment_input")
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        if (commentDraft.isNotBlank()) {
+                            onAddComment(commentDraft)
+                            commentDraft = ""
+                        }
+                    },
+                    enabled = commentDraft.isNotBlank(),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("short_comment_send")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "Post comment",
+                        tint = if (commentDraft.isNotBlank()) VizmoOrange else VizmoTextSecondary.copy(alpha = 0.5f),
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
         }

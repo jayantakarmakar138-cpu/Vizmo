@@ -263,4 +263,229 @@ class VideoRankingEngineTest {
         assertEquals("short_viral_1", rankedShorts[0].id)
         assertEquals("short_new", rankedShorts[1].id)
     }
+
+    @Test
+    fun applyCategoryInterestSignal_accumulatesClampsAndDropsZeroScores() {
+        var interests = emptyMap<String, Int>()
+        interests = VideoRankingEngine.applyCategoryInterestSignal(
+            current = interests,
+            categories = listOf("ALL", "TRENDING", "comedy", "music"),
+            delta = VideoRankingEngine.InterestSignalWeight.LIKE.delta
+        )
+        assertEquals(mapOf("COMEDY" to 8, "MUSIC" to 8), interests)
+
+        interests = VideoRankingEngine.applyCategoryInterestSignal(
+            current = interests,
+            categories = listOf("COMEDY"),
+            delta = VideoRankingEngine.InterestSignalWeight.VIDEO_PLAY.delta
+        )
+        assertEquals(13, interests["COMEDY"])
+
+        interests = VideoRankingEngine.applyCategoryInterestSignal(
+            current = interests,
+            categories = listOf("MUSIC"),
+            delta = -20
+        )
+        assertTrue(!interests.containsKey("MUSIC"))
+        assertEquals(13, interests["COMEDY"])
+
+        val manyCategories = (1..25).map { "CAT_$it" }
+        val capped = VideoRankingEngine.applyCategoryInterestSignal(
+            current = emptyMap(),
+            categories = manyCategories,
+            delta = 5
+        )
+        assertEquals(VideoRankingEngine.MAX_TRACKED_INTEREST_CATEGORIES, capped.size)
+    }
+
+    @Test
+    fun smartHomeRanking_prioritizesPreferredCategoryAndKeepsLowEngagementLower() {
+        val now = 1_700_000_000_000L
+        val devotionalHit = VideoItem(
+            id = "vid_devotional_hit",
+            title = "Morning Devotional Bhajan Live",
+            channel = testCreator,
+            videoUrl = "https://example.com/dev.mp4",
+            durationLabel = "10:00",
+            viewsCountLabel = "2.5K views",
+            timeAgoLabel = "5 hours ago",
+            category = VideoCategory.DEVOTIONAL,
+            viewCount = 2_500L,
+            watchSeconds = 2_500L * 420L, // 70% retention
+            impressionsCount = 20_000L,
+            thumbnailClicksCount = 2_500L, // 12.5% CTR
+            description = "Peaceful morning devotional",
+            baseLikesCount = 340,
+            remoteCommentsCount = 45,
+            sharesCount = 30,
+            createdAtMillis = now - 5 * 3_600_000L
+        )
+        val gamingStrong = devotionalHit.copy(
+            id = "vid_gaming_strong",
+            title = "Pro Esports Highlights",
+            category = VideoCategory.GAMING,
+            baseLikesCount = 360, // Slightly higher base likes, but non-preferred category
+            sharesCount = 32
+        )
+        val devotionalLowEngagement = VideoItem(
+            id = "vid_devotional_poor",
+            title = "Low Quality Devotional Clickbait",
+            channel = bigStaleCreator,
+            videoUrl = "https://example.com/poor.mp4",
+            durationLabel = "10:00",
+            viewsCountLabel = "1.2K views",
+            timeAgoLabel = "6 days ago",
+            category = VideoCategory.DEVOTIONAL,
+            viewCount = 1_200L,
+            watchSeconds = 1_200L * 50L, // 8.3% retention
+            impressionsCount = 40_000L,
+            thumbnailClicksCount = 1_200L, // 3% CTR
+            description = "Low retention upload",
+            baseLikesCount = 5,
+            dislikesCount = 24,
+            createdAtMillis = now - 144 * 3_600_000L
+        )
+
+        val enriched = VideoRankingEngine.enrichVideos(
+            videos = listOf(gamingStrong, devotionalLowEngagement, devotionalHit),
+            nowMillis = now
+        )
+        val userInterests = mapOf("DEVOTIONAL" to 28, "MUSIC" to 6)
+
+        val ranked = VideoRankingEngine.rankHomeOrCategoryFeed(
+            matchedVideos = enriched,
+            selectedCategory = VideoCategory.ALL,
+            userCategoryInterests = userInterests
+        )
+
+        assertEquals("vid_devotional_hit", ranked[0].id)
+        assertEquals("vid_gaming_strong", ranked[1].id)
+        assertEquals("vid_devotional_poor", ranked[2].id)
+    }
+
+    @Test
+    fun smartHomeRanking_balancesCategoriesAndPreservesFreshCreatorExposure() {
+        val now = 1_700_000_000_000L
+        val comedy1 = VideoItem(
+            id = "comedy_1",
+            title = "Standup Comedy Special 1",
+            channel = bigStaleCreator,
+            videoUrl = "https://example.com/c1.mp4",
+            durationLabel = "08:00",
+            viewsCountLabel = "15K views",
+            timeAgoLabel = "3 hours ago",
+            category = VideoCategory.COMEDY,
+            viewCount = 15_000L,
+            watchSeconds = 15_000L * 360L,
+            impressionsCount = 100_000L,
+            thumbnailClicksCount = 15_000L,
+            description = "Comedy special",
+            baseLikesCount = 2_400,
+            sharesCount = 300,
+            createdAtMillis = now - 3 * 3_600_000L
+        )
+        val comedy2 = comedy1.copy(id = "comedy_2", title = "Standup Comedy Special 2", baseLikesCount = 2_100)
+        val comedy3 = comedy1.copy(id = "comedy_3", title = "Standup Comedy Special 3", baseLikesCount = 1_900)
+        val musicHit = comedy1.copy(
+            id = "music_hit",
+            title = "Acoustic Studio Session",
+            category = VideoCategory.MUSIC,
+            baseLikesCount = 2_000
+        )
+        val freshCreatorVlog = VideoItem(
+            id = "fresh_vlog",
+            title = "My First Street Food Vlog",
+            channel = testCreator,
+            videoUrl = "content://fresh_vlog",
+            durationLabel = "05:00",
+            viewsCountLabel = "2 views",
+            timeAgoLabel = "Just now",
+            category = VideoCategory.VLOGS,
+            viewCount = 2L,
+            watchSeconds = 90L,
+            description = "Fresh upload from new creator",
+            baseLikesCount = 1,
+            isUserUploaded = true,
+            createdAtMillis = now - 180_000L
+        )
+
+        val enriched = VideoRankingEngine.enrichVideos(
+            videos = listOf(comedy1, comedy2, comedy3, musicHit, freshCreatorVlog),
+            nowMillis = now
+        )
+        val userInterests = mapOf("COMEDY" to 40)
+        val ranked = VideoRankingEngine.rankHomeOrCategoryFeed(
+            matchedVideos = enriched,
+            selectedCategory = VideoCategory.ALL,
+            userCategoryInterests = userInterests
+        )
+
+        // Top slot matches user's preferred category with high performance
+        assertEquals("comedy_1", ranked[0].id)
+        // Slot 1 gives fresh new creator initial feed exposure
+        assertEquals("fresh_vlog", ranked[1].id)
+        // Balanced mix ensures music_hit appears before a 3rd consecutive organic comedy video
+        val musicIdx = ranked.indexOfFirst { it.id == "music_hit" }
+        val comedy3Idx = ranked.indexOfFirst { it.id == "comedy_3" }
+        assertTrue(musicIdx in 2 until comedy3Idx)
+    }
+
+    @Test
+    fun smartShortsRanking_boostsInterestMatchedShortsWhileKeepingFreshSlot() {
+        val now = 1_700_000_000_000L
+        val comedyShort = ShortItem(
+            id = "short_comedy",
+            title = "Office Comedy Skit",
+            caption = "Funny daily skit #comedy",
+            creator = bigStaleCreator,
+            musicTrackName = "Comedy Beat",
+            videoUrl = "https://example.com/sc.mp4",
+            viewCount = 4_000L,
+            timeAgoLabel = "3 hours ago",
+            baseLikesCount = 520,
+            commentsCount = 70,
+            sharesCount = 120,
+            impressionsCount = 28_000L,
+            thumbnailClicksCount = 4_000L,
+            uploadCategoryLabel = "Comedy",
+            createdAtMillis = now - 3 * 3_600_000L
+        )
+        val techShort = comedyShort.copy(
+            id = "short_tech",
+            title = "Android Kotlin Tip",
+            caption = "Quick coding trick #tech",
+            musicTrackName = "Lo-Fi Code",
+            baseLikesCount = 580, // Slightly higher base likes, different topic
+            uploadCategoryLabel = "Tech"
+        )
+        val freshShort = ShortItem(
+            id = "short_fresh",
+            title = "First Comedy Reel",
+            caption = "New creator skit #comedy",
+            creator = testCreator,
+            musicTrackName = "Original",
+            videoUrl = "content://short_fresh",
+            viewCount = 1L,
+            timeAgoLabel = "Just now",
+            baseLikesCount = 1,
+            commentsCount = 0,
+            sharesCount = 0,
+            uploadCategoryLabel = "Comedy",
+            isUserUploaded = true,
+            createdAtMillis = now - 60_000L
+        )
+
+        val enriched = VideoRankingEngine.enrichShorts(
+            shorts = listOf(techShort, comedyShort, freshShort),
+            nowMillis = now
+        )
+        val ranked = VideoRankingEngine.rankShortsFeed(
+            shorts = enriched,
+            userCategoryInterests = mapOf("COMEDY" to 30, "SHORTS" to 15)
+        )
+
+        assertEquals("short_comedy", ranked[0].id)
+        assertEquals("short_fresh", ranked[1].id)
+        assertEquals("short_tech", ranked[2].id)
+    }
 }

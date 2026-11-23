@@ -468,7 +468,7 @@ fun VizmoShortsSponsoredOverlay(
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(Color(0xFF17120F), VizmoBackground, Color(0xFF1A110C))
+                        colors = listOf(Color(0xFF17120F), Color(0xFF111318), Color(0xFF1A110C))
                     )
                 )
                 .padding(horizontal = 18.dp, vertical = 22.dp),
@@ -744,7 +744,13 @@ fun VizmoBannerAdPlacement(
             .background(if (compact) Color.Black.copy(alpha = 0.72f) else VizmoSurfaceElevated)
             .border(
                 width = 1.dp,
-                color = if (isPartner) VizmoOrange.copy(alpha = 0.4f) else Color.White.copy(alpha = 0.14f),
+                color = if (isPartner) {
+                    VizmoOrange.copy(alpha = 0.4f)
+                } else if (compact) {
+                    Color.White.copy(alpha = 0.14f)
+                } else {
+                    com.example.ui.theme.VizmoDivider
+                },
                 shape = RoundedCornerShape(12.dp)
             )
             .padding(horizontal = 10.dp, vertical = if (compact) 6.dp else 8.dp)
@@ -762,7 +768,7 @@ fun VizmoBannerAdPlacement(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(4.dp))
-                        .background(if (isPartner) VizmoOrange else VizmoSurface)
+                        .background(if (isPartner) VizmoOrange else if (compact) Color(0xFF22252C) else VizmoSurface)
                         .padding(horizontal = 5.dp, vertical = 1.dp)
                 ) {
                     Text(
@@ -791,7 +797,7 @@ fun VizmoBannerAdPlacement(
                         }
                     },
                     style = MaterialTheme.typography.labelSmall.copy(
-                        color = VizmoTextPrimary,
+                        color = if (compact) Color.White else VizmoTextPrimary,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 11.sp
                     )
@@ -800,7 +806,7 @@ fun VizmoBannerAdPlacement(
             Text(
                 text = viewThresholdLabel,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    color = VizmoTextSecondary,
+                    color = if (compact) Color.White.copy(alpha = 0.78f) else VizmoTextSecondary,
                     fontSize = 10.sp
                 )
             )
@@ -813,7 +819,7 @@ fun VizmoBannerAdPlacement(
                 .fillMaxWidth()
                 .height(50.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .background(Color(0xFF141414)),
+                .background(if (compact) Color(0xFF141414) else com.example.ui.theme.VizmoChipSurface),
             contentAlignment = Alignment.Center
         ) {
             if (!adLoaded) {
@@ -829,7 +835,9 @@ fun VizmoBannerAdPlacement(
                     )
                     Text(
                         text = "AdMob Video & Banner Companion Active",
-                        style = MaterialTheme.typography.labelMedium.copy(color = VizmoTextSecondary)
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            color = if (compact) Color.White.copy(alpha = 0.8f) else VizmoTextSecondary
+                        )
                     )
                 }
             }

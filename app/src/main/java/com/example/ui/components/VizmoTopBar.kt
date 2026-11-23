@@ -2,12 +2,16 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -27,6 +31,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Cast
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -38,21 +43,26 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.VizmoBackground
 import com.example.ui.theme.VizmoChipSurface
+import com.example.ui.theme.VizmoDivider
 import com.example.ui.theme.VizmoOrange
 import com.example.ui.theme.VizmoTextPrimary
 import com.example.ui.theme.VizmoTextSecondary
@@ -177,26 +187,45 @@ fun VizmoTopBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Brand Logo: Custom Orange Eye-Play Symbol + 'Vizmo' wordmark
+                    // Brand Logo: Crisp solid White (#FFFFFF) rounded badge behind orange-and-black Vizmo logo + wordmark
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable(onClick = onLogoClick)
                             .padding(horizontal = 4.dp, vertical = 4.dp)
                             .testTag("vizmo_brand_logo")
                     ) {
-                        com.example.ui.screens.VizmoEyePlayLogo(
-                            modifier = Modifier.size(32.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .shadow(
+                                    elevation = 2.dp,
+                                    shape = RoundedCornerShape(11.dp),
+                                    ambientColor = Color.Black.copy(alpha = 0.14f),
+                                    spotColor = Color.Black.copy(alpha = 0.14f)
+                                )
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(Color.White)
+                                .border(1.dp, VizmoDivider, RoundedCornerShape(11.dp))
+                                .padding(3.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.vizmo_icon_fg),
+                                contentDescription = "Vizmo Logo",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "Vizmo",
                             fontFamily = OutfitFontFamily,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 23.sp,
                             letterSpacing = (-0.6).sp,
-                            color = VizmoOrange
+                            color = VizmoTextPrimary
                         )
                     }
 
@@ -272,6 +301,11 @@ fun VizmoTopBar(
                 }
             }
         }
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = VizmoDivider,
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
     }
 }
 

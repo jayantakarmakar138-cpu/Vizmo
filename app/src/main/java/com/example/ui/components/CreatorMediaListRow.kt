@@ -18,10 +18,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.Icon
@@ -57,6 +60,9 @@ fun CreatorMediaListRow(
     onVideoClick: (VideoItem) -> Unit,
     onShortClick: (ShortItem) -> Unit,
     onOptionsClick: (VideoItem) -> Unit,
+    onEditThumbnailClick: ((CreatorMediaItem) -> Unit)? = null,
+    onBoostClick: ((CreatorMediaItem) -> Unit)? = null,
+    onDeleteClick: ((CreatorMediaItem) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -97,6 +103,15 @@ fun CreatorMediaListRow(
                             .align(Alignment.Center)
                     )
                 }
+            }
+
+            if (item.isActivelyBoosted()) {
+                PromotedBadge(
+                    compact = true,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                )
             }
 
             // Duration / SHORTS / LIVE badge
@@ -186,11 +201,25 @@ fun CreatorMediaListRow(
                     formatType = com.example.data.model.VideoFormatType.SHORTS
                 )
             }
-            if (isItemMonetized) {
-                MonetizationOnBadge(
-                    tagId = "row_${item.id}",
-                    compact = true
-                )
+            if (isItemMonetized || onBoostClick != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (isItemMonetized) {
+                        MonetizationOnBadge(
+                            tagId = "row_${item.id}",
+                            compact = true
+                        )
+                    }
+                    if (onBoostClick != null) {
+                        BoostActionPill(
+                            onClick = { onBoostClick(item) },
+                            isCurrentlyBoosted = item.isActivelyBoosted(),
+                            modifier = Modifier.testTag("boost_media_${item.id}")
+                        )
+                    }
+                }
             }
 
             // Category / Location / Keywords chips
@@ -244,19 +273,74 @@ fun CreatorMediaListRow(
             }
         }
 
-        if (item is CreatorMediaItem.LongVideo) {
-            IconButton(
-                onClick = { onOptionsClick(item.video) },
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("creator_media_options_${item.video.id}")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.MoreVert,
-                    contentDescription = "Video options",
-                    tint = VizmoTextSecondary,
-                    modifier = Modifier.size(18.dp)
-                )
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            if (onEditThumbnailClick != null) {
+                IconButton(
+                    onClick = { onEditThumbnailClick(item) },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("edit_thumbnail_${item.id}")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(VizmoOrange.copy(alpha = 0.16f))
+                            .border(1.dp, VizmoOrange.copy(alpha = 0.55f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Edit,
+                            contentDescription = "Edit thumbnail for ${item.title}",
+                            tint = VizmoOrange,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+
+            if (onDeleteClick != null) {
+                IconButton(
+                    onClick = { onDeleteClick(item) },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("delete_media_${item.id}")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(VizmoLiveRed.copy(alpha = 0.14f))
+                            .border(1.dp, VizmoLiveRed.copy(alpha = 0.45f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = "Delete ${item.title}",
+                            tint = VizmoLiveRed,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+
+            if (item is CreatorMediaItem.LongVideo) {
+                IconButton(
+                    onClick = { onOptionsClick(item.video) },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("creator_media_options_${item.video.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.MoreVert,
+                        contentDescription = "Video options",
+                        tint = VizmoTextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     }

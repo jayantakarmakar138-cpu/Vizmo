@@ -2,22 +2,22 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-val VizmoBackground = Color(0xFF0F0F0F)
-val VizmoSurface = Color(0xFF181818)
-val VizmoSurfaceElevated = Color(0xFF212121)
-val VizmoChipSurface = Color(0xFF272727)
-val VizmoChipSurfacePressed = Color(0xFF3A3A3A)
-val VizmoDivider = Color(0xFF2A2A2A)
+val VizmoBackground = Color(0xFFFFFFFF)
+val VizmoSurface = Color(0xFFF8F9FA)
+val VizmoSurfaceElevated = Color(0xFFF8F9FA)
+val VizmoChipSurface = Color(0xFFF1F3F5)
+val VizmoChipSurfacePressed = Color(0xFFE5E8EC)
+val VizmoDivider = Color(0xFFE4E7EC)
 
-val VizmoOrange = Color(0xFFFF6600)
-val VizmoOrangeLight = Color(0xFFFF8533)
-val VizmoOrangeDark = Color(0xFFCC5200)
-val VizmoOrangeGlow = Color(0x33FF6600)
+val VizmoOrange = Color(0xFFFF6B1A)
+val VizmoOrangeLight = Color(0xFFFF8C42)
+val VizmoOrangeDark = Color(0xFFD9530D)
+val VizmoOrangeGlow = Color(0x26FF6B1A)
 
-val VizmoTextPrimary = Color(0xFFFFFFFF)
-val VizmoTextSecondary = Color(0xFFAAAAAA)
-val VizmoTextMuted = Color(0xFF717171)
+val VizmoTextPrimary = Color(0xFF1A1D24)
+val VizmoTextSecondary = Color(0xFF5A6270)
+val VizmoTextMuted = Color(0xFF838B99)
 
-val VizmoLiveRed = Color(0xFFFF2D2D)
-val VizmoSuccessGreen = Color(0xFF2BA640)
-val VizmoBadgeDark = Color(0xCC0F0F0F)
+val VizmoLiveRed = Color(0xFFE53935)
+val VizmoSuccessGreen = Color(0xFF1E8E3E)
+val VizmoBadgeDark = Color(0xD91A1D24)

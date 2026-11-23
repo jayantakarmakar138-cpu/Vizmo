@@ -57,6 +57,7 @@ import com.example.data.model.VideoCategory
 import com.example.data.model.VideoItem
 import com.example.ui.components.CategoryFilterBar
 import com.example.ui.components.ChannelAvatar
+import com.example.ui.components.PromotedBadge
 import com.example.ui.components.ShortThumbnailArtwork
 import com.example.ui.components.VideoCard
 import com.example.ui.components.formatCompactCount
@@ -90,6 +91,9 @@ fun HomeScreen(
     onShortShelfClick: (ShortItem) -> Unit,
     onResetFilters: () -> Unit,
     onVideoImpression: (VideoItem) -> Unit = {},
+    currentUserId: String = "",
+    onEditVideoThumbnailClick: ((VideoItem) -> Unit)? = null,
+    onBoostVideoClick: ((VideoItem) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -317,6 +321,8 @@ fun HomeScreen(
                             items = videos,
                             key = { it.id }
                         ) { video ->
+                            val isOwnUpload = video.isUserUploaded && currentUserId.isNotBlank() &&
+                                (video.ownerUid == currentUserId || video.channel.id == currentUserId)
                             VideoCard(
                                 video = video,
                                 isInlinePlaying = inlinePlayingVideoId == video.id,
@@ -324,6 +330,12 @@ fun HomeScreen(
                                 onVideoClick = { onVideoClick(video) },
                                 onChannelClick = { onChannelClick(video.channel.id) },
                                 onOptionsClick = { onOptionsClick(video) },
+                                onEditThumbnailClick = if (isOwnUpload && onEditVideoThumbnailClick != null) {
+                                    { onEditVideoThumbnailClick(video) }
+                                } else null,
+                                onBoostClick = if (isOwnUpload && onBoostVideoClick != null) {
+                                    { onBoostVideoClick(video) }
+                                } else null,
                                 onCardShown = { onVideoImpression(video) },
                                 isGridCard = true
                             )
@@ -415,6 +427,8 @@ fun HomeScreen(
                             items = videos,
                             key = { _, item -> item.id }
                         ) { index, video ->
+                            val isOwnUpload = video.isUserUploaded && currentUserId.isNotBlank() &&
+                                (video.ownerUid == currentUserId || video.channel.id == currentUserId)
                             Box(modifier = Modifier.widthIn(max = 600.dp)) {
                                 VideoCard(
                                     video = video,
@@ -423,6 +437,12 @@ fun HomeScreen(
                                     onVideoClick = { onVideoClick(video) },
                                     onChannelClick = { onChannelClick(video.channel.id) },
                                     onOptionsClick = { onOptionsClick(video) },
+                                    onEditThumbnailClick = if (isOwnUpload && onEditVideoThumbnailClick != null) {
+                                        { onEditVideoThumbnailClick(video) }
+                                    } else null,
+                                    onBoostClick = if (isOwnUpload && onBoostVideoClick != null) {
+                                        { onBoostVideoClick(video) }
+                                    } else null,
                                     onCardShown = { onVideoImpression(video) }
                                 )
                             }
@@ -585,6 +605,15 @@ private fun ShortsHomeShelf(
                                 )
                             )
                     )
+
+                    if (shortItem.isActivelyBoosted()) {
+                        PromotedBadge(
+                            compact = true,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(8.dp)
+                        )
+                    }
 
                     Column(
                         modifier = Modifier

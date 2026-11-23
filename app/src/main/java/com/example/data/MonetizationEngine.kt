@@ -67,7 +67,10 @@ data class MonetizationSetupFormInput(
     val cityDistrict: String = "",
     val state: String = "",
     val pinCode: String = "",
-    val contactPhone: String = ""
+    val contactPhone: String = "",
+    val addressProofType: String = "Aadhaar Card",
+    val addressProofNumber: String = "",
+    val termsAccepted: Boolean = false
 )
 
 data class MonetizationSetupValidationResult(
@@ -81,7 +84,10 @@ data class MonetizationSetupValidationResult(
     val cityDistrictError: String? = null,
     val stateError: String? = null,
     val pinCodeError: String? = null,
-    val contactPhoneError: String? = null
+    val contactPhoneError: String? = null,
+    val addressProofTypeError: String? = null,
+    val addressProofNumberError: String? = null,
+    val termsAcceptedError: String? = null
 ) {
     val isValid: Boolean
         get() = accountHolderNameError == null &&
@@ -94,7 +100,10 @@ data class MonetizationSetupValidationResult(
             cityDistrictError == null &&
             stateError == null &&
             pinCodeError == null &&
-            contactPhoneError == null
+            contactPhoneError == null &&
+            addressProofTypeError == null &&
+            addressProofNumberError == null &&
+            termsAcceptedError == null
 }
 
 object MonetizationFormValidator {
@@ -122,6 +131,8 @@ object MonetizationFormValidator {
         val state = input.state.trim()
         val pin = input.pinCode.trim()
         val phone = input.contactPhone.trim()
+        val proofType = input.addressProofType.trim()
+        val proofNum = input.addressProofNumber.trim()
 
         return MonetizationSetupValidationResult(
             accountHolderNameError = when {
@@ -183,6 +194,23 @@ object MonetizationFormValidator {
                 phone.isBlank() -> "10-digit contact phone number is required"
                 !PHONE_REGEX.matches(phone) -> "Enter a valid 10-digit Indian mobile number"
                 else -> null
+            },
+            addressProofTypeError = when {
+                proofType.isBlank() -> "Select an address proof document type"
+                proofType.length < 2 -> "Enter a valid address proof type"
+                proofType.length > 60 -> "Address proof type must be 60 characters or fewer"
+                else -> null
+            },
+            addressProofNumberError = when {
+                proofNum.isBlank() -> "Address proof document number is required"
+                proofNum.length < 4 -> "Enter a valid document number (min 4 chars)"
+                proofNum.length > 60 -> "Document number must be 60 characters or fewer"
+                else -> null
+            },
+            termsAcceptedError = if (!input.termsAccepted) {
+                "You must accept Vizmo Guidelines & Terms and Conditions"
+            } else {
+                null
             }
         )
     }
@@ -225,6 +253,10 @@ object MonetizationEngine {
     const val SHORTS_PLATFORM_PERCENT = 30
     const val LONG_CREATOR_PERCENT = 65
     const val LONG_PLATFORM_PERCENT = 35
+    const val LIVE_CHEER_CREATOR_PERCENT = 70
+    const val LIVE_CHEER_PLATFORM_PERCENT = 30
+    const val MEMBERSHIP_CREATOR_PERCENT = 70
+    const val MEMBERSHIP_PLATFORM_PERCENT = 30
     const val PRE_MONETIZATION_CREATOR_PERCENT = 0
     const val PRE_MONETIZATION_PLATFORM_PERCENT = 100
 
@@ -232,10 +264,38 @@ object MonetizationEngine {
     const val SHORTS_PLATFORM_SHARE = 0.30
     const val LONG_CREATOR_SHARE = 0.65
     const val LONG_PLATFORM_SHARE = 0.35
+    const val LIVE_CHEER_CREATOR_SHARE = 0.70
+    const val MEMBERSHIP_CREATOR_SHARE = 0.70
     const val PRE_MONETIZATION_CREATOR_SHARE = 0.0
     const val PRE_MONETIZATION_PLATFORM_SHARE = 1.00
 
     const val PAYOUT_THRESHOLD_USD = 50.0
+
+    fun computeLiveCheerSplit(grossAmountUsd: Double): CreatorSupportSplit {
+        val safeGross = roundMicroUsd(grossAmountUsd.coerceIn(0.01, 250.0))
+        val creatorUsd = roundMicroUsd(safeGross * LIVE_CHEER_CREATOR_SHARE)
+        val platformUsd = roundMicroUsd((safeGross - creatorUsd).coerceAtLeast(0.0))
+        return CreatorSupportSplit(
+            grossAmountUsd = safeGross,
+            creatorSharePercent = LIVE_CHEER_CREATOR_PERCENT,
+            platformSharePercent = LIVE_CHEER_PLATFORM_PERCENT,
+            creatorShareUsd = creatorUsd,
+            platformCommissionUsd = platformUsd
+        )
+    }
+
+    fun computeChannelMembershipSplit(monthlyPriceUsd: Double): CreatorSupportSplit {
+        val safePrice = roundMicroUsd(monthlyPriceUsd.coerceIn(0.01, 100.0))
+        val creatorUsd = roundMicroUsd(safePrice * MEMBERSHIP_CREATOR_SHARE)
+        val platformUsd = roundMicroUsd((safePrice - creatorUsd).coerceAtLeast(0.0))
+        return CreatorSupportSplit(
+            grossAmountUsd = safePrice,
+            creatorSharePercent = MEMBERSHIP_CREATOR_PERCENT,
+            platformSharePercent = MEMBERSHIP_PLATFORM_PERCENT,
+            creatorShareUsd = creatorUsd,
+            platformCommissionUsd = platformUsd
+        )
+    }
 
     const val BANNER_IMPRESSION_LONG_USD = 0.004
     const val BANNER_IMPRESSION_SHORTS_USD = 0.0012
@@ -291,7 +351,12 @@ object MonetizationEngine {
             isLongFormatMonetized(subscribers, watchHours)
     }
 
+    fun isMonetizationRevokedByStrikes(profile: UserProfile): Boolean {
+        return profile.accountSuspended || !profile.monetizationEnabled || profile.strikeCount >= 3
+    }
+
     fun isAnyFormatMonetized(profile: UserProfile): Boolean {
+        if (isMonetizationRevokedByStrikes(profile)) return false
         val shortsActive = profile.shortsMonetized || isShortsMonetized(
             subscribers = profile.subscriberCount,
             shortsViews = profile.shortsViews,
@@ -341,6 +406,7 @@ object MonetizationEngine {
     }
 
     fun resolveTier(profile: UserProfile): ChannelMonetizationTier {
+        if (isMonetizationRevokedByStrikes(profile)) return ChannelMonetizationTier.IN_PROGRESS
         val shortsActive = profile.shortsMonetized || isShortsMonetized(
             subscribers = profile.subscriberCount,
             shortsViews = profile.shortsViews,
@@ -657,4 +723,12 @@ data class RevenueSplitAllocation(
     val creatorRevenueUsd: Double,
     val platformRevenueUsd: Double,
     val splitSummaryLabel: String
+)
+
+data class CreatorSupportSplit(
+    val grossAmountUsd: Double,
+    val creatorSharePercent: Int,
+    val platformSharePercent: Int,
+    val creatorShareUsd: Double,
+    val platformCommissionUsd: Double
 )

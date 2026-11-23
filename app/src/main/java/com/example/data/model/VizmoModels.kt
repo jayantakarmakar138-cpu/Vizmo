@@ -166,11 +166,17 @@ data class VideoItem(
     val retentionPercent: Int = 0,
     val ctrPercent: Double = 0.0,
     val distributionTier: DistributionTier = DistributionTier.STANDARD_FEED,
-    val testingAudienceProgress: Float = 0f
+    val testingAudienceProgress: Float = 0f,
+    val isBoosted: Boolean = false,
+    val boostExpiresAtMillis: Long = 0L,
+    val boostPackageId: String? = null
 ) {
     val resolvedThumbnailUrl: String?
         get() = thumbnailUri
             ?: youtubeVideoId?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
+
+    fun isActivelyBoosted(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        isBoosted && boostExpiresAtMillis > nowMillis
 }
 
 data class ShortItem(
@@ -204,11 +210,17 @@ data class ShortItem(
     val retentionPercent: Int = 0,
     val ctrPercent: Double = 0.0,
     val distributionTier: DistributionTier = DistributionTier.STANDARD_FEED,
-    val testingAudienceProgress: Float = 0f
+    val testingAudienceProgress: Float = 0f,
+    val isBoosted: Boolean = false,
+    val boostExpiresAtMillis: Long = 0L,
+    val boostPackageId: String? = null
 ) {
     val resolvedCoverUrl: String?
         get() = coverUri
             ?: youtubeVideoId?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
+
+    fun isActivelyBoosted(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        isBoosted && boostExpiresAtMillis > nowMillis
 }
 
 sealed interface CreatorMediaItem {
@@ -224,6 +236,11 @@ sealed interface CreatorMediaItem {
     val uploadCategoryLabel: String?
     val keywords: List<String>
     val location: String?
+    val isBoosted: Boolean
+    val boostExpiresAtMillis: Long
+
+    fun isActivelyBoosted(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        isBoosted && boostExpiresAtMillis > nowMillis
 
     data class LongVideo(val video: VideoItem) : CreatorMediaItem {
         override val id: String = "long_${video.id}"
@@ -238,6 +255,8 @@ sealed interface CreatorMediaItem {
         override val uploadCategoryLabel: String? = video.uploadCategoryLabel
         override val keywords: List<String> = video.keywords
         override val location: String? = video.location
+        override val isBoosted: Boolean = video.isBoosted
+        override val boostExpiresAtMillis: Long = video.boostExpiresAtMillis
     }
 
     data class ShortClip(
@@ -256,6 +275,8 @@ sealed interface CreatorMediaItem {
         override val uploadCategoryLabel: String? = short.uploadCategoryLabel
         override val keywords: List<String> = short.keywords
         override val location: String? = short.location
+        override val isBoosted: Boolean = short.isBoosted
+        override val boostExpiresAtMillis: Long = short.boostExpiresAtMillis
     }
 }
 
@@ -355,6 +376,9 @@ data class CreatorPayoutKycSummary(
     val pinCode: String = "",
     val contactPhone: String = "",
     val fullAddress: String = "",
+    val addressProofType: String = "",
+    val addressProofNumber: String = "",
+    val termsAccepted: Boolean = false,
     val kycStatus: MonetizationSetupStatus = MonetizationSetupStatus.NOT_SUBMITTED,
     val reviewNotes: String = ""
 )
@@ -386,7 +410,12 @@ data class UserProfile(
     val creatorBalanceUsd: Double = 0.0,
     val lifetimeCreatorEarningsUsd: Double = 0.0,
     val totalPaidOutUsd: Double = 0.0,
-    val adSenseProfileStatus: String = "LINKED_GOOGLE_PROFILE"
+    val adSenseProfileStatus: String = "LINKED_GOOGLE_PROFILE",
+    val strikeCount: Int = 0,
+    val monetizationEnabled: Boolean = true,
+    val accountSuspended: Boolean = false,
+    val suspensionReason: String = "",
+    val lastStrikeReason: String = ""
 )
 
 

@@ -33,6 +33,11 @@
         "totalPaidOutUsd": { "type": "number", "description": "Cumulative payouts settled" },
         "adSenseProfileStatus": { "type": "string", "description": "Linked payout readiness status" },
         "payoutThresholdUsd": { "type": "number", "description": "Minimum payout threshold ($50 USD)" },
+        "strikeCount": { "type": "integer", "description": "Cumulative AI safety & copyright violation strikes (0-10; >= 3 auto-disables monetization and suspends account)" },
+        "monetizationEnabled": { "type": "boolean", "description": "Whether creator monetization is allowed (automatically set to false when strikeCount >= 3)" },
+        "accountSuspended": { "type": "boolean", "description": "True automatically when strikeCount >= 3 or suspended by Vizmo Master" },
+        "suspensionReason": { "type": "string", "description": "Reason for account suspension or policy lockout" },
+        "lastStrikeReason": { "type": "string", "description": "Most recent AI safety or copyright violation strike detail" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" }
       },
@@ -65,6 +70,7 @@
         "watchLaterIds": { "type": "array", "description": "Saved Watch Later video IDs" },
         "likedShortIds": { "type": "array", "description": "Liked Shorts IDs" },
         "historyVideoIds": { "type": "array", "description": "Recent watch history video IDs" },
+        "categoryInterests": { "type": "object", "description": "Optional map of VideoCategory key to accumulated user interest score (max 20 categories)" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" }
       },
@@ -163,6 +169,9 @@
         "originalFileName": { "type": "string", "description": "Original device video file display name" },
         "originalUpload": { "type": "boolean", "description": "True for direct original creator uploads (no external URL embeds)" },
         "keywords": { "type": "array", "description": "Searchable keyword tags" },
+        "isBoosted": { "type": "boolean", "description": "True when an active paid Boost promotion is enabled by Vizmo Master" },
+        "boostExpiresAt": { "type": "string", "format": "date-time", "description": "Boost expiry timestamp (or epoch millis) after which promoted priority expires" },
+        "boostPackageId": { "type": "string", "description": "Optional active boost package tier ID" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" }
       },
@@ -257,7 +266,7 @@
         "actorUserId": { "type": "string" },
         "actorName": { "type": "string" },
         "actorColorHex": { "type": "integer" },
-        "type": { "type": "string", "enum": ["UPLOAD", "LIKE", "COMMENT", "SUBSCRIBER", "MILESTONE"] },
+        "type": { "type": "string", "enum": ["UPLOAD", "LIKE", "COMMENT", "SUBSCRIBER", "MILESTONE", "CHEER", "MEMBERSHIP", "BOOST"] },
         "title": { "type": "string" },
         "message": { "type": "string" },
         "videoId": { "type": "string" },
@@ -436,6 +445,10 @@
         "pinCode": { "type": "string" },
         "contactPhone": { "type": "string" },
         "fullAddress": { "type": "string" },
+        "addressProofType": { "type": "string", "description": "Government address proof document type (e.g., Aadhaar Card, Voter ID, Passport, Driving License, Utility Bill)" },
+        "addressProofNumber": { "type": "string", "description": "Address proof document ID / reference number" },
+        "termsAccepted": { "type": "boolean", "description": "Creator acceptance of Vizmo Guidelines & Terms and Conditions" },
+        "termsAcceptedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when Guidelines & Terms were accepted" },
         "kycStatus": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -472,6 +485,10 @@
         "pinCode": { "type": "string" },
         "contactPhone": { "type": "string" },
         "fullAddress": { "type": "string" },
+        "addressProofType": { "type": "string", "description": "Government address proof document type" },
+        "addressProofNumber": { "type": "string", "description": "Address proof document ID / reference number" },
+        "termsAccepted": { "type": "boolean", "description": "Must be true — creator confirmed Vizmo Guidelines & Terms and Conditions before submitting" },
+        "termsAcceptedAt": { "type": "string", "format": "date-time", "description": "Server timestamp recording Terms & Guidelines acceptance" },
         "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
         "shortsSplitPercent": { "type": "integer" },
         "longSplitPercent": { "type": "integer" },
@@ -510,6 +527,143 @@
         "status": { "type": "string" }
       },
       "required": ["creatorId", "milestoneTier", "status"]
+    },
+    "LiveCheer": {
+      "title": "LiveCheer",
+      "description": "Immutable live stream virtual gift / cheer record tracking 70% creator share and 30% platform commission",
+      "type": "object",
+      "properties": {
+        "cheerId": { "type": "string" },
+        "videoId": { "type": "string" },
+        "creatorId": { "type": "string" },
+        "creatorName": { "type": "string" },
+        "senderUserId": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderColorHex": { "type": "integer" },
+        "giftId": { "type": "string", "enum": ["SPARK_CHEER", "FIRE_BOOST", "SUPER_HEART", "GOLDEN_MIC", "DIAMOND_CROWN", "GALAXY_TROPHY"] },
+        "giftName": { "type": "string" },
+        "giftEmoji": { "type": "string" },
+        "coinsAmount": { "type": "integer" },
+        "grossAmountUsd": { "type": "number" },
+        "creatorSharePercent": { "type": "integer", "description": "70% creator share on live virtual gifts" },
+        "platformSharePercent": { "type": "integer", "description": "30% Vizmo platform commission on live virtual gifts" },
+        "creatorShareUsd": { "type": "number" },
+        "platformCommissionUsd": { "type": "number" },
+        "message": { "type": "string", "description": "Optional short viewer cheer message (max 140 chars)" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "cheerId", "videoId", "creatorId", "creatorName", "senderUserId", "senderName",
+        "senderColorHex", "giftId", "giftName", "giftEmoji", "coinsAmount", "grossAmountUsd",
+        "creatorSharePercent", "platformSharePercent", "creatorShareUsd", "platformCommissionUsd",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "ChannelMembership": {
+      "title": "ChannelMembership",
+      "description": "Creator channel membership subscription record tracking tier perks, 70% creator share, and 30% platform commission",
+      "type": "object",
+      "properties": {
+        "membershipId": { "type": "string" },
+        "creatorId": { "type": "string" },
+        "creatorName": { "type": "string" },
+        "creatorHandle": { "type": "string" },
+        "memberUserId": { "type": "string" },
+        "memberName": { "type": "string" },
+        "tierId": { "type": "string", "enum": ["SUPPORTER", "INSIDER", "VIP_BACKER"] },
+        "tierName": { "type": "string" },
+        "monthlyPriceUsd": { "type": "number" },
+        "creatorSharePercent": { "type": "integer", "description": "70% creator share on channel memberships" },
+        "platformSharePercent": { "type": "integer", "description": "30% Vizmo platform commission on channel memberships" },
+        "creatorShareUsd": { "type": "number" },
+        "platformCommissionUsd": { "type": "number" },
+        "status": { "type": "string", "enum": ["ACTIVE", "CANCELLED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "membershipId", "creatorId", "creatorName", "creatorHandle", "memberUserId", "memberName",
+        "tierId", "tierName", "monthlyPriceUsd", "creatorSharePercent", "platformSharePercent",
+        "creatorShareUsd", "platformCommissionUsd", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "PlatformFundingBank": {
+      "title": "PlatformFundingBank",
+      "description": "Vizmo platform funding bank account and IFSC details managed by Vizmo Master for creator Boost payments",
+      "type": "object",
+      "properties": {
+        "accountHolderName": { "type": "string" },
+        "bankName": { "type": "string" },
+        "accountNumber": { "type": "string" },
+        "ifscCode": { "type": "string" },
+        "branchName": { "type": "string" },
+        "upiId": { "type": "string" },
+        "paymentInstructions": { "type": "string" },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "BoostRequest": {
+      "title": "BoostRequest",
+      "description": "Creator Video or Short Boost promotion request with selected package tier and payment UTR / Transaction ID",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string" },
+        "videoId": { "type": "string" },
+        "mediaTitle": { "type": "string" },
+        "formatType": { "type": "string", "enum": ["LONG_FORMAT", "SHORTS"] },
+        "creatorId": { "type": "string" },
+        "userId": { "type": "string" },
+        "creatorName": { "type": "string" },
+        "creatorHandle": { "type": "string" },
+        "packageId": { "type": "string", "enum": ["STARTER_24H", "GROWTH_3D", "VIRAL_7D", "MAX_14D"] },
+        "packageName": { "type": "string" },
+        "durationHours": { "type": "integer" },
+        "estimatedReachLabel": { "type": "string" },
+        "amountInr": { "type": "number" },
+        "utrNumber": { "type": "string" },
+        "fundingBankName": { "type": "string" },
+        "fundingBankAccount": { "type": "string" },
+        "fundingIfscCode": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "ACTIVE", "REJECTED", "EXPIRED"] },
+        "reviewNotes": { "type": "string" },
+        "reviewedBy": { "type": "string" },
+        "boostExpiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "requestId", "videoId", "mediaTitle", "formatType", "creatorId", "userId",
+        "creatorName", "creatorHandle", "packageId", "packageName", "durationHours",
+        "estimatedReachLabel", "amountInr", "utrNumber", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "FlaggedComment": {
+      "title": "FlaggedComment",
+      "description": "AI-blocked abusive, vulgar, harassing, or threatening comment logged for Vizmo Master admin review",
+      "type": "object",
+      "properties": {
+        "flagId": { "type": "string" },
+        "videoId": { "type": "string" },
+        "mediaType": { "type": "string", "enum": ["LONG_VIDEO", "SHORT", "LIVE_STREAM"] },
+        "authorUserId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "commentText": { "type": "string" },
+        "violationCategory": { "type": "string", "enum": ["ABUSIVE_LANGUAGE", "HARASSMENT", "THREAT_VIOLENCE", "HATE_SPEECH", "POLICY_VIOLATION"] },
+        "severity": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
+        "reason": { "type": "string" },
+        "status": { "type": "string", "enum": ["BLOCKED", "REVIEWED", "DISMISSED"] },
+        "reviewNotes": { "type": "string" },
+        "reviewedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "flagId", "videoId", "mediaType", "authorUserId", "authorName",
+        "commentText", "violationCategory", "severity", "reason", "status",
+        "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -596,6 +750,30 @@
     "/channelStats/{channelId}": {
       "schema": { "$ref": "#/entities/ChannelStat" },
       "description": "Real-time subscriber count for curated channels"
+    },
+    "/live_cheers/{cheerId}": {
+      "schema": { "$ref": "#/entities/LiveCheer" },
+      "description": "Real-time live stream virtual gifts & cheers with 70/30 creator share and platform commission tracking"
+    },
+    "/channel_memberships/{membershipId}": {
+      "schema": { "$ref": "#/entities/ChannelMembership" },
+      "description": "Creator channel membership subscriptions with tier info and 70/30 creator share vs. platform commission tracking"
+    },
+    "/platform_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/PlatformFundingBank" },
+      "description": "Vizmo platform configuration documents including funding_bank account and IFSC details for Boost payments"
+    },
+    "/boost_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/BoostRequest" },
+      "description": "Creator Video & Short Boost promotion requests with UTR / Transaction ID pending Vizmo Master approval"
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/UserNotification" },
+      "description": "Real-time Like, Comment, Subscription, and Upload notifications delivered to creators and viewers"
+    },
+    "/flagged_comments/{flagId}": {
+      "schema": { "$ref": "#/entities/FlaggedComment" },
+      "description": "AI-blocked abusive, vulgar, harassing, or threatening comments logged for Vizmo Master safety review"
     }
   }
 }

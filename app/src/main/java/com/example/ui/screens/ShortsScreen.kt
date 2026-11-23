@@ -38,10 +38,12 @@ import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -94,6 +96,7 @@ import com.example.data.model.ShortItem
 import com.example.data.model.VideoFormatType
 import com.google.android.gms.ads.nativead.NativeAd
 import com.example.ui.components.ChannelAvatar
+import com.example.ui.components.PromotedBadge
 import com.example.ui.components.ShortThumbnailArtwork
 import com.example.ui.components.YouTubeIFramePlayer
 import com.example.ui.components.formatCompactCount
@@ -128,6 +131,9 @@ fun ShortsScreen(
     onShortViewed: (ShortItem, Int) -> Unit = { _, _ -> },
     initialShortId: String? = null,
     onInitialShortConsumed: () -> Unit = {},
+    currentUserId: String = "",
+    onBoostShortClick: ((ShortItem) -> Unit)? = null,
+    onDeleteShortClick: ((ShortItem) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (shorts.isEmpty()) {
@@ -293,7 +299,7 @@ fun ShortsScreen(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(VizmoBackground),
+            .background(Color(0xFF0F1115)),
         contentAlignment = Alignment.Center
     ) {
         val isWideViewport = maxWidth >= 680.dp
@@ -348,8 +354,8 @@ fun ShortsScreen(
                             modifier = Modifier
                                 .size(44.dp)
                                 .clip(CircleShape)
-                                .background(VizmoSurfaceElevated)
-                                .border(1.dp, VizmoDivider, CircleShape)
+                                .background(Color(0xFF1E2128))
+                                .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
                                 .clickable(enabled = page > 0) {
                                     pagerScope.launch { pagerState.animateScrollToPage((page - 1).coerceAtLeast(0)) }
                                 }
@@ -367,8 +373,8 @@ fun ShortsScreen(
                             modifier = Modifier
                                 .size(44.dp)
                                 .clip(CircleShape)
-                                .background(VizmoSurfaceElevated)
-                                .border(1.dp, VizmoDivider, CircleShape)
+                                .background(Color(0xFF1E2128))
+                                .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
                                 .clickable(enabled = page < shorts.lastIndex) {
                                     pagerScope.launch { pagerState.animateScrollToPage((page + 1).coerceAtMost(shorts.lastIndex)) }
                                 }
@@ -410,6 +416,26 @@ fun ShortsScreen(
                         tint = Color.White,
                         onClick = { onShareShort(item) }
                     )
+                    val isOwnShort = item.isUserUploaded && currentUserId.isNotBlank() &&
+                        (item.ownerUid == currentUserId || item.creator.id == currentUserId)
+                    if (isOwnShort && onBoostShortClick != null) {
+                        ShortRailAction(
+                            icon = Icons.Filled.RocketLaunch,
+                            label = if (item.isActivelyBoosted()) "Boosted" else "Boost",
+                            tint = VizmoOrange,
+                            onClick = { onBoostShortClick(item) },
+                            modifier = Modifier.testTag("short_boost_${item.id}")
+                        )
+                    }
+                    if (isOwnShort && onDeleteShortClick != null) {
+                        ShortRailAction(
+                            icon = Icons.Outlined.DeleteOutline,
+                            label = "Delete",
+                            tint = Color(0xFFFF6B6B),
+                            onClick = { onDeleteShortClick(item) },
+                            modifier = Modifier.testTag("short_delete_${item.id}")
+                        )
+                    }
 
                     Box(
                         modifier = Modifier
@@ -432,7 +458,7 @@ fun ShortsScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(VizmoBackground),
+                    .background(Color(0xFF0F1115)),
                 contentAlignment = Alignment.Center
             ) {
                 Row(
@@ -605,18 +631,27 @@ fun ShortsScreen(
                         .fillMaxWidth()
                         .padding(
                             start = 16.dp,
-                            end = if (isWideViewport) 16.dp else 84.dp,
+                            end = if (isWideViewport) 16.dp else 88.dp,
                             bottom = 20.dp
                         )
                 ) {
+                    if (item.isActivelyBoosted()) {
+                        PromotedBadge(
+                            compact = true,
+                            modifier = Modifier.padding(bottom = 6.dp)
+                        )
+                    }
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.clickable { onChannelClick(item.creator.id) }
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .clickable { onChannelClick(item.creator.id) }
                         ) {
                             ChannelAvatar(channel = item.creator, size = 36.dp, showLiveRing = false)
                             Text(
@@ -624,23 +659,35 @@ fun ShortsScreen(
                                 style = MaterialTheme.typography.titleSmall.copy(
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold
-                                )
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                softWrap = false
                             )
                         }
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(18.dp))
-                                .background(if (isSubscribed) VizmoChipSurface else VizmoOrange)
+                                .background(if (isSubscribed) Color.Black.copy(alpha = 0.62f) else VizmoOrange)
+                                .then(
+                                    if (isSubscribed) {
+                                        Modifier.border(1.dp, Color.White.copy(alpha = 0.38f), RoundedCornerShape(18.dp))
+                                    } else Modifier
+                                )
                                 .clickable { onToggleSubscribe(item.creator.id) }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                                .testTag("short_subscribe_${item.id}")
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                .testTag("short_subscribe_${item.id}"),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = if (isSubscribed) "Subscribed" else "Subscribe",
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold
-                                )
+                                ),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Clip
                             )
                         }
                     }
@@ -691,26 +738,34 @@ fun ShortsScreen(
                         text = item.title,
                         style = MaterialTheme.typography.titleMedium.copy(
                             color = Color.White,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 20.sp
                         ),
+                        modifier = Modifier.fillMaxWidth(),
                         maxLines = 2,
+                        softWrap = true,
                         overflow = TextOverflow.Ellipsis
                     )
 
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    Text(
-                        text = item.caption,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            color = Color.White.copy(alpha = 0.88f)
-                        ),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (item.caption.isNotBlank() && item.caption != item.title) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = item.caption,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = Color.White.copy(alpha = 0.88f),
+                                lineHeight = 16.sp
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                            maxLines = 2,
+                            softWrap = true,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(8.dp))
 
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -751,7 +806,7 @@ fun ShortsScreen(
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            VizmoBackground.copy(alpha = 0.82f),
+                            Color.Black.copy(alpha = 0.72f),
                             Color.Transparent
                         )
                     )

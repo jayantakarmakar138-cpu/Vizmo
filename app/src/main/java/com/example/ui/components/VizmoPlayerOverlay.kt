@@ -1,10 +1,17 @@
 package com.example.ui.components
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
 import android.media.MediaCodec
 import android.net.Uri
 import android.util.Log
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -26,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -44,6 +52,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Comment
@@ -59,6 +68,7 @@ import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
@@ -119,6 +129,8 @@ import com.example.data.MonetizationEngine
 import com.example.data.RevenueBeneficiary
 import com.example.data.VizmoAdFormat
 import com.example.data.VizmoAdSurface
+import com.example.data.model.ChannelMembershipRecord
+import com.example.data.model.LiveCheerEvent
 import com.example.data.model.VideoItem
 import com.google.ads.interactivemedia.v3.api.AdEvent
 import com.example.ui.theme.VizmoBackground
@@ -165,6 +177,12 @@ fun VizmoPlayerOverlay(
     onVideoAdImpression: (VideoItem, VizmoAdFormat) -> Unit = { _, _ -> },
     onWatchTimeTick: (Long) -> Unit = {},
     onToggleCommentLike: (String) -> Unit = {},
+    activeLiveCheers: List<LiveCheerEvent> = emptyList(),
+    latestLiveCheerBanner: LiveCheerEvent? = null,
+    activeMembership: ChannelMembershipRecord? = null,
+    isOwnChannel: Boolean = false,
+    onOpenLiveGiftPicker: () -> Unit = {},
+    onOpenMembershipSheet: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isYouTubeSource = !activeVideo.youtubeVideoId.isNullOrBlank()
@@ -356,7 +374,11 @@ fun VizmoPlayerOverlay(
 
     LaunchedEffect(activeVideo.id, useYouTube) {
         if (!useYouTube) {
-            val streamUri = if (isYouTubeSource) activeVideo.fallbackStreamUrl else activeVideo.videoUrl
+            val streamUri = when {
+                isYouTubeSource -> activeVideo.fallbackStreamUrl
+                activeVideo.videoUrl.isBlank() || activeVideo.videoUrl.startsWith("vizmo://") -> activeVideo.fallbackStreamUrl
+                else -> activeVideo.videoUrl
+            }
             localFirstFrame = false
             localIsBuffering = true
             localError = false
@@ -510,13 +532,53 @@ fun VizmoPlayerOverlay(
         }
     }
 
+    // Rotate screen cleanly into 90-degree landscape when entering Long Video fullscreen,
+    // and restore portrait + system bars cleanly when exiting fullscreen or closing player.
+    DisposableEffect(context, isExpanded, isFullscreen) {
+        val activity = context.findVizmoActivity()
+        val window = activity?.window
+        if (activity != null && window != null) {
+            val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+            if (isExpanded && isFullscreen) {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                insetsController.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                insetsController.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                if (activity.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE ||
+                    activity.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                ) {
+                    activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }
+                insetsController.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose {
+            val act = context.findVizmoActivity()
+            val win = act?.window
+            if (act != null && win != null) {
+                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                WindowCompat.getInsetsController(win, win.decorView)
+                    .show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
     if (isExpanded) {
         BoxWithConstraints(
             modifier = modifier
                 .fillMaxSize()
-                .background(VizmoBackground)
-                .then(if (!isFullscreen) Modifier.statusBarsPadding() else Modifier)
-                .navigationBarsPadding()
+                .background(if (isFullscreen) Color.Black else VizmoBackground)
+                .then(
+                    if (!isFullscreen) {
+                        Modifier
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                            .imePadding()
+                    } else {
+                        Modifier
+                    }
+                )
                 .testTag("expanded_watch_screen"),
             contentAlignment = Alignment.TopCenter
         ) {
@@ -875,6 +937,14 @@ fun VizmoPlayerOverlay(
                         }
                     }
                 }
+                if (activeVideo.isLive && latestLiveCheerBanner != null) {
+                    LiveCheerBannerOverlay(
+                        cheer = latestLiveCheerBanner,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(start = 12.dp, top = 46.dp, end = 12.dp)
+                    )
+                }
             }
 
             if (!isFullscreen) {
@@ -1021,42 +1091,84 @@ fun VizmoPlayerOverlay(
                                     )
                                 }
                             }
-                            Spacer(modifier = Modifier.width(10.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
                             Row(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(22.dp))
-                                    .background(if (isSubscribed) VizmoChipSurface else VizmoOrange)
-                                    .then(
-                                        if (isSubscribed) {
-                                            Modifier.border(
-                                                width = 1.dp,
-                                                color = VizmoOrange.copy(alpha = 0.65f),
-                                                shape = RoundedCornerShape(22.dp)
-                                            )
-                                        } else Modifier
-                                    )
-                                    .clickable(onClick = onToggleSubscribe)
-                                    .padding(horizontal = 16.dp, vertical = 10.dp)
-                                    .testTag("player_subscribe_button"),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                if (isSubscribed) {
-                                    Icon(
-                                        imageVector = Icons.Filled.NotificationsActive,
-                                        contentDescription = null,
-                                        tint = VizmoOrange,
-                                        modifier = Modifier.size(16.dp)
+                                if (!isOwnChannel) {
+                                    val isMember = activeMembership?.isActive == true
+                                    Row(
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(22.dp))
+                                            .background(
+                                                if (isMember) VizmoOrange.copy(alpha = 0.2f) else VizmoChipSurface
+                                            )
+                                            .border(
+                                                width = 1.dp,
+                                                color = if (isMember) VizmoOrange else VizmoOrange.copy(alpha = 0.55f),
+                                                shape = RoundedCornerShape(22.dp)
+                                            )
+                                            .clickable(onClick = onOpenMembershipSheet)
+                                            .padding(horizontal = 11.dp, vertical = 10.dp)
+                                            .testTag("player_join_membership_button"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.WorkspacePremium,
+                                            contentDescription = "Channel Membership",
+                                            tint = VizmoOrange,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = if (isMember) activeMembership?.tier?.badgeLabel ?: "Member" else "Join",
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                color = if (isMember) VizmoOrange else VizmoTextPrimary,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(22.dp))
+                                        .background(if (isSubscribed) VizmoChipSurface else VizmoOrange)
+                                        .then(
+                                            if (isSubscribed) {
+                                                Modifier.border(
+                                                    width = 1.dp,
+                                                    color = VizmoOrange.copy(alpha = 0.65f),
+                                                    shape = RoundedCornerShape(22.dp)
+                                                )
+                                            } else Modifier
+                                        )
+                                        .clickable(onClick = onToggleSubscribe)
+                                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                                        .testTag("player_subscribe_button"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    if (isSubscribed) {
+                                        Icon(
+                                            imageVector = Icons.Filled.NotificationsActive,
+                                            contentDescription = null,
+                                            tint = VizmoOrange,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = if (isSubscribed) "Subscribed" else "Subscribe",
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            color = if (isSubscribed) VizmoTextPrimary else Color.White,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        maxLines = 1
                                     )
                                 }
-                                Text(
-                                    text = if (isSubscribed) "Subscribed" else "Subscribe",
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                )
                             }
                         }
                     }
@@ -1140,6 +1252,17 @@ fun VizmoPlayerOverlay(
                                     }
                                 }
                             }
+                            if (activeVideo.isLive) {
+                                item {
+                                    WatchActionPill(
+                                        icon = Icons.Filled.CardGiftcard,
+                                        label = if (activeLiveCheers.isEmpty()) "Cheer" else "Cheer (${activeLiveCheers.size})",
+                                        isActive = true,
+                                        onClick = onOpenLiveGiftPicker,
+                                        modifier = Modifier.testTag("player_live_cheer_button")
+                                    )
+                                }
+                            }
                             item {
                                 WatchActionPill(
                                     icon = Icons.Filled.Comment,
@@ -1147,7 +1270,9 @@ fun VizmoPlayerOverlay(
                                     isActive = false,
                                     onClick = {
                                         coroutineScope.launch {
-                                            val targetIdx = if (MonetizationEngine.shouldRunAdsOnVideo(activeVideo)) 4 else 3
+                                            val targetIdx = 3 +
+                                                (if (activeVideo.isLive) 1 else 0) +
+                                                (if (isExpanded && MonetizationEngine.shouldRunAdsOnVideo(activeVideo)) 1 else 0)
                                             watchListState.animateScrollToItem(targetIdx)
                                             runCatching { commentFocusRequester.requestFocus() }
                                         }
@@ -1186,6 +1311,15 @@ fun VizmoPlayerOverlay(
                                     }
                                 }
                             }
+                        }
+                    }
+
+                    if (activeVideo.isLive) {
+                        item(key = "watch_live_cheers_strip") {
+                            LiveCheersStrip(
+                                cheers = activeLiveCheers,
+                                onOpenGiftPicker = onOpenLiveGiftPicker
+                            )
                         }
                     }
 
@@ -1327,23 +1461,24 @@ fun VizmoPlayerOverlay(
                                             .testTag("player_comment_input")
                                     )
                                 }
-                                if (commentDraft.isNotBlank()) {
-                                    IconButton(
-                                        onClick = {
+                                IconButton(
+                                    onClick = {
+                                        if (commentDraft.isNotBlank()) {
                                             onAddComment(commentDraft)
                                             commentDraft = ""
-                                        },
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .testTag("player_comment_send")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.Send,
-                                            contentDescription = "Post comment",
-                                            tint = VizmoOrange,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
+                                        }
+                                    },
+                                    enabled = commentDraft.isNotBlank(),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("player_comment_send")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Send,
+                                        contentDescription = "Post comment",
+                                        tint = if (commentDraft.isNotBlank()) VizmoOrange else VizmoTextSecondary.copy(alpha = 0.5f),
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
                             }
                             if (activeVideo.comments.isNotEmpty()) {
@@ -1655,3 +1790,10 @@ private fun formatTimeMs(ms: Long): String {
     val seconds = totalSeconds % 60L
     return String.format("%d:%02d", minutes, seconds)
 }
+
+private tailrec fun Context.findVizmoActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findVizmoActivity()
+    else -> null
+}
+

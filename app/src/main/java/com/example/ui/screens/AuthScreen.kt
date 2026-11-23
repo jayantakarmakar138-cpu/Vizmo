@@ -1,6 +1,6 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -35,23 +35,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.VizmoBackground
+import com.example.ui.theme.VizmoDivider
 import com.example.ui.theme.VizmoLiveRed
 import com.example.ui.theme.VizmoOrange
-import com.example.ui.theme.VizmoOrangeLight
 import com.example.ui.theme.VizmoSurface
 import com.example.ui.theme.VizmoSurfaceElevated
 import com.example.ui.theme.VizmoTextPrimary
@@ -82,46 +81,28 @@ fun AuthScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            // Stylized Vizmo Eye + Play Emblem
+            // Crisp Solid White (#FFFFFF) Rounded Logo Container behind Orange-and-Black Vizmo Logo
             Box(
                 modifier = Modifier
-                    .size(86.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(VizmoSurfaceElevated, Color(0xFF1F140E))
-                        )
+                    .size(104.dp)
+                    .shadow(
+                        elevation = 6.dp,
+                        shape = RoundedCornerShape(26.dp),
+                        ambientColor = Color.Black.copy(alpha = 0.12f),
+                        spotColor = VizmoOrange.copy(alpha = 0.16f)
                     )
-                    .border(1.5.dp, VizmoOrange.copy(alpha = 0.48f), RoundedCornerShape(24.dp)),
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(Color.White)
+                    .border(1.dp, VizmoDivider, RoundedCornerShape(26.dp))
+                    .padding(10.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Canvas(modifier = Modifier.size(56.dp)) {
-                    val w = size.width
-                    val h = size.height
-                    val eyePath = Path().apply {
-                        moveTo(w * 0.08f, h * 0.5f)
-                        quadraticTo(w * 0.5f, h * 0.14f, w * 0.92f, h * 0.5f)
-                        quadraticTo(w * 0.5f, h * 0.86f, w * 0.08f, h * 0.5f)
-                        close()
-                    }
-                    drawPath(
-                        path = eyePath,
-                        brush = Brush.linearGradient(listOf(VizmoOrange, VizmoOrangeLight)),
-                        style = Stroke(width = w * 0.11f, cap = StrokeCap.Round)
-                    )
-                    drawCircle(
-                        color = VizmoOrange,
-                        radius = w * 0.19f,
-                        center = Offset(w * 0.5f, h * 0.5f)
-                    )
-                    val playPath = Path().apply {
-                        moveTo(w * 0.45f, h * 0.40f)
-                        lineTo(w * 0.61f, h * 0.50f)
-                        lineTo(w * 0.45f, h * 0.60f)
-                        close()
-                    }
-                    drawPath(path = playPath, color = Color.White)
-                }
+                Image(
+                    painter = painterResource(id = R.drawable.vizmo_icon_fg),
+                    contentDescription = "Vizmo Logo",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
 
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -130,7 +111,7 @@ fun AuthScreen(
                     fontFamily = OutfitFontFamily,
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 34.sp,
-                    color = VizmoOrange
+                    color = VizmoTextPrimary
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
@@ -158,8 +139,8 @@ fun AuthScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(VizmoLiveRed.copy(alpha = 0.16f))
-                            .border(1.dp, VizmoLiveRed.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                            .background(VizmoLiveRed.copy(alpha = 0.10f))
+                            .border(1.dp, VizmoLiveRed.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                             .padding(horizontal = 14.dp, vertical = 12.dp)
                             .testTag("auth_error_banner"),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -167,14 +148,14 @@ fun AuthScreen(
                         Text(
                             text = "Google Sign-In Error",
                             style = MaterialTheme.typography.labelMedium.copy(
-                                color = Color(0xFFFFB4AB),
+                                color = VizmoLiveRed,
                                 fontWeight = FontWeight.Bold
                             )
                         )
                         Text(
                             text = errorMessage,
                             style = MaterialTheme.typography.bodySmall.copy(
-                                color = Color.White,
+                                color = VizmoTextPrimary,
                                 lineHeight = 18.sp
                             ),
                             textAlign = TextAlign.Start,

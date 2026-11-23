@@ -30,9 +30,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,12 +49,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ads.VizmoInterstitialAdController
 import com.example.ads.VizmoShortsNativeAdController
+import com.example.ai.configureAppCheck
 import com.example.analytics.VizmoAnalyticsManager
 import com.example.auth.VizmoAuthManager
 import com.example.auth.VizmoAuthResult
@@ -57,16 +66,22 @@ import com.example.data.MonetizationEngine
 import com.example.data.VizmoAdFormat
 import com.example.data.VizmoAdSurface
 import com.example.data.VizmoFirestoreRepository
+import com.example.data.VizmoShareFormatter
 import com.example.data.model.VideoCategory
 import com.example.data.model.VideoFormatType
 import com.example.data.model.VizmoTab
 import com.example.notifications.VizmoNotificationHelper
 import com.example.ui.CreateMode
 import com.example.ui.VizmoViewModel
+import com.example.ui.components.BoostPromoteBottomSheet
+import com.example.ui.components.ChannelMembershipBottomSheet
 import com.example.ui.components.CreateChannelBottomSheet
 import com.example.ui.components.CreateContentBottomSheet
 import com.example.ui.components.EditProfileBottomSheet
+import com.example.ui.components.EditThumbnailBottomSheet
 import com.example.ui.components.ExploreBottomSheet
+import com.example.ui.components.LiveBroadcastOverlay
+import com.example.ui.components.LiveGiftPickerBottomSheet
 import com.example.ui.components.MonetizationSetupBottomSheet
 import com.example.ui.components.NotificationsBottomSheet
 import com.example.ui.components.ShortCommentsBottomSheet
@@ -83,6 +98,10 @@ import com.example.ui.screens.SubscriptionsScreen
 import com.example.ui.screens.VizmoSplashScreen
 import com.example.ui.screens.YouProfileScreen
 import com.example.ui.theme.VizmoBackground
+import com.example.ui.theme.VizmoLiveRed
+import com.example.ui.theme.VizmoSurfaceElevated
+import com.example.ui.theme.VizmoTextPrimary
+import com.example.ui.theme.VizmoTextSecondary
 import com.example.ui.theme.VizmoTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -94,11 +113,18 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         runCatching { extractDeepLinks(intent) }
         runCatching {
             enableEdgeToEdge(
-                statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
-                navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                statusBarStyle = SystemBarStyle.light(
+                    AndroidColor.TRANSPARENT,
+                    AndroidColor.TRANSPARENT
+                ),
+                navigationBarStyle = SystemBarStyle.light(
+                    AndroidColor.TRANSPARENT,
+                    AndroidColor.TRANSPARENT
+                )
             )
         }
         setContent {
@@ -377,7 +403,9 @@ private fun VizmoAppContent(
         uiState.isMonetizationSetupSheetOpen ||
         uiState.isNotificationsSheetOpen ||
         uiState.selectedCreatorChannel != null ||
-        uiState.optionsMenuVideo != null
+        uiState.optionsMenuVideo != null ||
+        uiState.activeLiveBroadcast != null ||
+        uiState.editingThumbnailTarget != null
     val isLongPlayerActive = !showSplash &&
         !isBlockingBrowseOrModal &&
         uiState.activeVideo != null &&
@@ -461,16 +489,53 @@ private fun VizmoAppContent(
         }
     }
 
-    val shareContent: (String, String?, Boolean) -> Unit = { title, mediaId, isShort ->
+    val shareContent: (String, String?, Boolean, String?) -> Unit = { title, mediaId, isShort, creatorName ->
         if (!mediaId.isNullOrBlank()) {
             viewModel.recordShare(mediaId, isShort = isShort)
         }
+        val (subject, body) = VizmoShareFormatter.buildMediaSharePayload(
+            title = title,
+            mediaId = mediaId,
+            isShort = isShort,
+            creatorName = creatorName
+        )
         runCatching {
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(Intent.EXTRA_TEXT, "Watch \"$title\" on Vizmo")
+                putExtra(Intent.EXTRA_SUBJECT, subject)
+                putExtra(Intent.EXTRA_TEXT, body)
+                putExtra(Intent.EXTRA_TITLE, subject)
             }
-            context.startActivity(Intent.createChooser(shareIntent, "Share via"))
+            val chooser = Intent.createChooser(shareIntent, "Share via").apply {
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            context.startActivity(chooser)
+        }.onFailure {
+            viewModel.showMessage("Unable to open share sheet on this device.")
+        }
+    }
+
+    val shareCreatorProfile: (String, String, String?) -> Unit = { channelName, handle, channelId ->
+        val (subject, body) = VizmoShareFormatter.buildChannelSharePayload(
+            channelName = channelName,
+            handle = handle,
+            channelId = channelId
+        )
+        runCatching {
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, subject)
+                putExtra(Intent.EXTRA_TEXT, body)
+                putExtra(Intent.EXTRA_TITLE, subject)
+            }
+            val chooser = Intent.createChooser(shareIntent, "Share channel via").apply {
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            context.startActivity(chooser)
         }.onFailure {
             viewModel.showMessage("Unable to open share sheet on this device.")
         }
@@ -500,7 +565,15 @@ private fun VizmoAppContent(
                 onInlinePlayClick = { viewModel.toggleInlinePlay(it.id) },
                 onVideoClick = { viewModel.playVideo(it.id) },
                 onShortClick = { shortItem -> viewModel.openShort(shortItem.id) },
-                onOptionsClick = { viewModel.openVideoOptions(it.id) }
+                onOptionsClick = { viewModel.openVideoOptions(it.id) },
+                onEditThumbnailClick = viewModel::openEditThumbnail,
+                onBoostClick = viewModel::openBoostForMedia,
+                onDeleteClick = viewModel::requestDeleteMedia,
+                onShareChannel = {
+                    shareCreatorProfile(selectedCreator.name, selectedCreator.handle, selectedCreator.id)
+                },
+                activeMembership = uiState.activeMembershipsByCreatorId[selectedCreator.id],
+                onOpenMembershipSheet = { viewModel.openChannelMembershipSheet(selectedCreator.id) }
             )
         } else {
             Row(modifier = Modifier.fillMaxSize()) {
@@ -592,7 +665,10 @@ private fun VizmoAppContent(
                                     viewModel.selectCategory(VideoCategory.ALL)
                                     viewModel.toggleSearch(false)
                                 },
-                                onVideoImpression = { viewModel.recordThumbnailImpression(it.id) }
+                                onVideoImpression = { viewModel.recordThumbnailImpression(it.id) },
+                                currentUserId = uiState.userProfile.uid.ifBlank { "guest_creator" },
+                                onEditVideoThumbnailClick = viewModel::openEditThumbnailForVideo,
+                                onBoostVideoClick = viewModel::openBoostForVideo
                             )
                         }
 
@@ -604,7 +680,7 @@ private fun VizmoAppContent(
                                 onToggleLike = viewModel::toggleLikeShort,
                                 onToggleSubscribe = viewModel::toggleSubscribe,
                                 onOpenComments = viewModel::openShortComments,
-                                onShareShort = { shareContent(it.title, it.id, true) },
+                                onShareShort = { shareContent(it.title, it.id, true, it.creator.name) },
                                 onOpenCreateShort = { viewModel.openCreateSheet(CreateMode.CREATE_SHORT) },
                                 onSearchClick = {
                                     viewModel.selectTab(VizmoTab.HOME)
@@ -680,7 +756,10 @@ private fun VizmoAppContent(
                                     }
                                 },
                                 initialShortId = uiState.selectedShortId,
-                                onInitialShortConsumed = viewModel::consumeSelectedShort
+                                onInitialShortConsumed = viewModel::consumeSelectedShort,
+                                currentUserId = uiState.userProfile.uid.ifBlank { "guest_creator" },
+                                onBoostShortClick = viewModel::openBoostForShort,
+                                onDeleteShortClick = viewModel::requestDeleteShort
                             )
                         }
 
@@ -736,7 +815,17 @@ private fun VizmoAppContent(
                                 onToggleSubscribe = viewModel::toggleSubscribe,
                                 onOpenMonetizationSetup = viewModel::openMonetizationSetupSheet,
                                 onRequestPayout = viewModel::requestCreatorPayout,
-                                onSignOutClick = onSignOutClick
+                                onSignOutClick = onSignOutClick,
+                                onEditThumbnailClick = viewModel::openEditThumbnail,
+                                onBoostClick = viewModel::openBoostForMedia,
+                                onDeleteClick = viewModel::requestDeleteMedia,
+                                onShareMyChannel = {
+                                    shareCreatorProfile(
+                                        uiState.userProfile.name,
+                                        uiState.userProfile.handle,
+                                        uiState.userProfile.uid
+                                    )
+                                }
                             )
                         }
                     }
@@ -792,7 +881,7 @@ private fun VizmoAppContent(
                     onToggleDislike = { viewModel.toggleDislikeVideo(activeVideo.id) },
                     onToggleSubscribe = { viewModel.toggleSubscribe(activeVideo.channel.id) },
                     onToggleWatchLater = { viewModel.toggleWatchLater(activeVideo.id) },
-                    onShareClick = { shareContent(activeVideo.title, activeVideo.id, false) },
+                    onShareClick = { shareContent(activeVideo.title, activeVideo.id, false, activeVideo.channel.name) },
                     onAddComment = { text -> viewModel.addComment(activeVideo.id, text) },
                     onSelectUpNext = { viewModel.playVideo(it.id) },
                     onOptionsClick = { viewModel.openVideoOptions(it.id) },
@@ -841,7 +930,13 @@ private fun VizmoAppContent(
                         )
                     },
                     onWatchTimeTick = { deltaSec -> viewModel.recordWatchProgress(activeVideo.id, deltaSec) },
-                    onToggleCommentLike = { commentId -> viewModel.toggleCommentLike(activeVideo.id, commentId) }
+                    onToggleCommentLike = { commentId -> viewModel.toggleCommentLike(activeVideo.id, commentId) },
+                    activeLiveCheers = uiState.activeLiveCheers,
+                    latestLiveCheerBanner = uiState.latestLiveCheerBanner?.takeIf { it.videoId == activeVideo.id },
+                    activeMembership = uiState.activeMembershipsByCreatorId[activeVideo.channel.id],
+                    isOwnChannel = activeVideo.channel.id == uiState.userProfile.uid.ifBlank { "guest_creator" },
+                    onOpenLiveGiftPicker = { viewModel.openLiveGiftPicker(activeVideo.id) },
+                    onOpenMembershipSheet = { viewModel.openChannelMembershipSheet(activeVideo.channel.id) }
                 )
             }
         }
@@ -879,7 +974,9 @@ private fun VizmoAppContent(
                 onModeChange = viewModel::setCreateMode,
                 onDismiss = viewModel::closeCreateSheet,
                 onPublishVideo = viewModel::publishUserVideo,
-                onPublishShort = viewModel::publishUserShort
+                onPublishShort = viewModel::publishUserShort,
+                isRunningSafetyCheck = uiState.isRunningUploadSafetyCheck,
+                safetyCheckStatus = uiState.uploadSafetyStatusMessage
             )
         }
 
@@ -925,6 +1022,10 @@ private fun VizmoAppContent(
                     val targetVideoId = notification.videoId
                     val targetChannelId = notification.channelId
                     when {
+                        !targetVideoId.isNullOrBlank() && uiState.shorts.any { it.id == targetVideoId } -> {
+                            viewModel.closeNotificationsSheet()
+                            viewModel.openShort(targetVideoId)
+                        }
                         !targetVideoId.isNullOrBlank() -> viewModel.playVideo(targetVideoId)
                         !targetChannelId.isNullOrBlank() -> {
                             viewModel.closeNotificationsSheet()
@@ -941,14 +1042,19 @@ private fun VizmoAppContent(
 
         val optionsVideo = uiState.optionsMenuVideo
         if (optionsVideo != null) {
+            val ownUid = uiState.userProfile.uid.ifBlank { "guest_creator" }
+            val isOwnUpload = optionsVideo.isUserUploaded &&
+                (optionsVideo.ownerUid == ownUid || optionsVideo.channel.id == ownUid)
             VideoOptionsBottomSheet(
                 video = optionsVideo,
                 isSavedWatchLater = uiState.watchLaterIds.contains(optionsVideo.id),
                 isSubscribed = uiState.subscribedChannelIds.contains(optionsVideo.channel.id),
+                isOwnUpload = isOwnUpload,
                 onToggleWatchLater = { viewModel.toggleWatchLater(optionsVideo.id) },
                 onToggleSubscribe = { viewModel.toggleSubscribe(optionsVideo.channel.id) },
-                onShare = { shareContent(optionsVideo.title, optionsVideo.id, false) },
+                onShare = { shareContent(optionsVideo.title, optionsVideo.id, false, optionsVideo.channel.name) },
                 onDownload = { viewModel.showMessage("Queued \"${optionsVideo.title}\" for offline viewing") },
+                onDelete = if (isOwnUpload) ({ viewModel.requestDeleteVideo(optionsVideo) }) else null,
                 onDismiss = viewModel::closeVideoOptions
             )
         }
@@ -957,7 +1063,253 @@ private fun VizmoAppContent(
         if (activeShort != null) {
             ShortCommentsBottomSheet(
                 shortItem = activeShort,
+                comments = uiState.activeShortComments,
+                userInitials = uiState.userProfile.avatarInitials,
+                isCloudSynced = uiState.userProfile.uid.isNotBlank() && uiState.userProfile.uid != "guest_creator",
+                onAddComment = { text -> viewModel.addShortComment(activeShort.id, text) },
+                onToggleCommentLike = { commentId -> viewModel.toggleShortCommentLike(activeShort.id, commentId) },
                 onDismiss = viewModel::closeShortComments
+            )
+        }
+
+        val editingThumbnailTarget = uiState.editingThumbnailTarget
+        if (editingThumbnailTarget != null) {
+            EditThumbnailBottomSheet(
+                target = editingThumbnailTarget,
+                onSaveThumbnail = viewModel::saveEditedThumbnail,
+                onDismiss = viewModel::closeEditThumbnail
+            )
+        }
+
+        val activeLiveSession = uiState.activeLiveBroadcast
+        if (activeLiveSession != null) {
+            LiveBroadcastOverlay(
+                session = activeLiveSession,
+                onEndBroadcast = viewModel::endLiveBroadcast,
+                liveCheers = uiState.activeLiveCheers,
+                latestCheerBanner = uiState.latestLiveCheerBanner?.takeIf { it.videoId == activeLiveSession.videoId },
+                onOpenGiftPicker = { viewModel.openLiveGiftPicker(activeLiveSession.videoId) },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        val giftPickerVideoId = uiState.giftPickerVideoId
+        if (giftPickerVideoId != null) {
+            val targetLiveVideo = uiState.giftPickerVideo
+            val matchingBroadcast = uiState.activeLiveBroadcast?.takeIf { it.videoId == giftPickerVideoId }
+            val hostName = targetLiveVideo?.channel?.name
+                ?: matchingBroadcast?.let { uiState.userProfile.name }
+                ?: "Vizmo Creator"
+            val streamTitle = targetLiveVideo?.title
+                ?: matchingBroadcast?.title
+                ?: "Live Stream"
+            LiveGiftPickerBottomSheet(
+                hostName = hostName,
+                streamTitle = streamTitle,
+                recentCheers = uiState.activeLiveCheers.filter { it.videoId == giftPickerVideoId },
+                onSendGift = { gift, msg -> viewModel.sendLiveCheer(giftPickerVideoId, gift, msg) },
+                onDismiss = viewModel::closeLiveGiftPicker
+            )
+        }
+
+        val membershipSheetChannel = uiState.membershipSheetChannel
+        if (membershipSheetChannel != null) {
+            val ownUid = uiState.userProfile.uid.ifBlank { "guest_creator" }
+            ChannelMembershipBottomSheet(
+                channel = membershipSheetChannel,
+                activeMembership = uiState.activeMembershipsByCreatorId[membershipSheetChannel.id],
+                isOwnChannel = membershipSheetChannel.id == ownUid,
+                onConfirmMembership = { tier ->
+                    viewModel.joinOrUpgradeMembership(membershipSheetChannel.id, tier)
+                },
+                onCancelMembership = {
+                    viewModel.cancelChannelMembership(membershipSheetChannel.id)
+                },
+                onDismiss = viewModel::closeChannelMembershipSheet
+            )
+        }
+
+        val boostTarget = uiState.boostTargetMedia
+        if (boostTarget != null) {
+            BoostPromoteBottomSheet(
+                target = boostTarget,
+                fundingBank = uiState.platformFundingBank,
+                isLoadingFundingBank = uiState.isLoadingPlatformFundingBank,
+                isSubmitting = uiState.isSubmittingBoostRequest,
+                existingRequestsForMedia = uiState.userBoostRequests.filter { it.videoId == boostTarget.mediaId },
+                onRefreshFundingBank = viewModel::refreshPlatformFundingBankConfig,
+                onSubmitBoostRequest = { pkg, utr ->
+                    viewModel.submitBoostRequest(boostTarget, pkg, utr)
+                },
+                onDismiss = viewModel::closeBoostSheet
+            )
+        }
+
+        val deleteTarget = uiState.deleteTargetMedia
+        if (deleteTarget != null) {
+            val mediaKind = if (deleteTarget.isShort) "Short" else "video"
+            AlertDialog(
+                onDismissRequest = {
+                    if (!uiState.isDeletingMedia) viewModel.dismissDeleteDialog()
+                },
+                containerColor = VizmoSurfaceElevated,
+                titleContentColor = VizmoTextPrimary,
+                textContentColor = VizmoTextSecondary,
+                title = {
+                    Text(
+                        text = "Delete $mediaKind?",
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Text(
+                        text = "Permanently remove \"${deleteTarget.title}\" from your Vizmo channel and feed? This action cannot be undone."
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = viewModel::confirmDeleteMedia,
+                        enabled = !uiState.isDeletingMedia,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = VizmoLiveRed,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier.testTag("confirm_delete_media_button")
+                    ) {
+                        Text(
+                            text = if (uiState.isDeletingMedia) "Deleting..." else "Delete",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = viewModel::dismissDeleteDialog,
+                        enabled = !uiState.isDeletingMedia,
+                        modifier = Modifier.testTag("cancel_delete_media_button")
+                    ) {
+                        Text(text = "Cancel", color = VizmoTextPrimary)
+                    }
+                },
+                modifier = Modifier.testTag("delete_media_confirm_dialog")
+            )
+        }
+
+        val uploadAlert = uiState.uploadModerationAlert
+        if (uploadAlert != null) {
+            val alertTitle = when {
+                uploadAlert.isServiceError -> "AI Safety Check Interrupted"
+                uploadAlert.accountSuspended -> "Account Suspended (3/3 Strikes)"
+                uploadAlert.decisionCode == "copyright_violation" -> "Upload Rejected · Copyright Violation"
+                else -> "Upload Blocked · Safety Violation"
+            }
+            AlertDialog(
+                onDismissRequest = viewModel::dismissUploadModerationAlert,
+                containerColor = VizmoSurfaceElevated,
+                titleContentColor = VizmoTextPrimary,
+                textContentColor = VizmoTextSecondary,
+                title = {
+                    Text(
+                        text = alertTitle,
+                        fontWeight = FontWeight.Bold,
+                        color = if (uploadAlert.isServiceError) VizmoTextPrimary else VizmoLiveRed
+                    )
+                },
+                text = {
+                    androidx.compose.foundation.layout.Column(
+                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Category: ${uploadAlert.violationCategoryLabel}",
+                            fontWeight = FontWeight.SemiBold,
+                            color = VizmoTextPrimary
+                        )
+                        if (!uploadAlert.isServiceError) {
+                            Text(
+                                text = "Status Code: ${uploadAlert.decisionCode}",
+                                color = VizmoLiveRed,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(text = uploadAlert.reason)
+                        if (!uploadAlert.isServiceError) {
+                            Text(
+                                text = if (uploadAlert.accountSuspended || uploadAlert.monetizationDisabled) {
+                                    "Policy Strikes: ${uploadAlert.strikeCount} / 3 · Your monetization has been disabled and your creator account is now suspended."
+                                } else {
+                                    "Policy Strikes: ${uploadAlert.strikeCount} / 3 · Reaching 3 strikes will automatically disable monetization and suspend your account."
+                                },
+                                color = if (uploadAlert.accountSuspended) VizmoLiveRed else VizmoTextPrimary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = viewModel::dismissUploadModerationAlert,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = VizmoLiveRed,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier.testTag("dismiss_upload_moderation_alert_button")
+                    ) {
+                        Text(text = "Understood", fontWeight = FontWeight.Bold)
+                    }
+                },
+                modifier = Modifier.testTag("upload_moderation_alert_dialog")
+            )
+        }
+
+        val commentWarning = uiState.commentSafetyWarning
+        if (commentWarning != null) {
+            AlertDialog(
+                onDismissRequest = viewModel::dismissCommentSafetyWarning,
+                containerColor = VizmoSurfaceElevated,
+                titleContentColor = VizmoTextPrimary,
+                textContentColor = VizmoTextSecondary,
+                title = {
+                    Text(
+                        text = if (commentWarning.isServiceError) {
+                            "Comment Safety Check Unavailable"
+                        } else {
+                            "Comment Blocked by AI Safety Filter"
+                        },
+                        fontWeight = FontWeight.Bold,
+                        color = if (commentWarning.isServiceError) VizmoTextPrimary else VizmoLiveRed
+                    )
+                },
+                text = {
+                    androidx.compose.foundation.layout.Column(
+                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Reason: ${commentWarning.categoryLabel}",
+                            fontWeight = FontWeight.SemiBold,
+                            color = VizmoTextPrimary
+                        )
+                        Text(text = commentWarning.reason)
+                        if (!commentWarning.isServiceError) {
+                            Text(
+                                text = "This comment was not posted publicly and has been logged for Vizmo safety review. Please keep comments respectful and free of abusive language or threats.",
+                                color = VizmoTextSecondary
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = viewModel::dismissCommentSafetyWarning,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = VizmoLiveRed,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier.testTag("dismiss_comment_safety_warning_button")
+                    ) {
+                        Text(text = "OK", fontWeight = FontWeight.Bold)
+                    }
+                },
+                modifier = Modifier.testTag("comment_safety_warning_dialog")
             )
         }
     }

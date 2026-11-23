@@ -457,7 +457,10 @@ class MonetizationEngineTest {
             cityDistrict = "Kolkata",
             state = "West Bengal",
             pinCode = "700016",
-            contactPhone = "9876543210"
+            contactPhone = "9876543210",
+            addressProofType = "Aadhaar Card",
+            addressProofNumber = "AADHAAR-9876-5432",
+            termsAccepted = true
         )
         val validResult = MonetizationFormValidator.validate(validInput)
         assertTrue(validResult.isValid)

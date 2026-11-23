@@ -196,10 +196,10 @@ fun VizmoBottomBar(
                     modifier = Modifier
                         .size(24.dp)
                         .clip(CircleShape)
-                        .background(if (isYouSelected) VizmoOrange else Color(0xFF333333))
+                        .background(if (isYouSelected) VizmoOrange else VizmoTextPrimary)
                         .then(
                             if (isYouSelected) {
-                                Modifier.border(1.5.dp, Color.White, CircleShape)
+                                Modifier.border(1.5.dp, VizmoOrange.copy(alpha = 0.35f), CircleShape)
                             } else {
                                 Modifier
                             }
@@ -365,10 +365,10 @@ fun VizmoNavigationRail(
                     modifier = Modifier
                         .size(26.dp)
                         .clip(CircleShape)
-                        .background(if (isYouSelected) VizmoOrange else Color(0xFF333333))
+                        .background(if (isYouSelected) VizmoOrange else VizmoTextPrimary)
                         .then(
                             if (isYouSelected) {
-                                Modifier.border(1.5.dp, Color.White, CircleShape)
+                                Modifier.border(1.5.dp, VizmoOrange.copy(alpha = 0.35f), CircleShape)
                             } else {
                                 Modifier
                             }

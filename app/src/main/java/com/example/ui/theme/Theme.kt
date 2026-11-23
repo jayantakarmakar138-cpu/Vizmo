@@ -1,31 +1,34 @@
 package com.example.ui.theme
 
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
 
-private val VizmoDarkColorScheme = darkColorScheme(
+private val VizmoLightColorScheme = lightColorScheme(
     primary = VizmoOrange,
-    onPrimary = VizmoTextPrimary,
-    primaryContainer = VizmoOrangeDark,
-    onPrimaryContainer = VizmoTextPrimary,
-    secondary = VizmoOrangeLight,
-    onSecondary = VizmoBackground,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFFFEFE6),
+    onPrimaryContainer = VizmoOrangeDark,
+    secondary = VizmoTextPrimary,
+    onSecondary = Color.White,
     secondaryContainer = VizmoChipSurface,
     onSecondaryContainer = VizmoTextPrimary,
     tertiary = VizmoLiveRed,
-    onTertiary = VizmoTextPrimary,
+    onTertiary = Color.White,
     background = VizmoBackground,
     onBackground = VizmoTextPrimary,
     surface = VizmoBackground,
     onSurface = VizmoTextPrimary,
-    surfaceVariant = VizmoSurfaceElevated,
+    surfaceVariant = VizmoSurface,
     onSurfaceVariant = VizmoTextSecondary,
     outline = VizmoDivider,
+    outlineVariant = VizmoDivider,
     surfaceContainerLowest = VizmoBackground,
     surfaceContainerLow = VizmoSurface,
     surfaceContainer = VizmoSurfaceElevated,
-    surfaceContainerHigh = VizmoChipSurface
+    surfaceContainerHigh = VizmoChipSurface,
+    surfaceContainerHighest = VizmoChipSurfacePressed
 )
 
 @Composable
@@ -33,7 +36,7 @@ fun VizmoTheme(
     content: @Composable () -> Unit
 ) {
     MaterialTheme(
-        colorScheme = VizmoDarkColorScheme,
+        colorScheme = VizmoLightColorScheme,
         typography = VizmoTypography,
         content = content
     )

@@ -364,72 +364,241 @@ object VideoRankingEngine {
         }
     }
 
+    const val MAX_TRACKED_INTEREST_CATEGORIES = 20
+    const val MAX_INTEREST_SCORE_PER_CATEGORY = 10_000
+    private const val MAX_VIDEO_INTEREST_BOOST = 28.0
+    private const val MAX_SHORT_INTEREST_BOOST = 24.0
+    private const val INTEREST_CONFIDENCE_SATURATION = 18.0
+
+    enum class InterestSignalWeight(val delta: Int) {
+        CATEGORY_BROWSE(2),
+        SHORT_VIEW(4),
+        VIDEO_PLAY(5),
+        WATCH_LATER(6),
+        COMMENT(7),
+        LIKE(8),
+        SHARE(9),
+        DISLIKE(-6)
+    }
+
+    fun watchProgressInterestDelta(watchedDeltaSeconds: Long): Int {
+        if (watchedDeltaSeconds <= 0L) return 0
+        return (watchedDeltaSeconds / 10L).coerceIn(1L, 12L).toInt()
+    }
+
+    fun resolveVideoInterestCategories(video: VideoItem): Set<String> {
+        val categories = linkedSetOf<String>()
+        if (video.category != VideoCategory.ALL && video.category != VideoCategory.TRENDING) {
+            categories.add(video.category.name)
+        }
+        if (video.isLive) {
+            categories.add(VideoCategory.LIVE.name)
+        }
+        mapUploadLabelToCategories(video.uploadCategoryLabel).forEach { categories.add(it) }
+        if (categories.isEmpty()) {
+            inferTopicCategoriesFromText(
+                text = "${video.title} ${video.keywords.joinToString(" ")}",
+                fallbackCategory = null
+            ).forEach { categories.add(it) }
+        }
+        return categories
+    }
+
+    fun resolveShortInterestCategories(shortItem: ShortItem): Set<String> {
+        val categories = linkedSetOf(VideoCategory.SHORTS.name)
+        mapUploadLabelToCategories(shortItem.uploadCategoryLabel).forEach { categories.add(it) }
+        inferTopicCategoriesFromText(
+            text = "${shortItem.title} ${shortItem.caption} ${shortItem.musicTrackName} ${shortItem.keywords.joinToString(" ")}",
+            fallbackCategory = null
+        ).forEach { categories.add(it) }
+        return categories
+    }
+
+    fun applyCategoryInterestSignal(
+        current: Map<String, Int>,
+        categories: Collection<String>,
+        delta: Int
+    ): Map<String, Int> {
+        if (categories.isEmpty() || delta == 0) return current
+        val updated = current.toMutableMap()
+        categories.forEach { rawKey ->
+            val key = rawKey.trim().uppercase().take(32)
+            if (key.isBlank() || key == VideoCategory.ALL.name || key == VideoCategory.TRENDING.name) {
+                return@forEach
+            }
+            val nextScore = ((updated[key] ?: 0) + delta).coerceIn(0, MAX_INTEREST_SCORE_PER_CATEGORY)
+            if (nextScore <= 0) {
+                updated.remove(key)
+            } else {
+                updated[key] = nextScore
+            }
+        }
+        return updated.entries
+            .sortedByDescending { it.value }
+            .take(MAX_TRACKED_INTEREST_CATEGORIES)
+            .associate { it.key to it.value }
+    }
+
+    fun computeCategoryAffinityScore(
+        categories: Set<String>,
+        userCategoryInterests: Map<String, Int>
+    ): Double {
+        if (categories.isEmpty() || userCategoryInterests.isEmpty()) return 0.0
+        val maxScore = userCategoryInterests.values.maxOrNull()?.coerceAtLeast(1) ?: return 0.0
+        val totalScore = userCategoryInterests.values.sum().coerceAtLeast(1)
+        val confidence = (totalScore.toDouble() / INTEREST_CONFIDENCE_SATURATION).coerceIn(0.25, 1.0)
+
+        var bestMatch = 0.0
+        categories.forEach { cat ->
+            val direct = (userCategoryInterests[cat] ?: 0).toDouble() / maxScore.toDouble()
+            if (direct > bestMatch) bestMatch = direct
+            relatedCategoriesFor(cat).forEach { related ->
+                val relatedScore = ((userCategoryInterests[related] ?: 0).toDouble() / maxScore.toDouble()) * 0.5
+                if (relatedScore > bestMatch) bestMatch = relatedScore
+            }
+        }
+        return (bestMatch * confidence).coerceIn(0.0, 1.0)
+    }
+
+    fun computeSmartFeedScore(
+        video: VideoItem,
+        userCategoryInterests: Map<String, Int>
+    ): Double {
+        val basePerformance = video.rankingScore
+        if (userCategoryInterests.isEmpty()) return basePerformance
+
+        val affinity = computeCategoryAffinityScore(
+            categories = resolveVideoInterestCategories(video),
+            userCategoryInterests = userCategoryInterests
+        )
+        val isLowEngagement = (video.dislikesCount > video.baseLikesCount && video.dislikesCount >= 5) ||
+            (video.viewCount >= 50L && video.retentionPercent in 1..19)
+        val qualityGate = if (isLowEngagement) 0.35 else 1.0
+        val interestBoost = affinity * MAX_VIDEO_INTEREST_BOOST * qualityGate
+        return basePerformance + interestBoost
+    }
+
+    fun computeSmartShortScore(
+        shortItem: ShortItem,
+        userCategoryInterests: Map<String, Int>
+    ): Double {
+        val basePerformance = shortItem.rankingScore
+        if (userCategoryInterests.isEmpty()) return basePerformance
+
+        val topicCategories = resolveShortInterestCategories(shortItem) - VideoCategory.SHORTS.name
+        val topicAffinity = computeCategoryAffinityScore(topicCategories, userCategoryInterests)
+        val shortsFormatAffinity = computeCategoryAffinityScore(
+            setOf(VideoCategory.SHORTS.name),
+            userCategoryInterests
+        ) * 0.25
+        val combinedAffinity = max(topicAffinity, shortsFormatAffinity)
+        val isLowEngagement = shortItem.viewCount >= 50L && shortItem.retentionPercent in 1..19
+        val qualityGate = if (isLowEngagement) 0.35 else 1.0
+        return basePerformance + (combinedAffinity * MAX_SHORT_INTEREST_BOOST * qualityGate)
+    }
+
     /**
-     * Ranks Home and Category feeds while guaranteeing Initial Testing Pool slots
-     * for newly uploaded or low-impression creator videos so every creator receives
-     * real audience testing before algorithmic promotion.
+     * Ranks Home and Category feeds using a combination of:
+     * 1. Personalized user category interest affinity
+     * 2. Video engagement, retention, CTR, and watch-time performance
+     * 3. Balanced Initial Testing Pool slots so new creators and fresh uploads
+     *    always receive initial feed exposure alongside top-performing videos.
      */
     fun rankHomeOrCategoryFeed(
         matchedVideos: List<VideoItem>,
-        selectedCategory: VideoCategory
+        selectedCategory: VideoCategory,
+        userCategoryInterests: Map<String, Int> = emptyMap(),
+        nowMillis: Long = System.currentTimeMillis()
     ): List<VideoItem> {
         if (matchedVideos.size <= 1) return matchedVideos
 
+        // Actively boosted videos (isBoosted == true && boostExpiresAtMillis > nowMillis)
+        // are prioritized at the top of Home, Category, and Trending feeds.
+        val promotedVideos = matchedVideos
+            .filter { it.isActivelyBoosted(nowMillis) }
+            .sortedWith(
+                compareByDescending<VideoItem> { computeSmartFeedScore(it, userCategoryInterests) }
+                    .thenByDescending { it.boostExpiresAtMillis }
+                    .thenByDescending { it.createdAtMillis }
+            )
+        val promotedIds = promotedVideos.map { it.id }.toSet()
+        val nonPromotedVideos = matchedVideos.filterNot { promotedIds.contains(it.id) }
+
         if (selectedCategory == VideoCategory.TRENDING) {
-            return matchedVideos
+            val rankedTrending = nonPromotedVideos
                 .filter {
                     it.distributionTier == DistributionTier.TRENDING_VIRAL ||
                         it.distributionTier == DistributionTier.ALGORITHMIC_BOOST ||
                         it.rankingScore >= 55.0
                 }
-                .ifEmpty { matchedVideos }
+                .ifEmpty { nonPromotedVideos }
                 .sortedWith(
                     compareByDescending<VideoItem> { tierPriorityForTrending(it.distributionTier) }
-                        .thenByDescending { it.rankingScore }
+                        .thenByDescending { computeSmartFeedScore(it, userCategoryInterests) }
                         .thenByDescending { it.createdAtMillis }
                 )
+            return promotedVideos + rankedTrending
         }
 
-        // Separate Initial Testing Pool uploads from organically ranked videos
-        val testingPoolCandidates = matchedVideos
+        // Separate Initial Testing Pool uploads from organically ranked videos.
+        // Prioritize fresh uploads that match the user's preferred categories first,
+        // while still guaranteeing exposure for non-matching fresh uploads.
+        val testingPoolCandidates = nonPromotedVideos
             .filter { it.distributionTier == DistributionTier.INITIAL_TESTING_POOL }
             .sortedWith(
-                compareByDescending<VideoItem> { it.isUserUploaded }
+                compareByDescending<VideoItem> {
+                    computeCategoryAffinityScore(resolveVideoInterestCategories(it), userCategoryInterests) > 0.25
+                }
+                    .thenByDescending { it.isUserUploaded }
                     .thenByDescending { it.createdAtMillis }
             )
             .take(2)
 
         val testingIds = testingPoolCandidates.map { it.id }.toSet()
 
-        val organicRanked = matchedVideos
+        val organicSorted = nonPromotedVideos
             .filterNot { testingIds.contains(it.id) }
             .sortedWith(
-                compareByDescending<VideoItem> { it.rankingScore }
+                compareByDescending<VideoItem> { computeSmartFeedScore(it, userCategoryInterests) }
+                    .thenByDescending { it.rankingScore }
                     .thenByDescending { it.retentionPercent }
                     .thenByDescending { it.createdAtMillis }
             )
 
-        if (testingPoolCandidates.isEmpty()) return organicRanked
+        // Keep a balanced mix in the main ALL feed so one category never crowds out
+        // every top slot when high-performing items exist across other categories.
+        val balancedOrganic = if (selectedCategory == VideoCategory.ALL && userCategoryInterests.isNotEmpty()) {
+            applyBalancedCategoryMix(organicSorted)
+        } else {
+            organicSorted
+        }
+
+        if (testingPoolCandidates.isEmpty()) return promotedVideos + balancedOrganic
 
         // Inject initial testing videos into prime sample-audience exposure slots (slot 1 and slot 3)
-        // while keeping the #1 highest-ranked/trending video at the top slot (index 0).
-        val blended = organicRanked.toMutableList()
+        // while keeping the #1 highest-scoring video at the top organic slot.
+        val blended = balancedOrganic.toMutableList()
         testingPoolCandidates.forEachIndexed { idx, testVideo ->
             val targetSlot = min(if (idx == 0) 1 else 3, blended.size)
             blended.add(targetSlot, testVideo)
         }
-        return blended
+        return promotedVideos + blended
     }
 
     /**
      * Ranks search results by combining creator tag/title/location relevance
-     * with real-time algorithmic quality & Trending/Boost promotion.
+     * with real-time algorithmic quality, Trending/Boost promotion, and light
+     * category interest tie-breaking.
      */
     fun rankSearchResults(
         matchedVideos: List<VideoItem>,
-        tokens: List<String>
+        tokens: List<String>,
+        userCategoryInterests: Map<String, Int> = emptyMap(),
+        nowMillis: Long = System.currentTimeMillis()
     ): List<VideoItem> {
-        if (tokens.isEmpty()) return rankHomeOrCategoryFeed(matchedVideos, VideoCategory.ALL)
+        if (tokens.isEmpty()) {
+            return rankHomeOrCategoryFeed(matchedVideos, VideoCategory.ALL, userCategoryInterests, nowMillis)
+        }
         return matchedVideos.sortedByDescending { video ->
             val lowerKeywords = video.keywords.map { it.lowercase() }
             val lowerTitle = video.title.lowercase()
@@ -448,31 +617,159 @@ object VideoRankingEngine {
                 DistributionTier.INITIAL_TESTING_POOL -> 4.0
                 DistributionTier.STANDARD_FEED -> 0.0
             }
-            keywordScore + (video.rankingScore * 0.35) + tierBonus
+            val paidBoostBonus = if (video.isActivelyBoosted(nowMillis)) 22.0 else 0.0
+            val interestTieBreaker = computeCategoryAffinityScore(
+                categories = resolveVideoInterestCategories(video),
+                userCategoryInterests = userCategoryInterests
+            ) * 6.0
+            keywordScore + (video.rankingScore * 0.35) + tierBonus + paidBoostBonus + interestTieBreaker
         }
     }
 
     /**
-     * Ranks Shorts feed so high-retention/engaged Shorts rise naturally while newly
-     * uploaded creator Shorts receive immediate initial testing exposure.
+     * Ranks Shorts feed using active paid Boost priority, user category interests +
+     * engagement/retention performance, while guaranteeing fresh creator Shorts
+     * receive initial testing exposure slots.
      */
-    fun rankShortsFeed(shorts: List<ShortItem>): List<ShortItem> {
+    fun rankShortsFeed(
+        shorts: List<ShortItem>,
+        userCategoryInterests: Map<String, Int> = emptyMap(),
+        nowMillis: Long = System.currentTimeMillis()
+    ): List<ShortItem> {
         if (shorts.size <= 1) return shorts
-        val testingCandidates = shorts
+
+        val promotedShorts = shorts
+            .filter { it.isActivelyBoosted(nowMillis) }
+            .sortedWith(
+                compareByDescending<ShortItem> { computeSmartShortScore(it, userCategoryInterests) }
+                    .thenByDescending { it.boostExpiresAtMillis }
+                    .thenByDescending { it.createdAtMillis }
+            )
+        val promotedIds = promotedShorts.map { it.id }.toSet()
+        val nonPromotedShorts = shorts.filterNot { promotedIds.contains(it.id) }
+
+        val maxTestingSlots = if (nonPromotedShorts.size >= 5) 2 else 1
+        val testingCandidates = nonPromotedShorts
             .filter { it.distributionTier == DistributionTier.INITIAL_TESTING_POOL }
-            .sortedByDescending { it.createdAtMillis }
-            .take(1)
+            .sortedWith(
+                compareByDescending<ShortItem> {
+                    computeCategoryAffinityScore(
+                        categories = resolveShortInterestCategories(it) - VideoCategory.SHORTS.name,
+                        userCategoryInterests = userCategoryInterests
+                    )
+                }
+                    .thenByDescending { it.isUserUploaded }
+                    .thenByDescending { it.createdAtMillis }
+            )
+            .take(maxTestingSlots)
         val testingIds = testingCandidates.map { it.id }.toSet()
 
-        val organic = shorts
+        val organic = nonPromotedShorts
             .filterNot { testingIds.contains(it.id) }
-            .sortedByDescending { it.rankingScore }
+            .sortedWith(
+                compareByDescending<ShortItem> { computeSmartShortScore(it, userCategoryInterests) }
+                    .thenByDescending { it.rankingScore }
+                    .thenByDescending { it.createdAtMillis }
+            )
 
-        if (testingCandidates.isEmpty()) return organic
+        if (testingCandidates.isEmpty()) return promotedShorts + organic
         val blended = organic.toMutableList()
-        val slot = min(1, blended.size)
-        blended.add(slot, testingCandidates.first())
-        return blended
+        testingCandidates.forEachIndexed { idx, testShort ->
+            val targetSlot = min(if (idx == 0) 1 else 4, blended.size)
+            blended.add(targetSlot, testShort)
+        }
+        return promotedShorts + blended
+    }
+
+    private fun applyBalancedCategoryMix(sortedVideos: List<VideoItem>): List<VideoItem> {
+        if (sortedVideos.size <= 3) return sortedVideos
+        val remaining = sortedVideos.toMutableList()
+        val result = ArrayList<VideoItem>(sortedVideos.size)
+        var lastCategory: VideoCategory? = null
+        var consecutiveCount = 0
+
+        while (remaining.isNotEmpty()) {
+            val pickIndex = if (consecutiveCount >= 2 && lastCategory != null) {
+                val alternateIdx = remaining.indexOfFirst { it.category != lastCategory }
+                if (alternateIdx in 1..4) alternateIdx else 0
+            } else {
+                0
+            }
+            val chosen = remaining.removeAt(pickIndex)
+            if (chosen.category == lastCategory) {
+                consecutiveCount += 1
+            } else {
+                lastCategory = chosen.category
+                consecutiveCount = 1
+            }
+            result.add(chosen)
+        }
+        return result
+    }
+
+    private fun mapUploadLabelToCategories(label: String?): Set<String> {
+        val clean = label?.trim()?.lowercase().orEmpty()
+        if (clean.isBlank()) return emptySet()
+        val out = linkedSetOf<String>()
+        if (clean.contains("music") || clean.contains("song")) out.add(VideoCategory.MUSIC.name)
+        if (clean.contains("vlog") || clean.contains("daily")) out.add(VideoCategory.VLOGS.name)
+        if (clean.contains("comedy")) out.add(VideoCategory.COMEDY.name)
+        if (clean.contains("entertainment")) out.add(VideoCategory.ENTERTAINMENT.name)
+        if (clean.contains("gaming") || clean.contains("game")) out.add(VideoCategory.GAMING.name)
+        if (clean.contains("tech") || clean.contains("education")) out.add(VideoCategory.TECH.name)
+        if (clean.contains("devotional") || clean.contains("spiritual")) out.add(VideoCategory.DEVOTIONAL.name)
+        if (clean.contains("short") || clean.contains("reel")) out.add(VideoCategory.SHORTS.name)
+        if (clean.contains("podcast")) out.add(VideoCategory.PODCASTS.name)
+        if (clean.contains("nature")) out.add(VideoCategory.NATURE.name)
+        if (clean.contains("mix")) out.add(VideoCategory.MIXES.name)
+        return out
+    }
+
+    private fun inferTopicCategoriesFromText(
+        text: String,
+        fallbackCategory: VideoCategory?
+    ): Set<String> {
+        val lower = text.lowercase()
+        val out = linkedSetOf<String>()
+        if (lower.contains("comedy") || lower.contains("funny") || lower.contains("skit") || lower.contains("standup")) {
+            out.add(VideoCategory.COMEDY.name)
+        }
+        if (lower.contains("music") || lower.contains("song") || lower.contains("lofi") || lower.contains("beat") || lower.contains("synth") || lower.contains("acoustic")) {
+            out.add(VideoCategory.MUSIC.name)
+        }
+        if (lower.contains("devotional") || lower.contains("bhajan") || lower.contains("aarti") || lower.contains("mantra") || lower.contains("spiritual")) {
+            out.add(VideoCategory.DEVOTIONAL.name)
+        }
+        if (lower.contains("vlog") || lower.contains("travel") || lower.contains("daily") || lower.contains("street")) {
+            out.add(VideoCategory.VLOGS.name)
+        }
+        if (lower.contains("gaming") || lower.contains("esports") || lower.contains("gameplay")) {
+            out.add(VideoCategory.GAMING.name)
+        }
+        if (lower.contains("tech") || lower.contains("coding") || lower.contains("android") || lower.contains("kotlin") || lower.contains("studio")) {
+            out.add(VideoCategory.TECH.name)
+        }
+        if (lower.contains("nature") || lower.contains("wildlife") || lower.contains("4k")) {
+            out.add(VideoCategory.NATURE.name)
+        }
+        if (lower.contains("podcast") || lower.contains("interview")) {
+            out.add(VideoCategory.PODCASTS.name)
+        }
+        if (lower.contains("entertainment") || lower.contains("cinema")) {
+            out.add(VideoCategory.ENTERTAINMENT.name)
+        }
+        if (out.isEmpty() && fallbackCategory != null && fallbackCategory != VideoCategory.ALL) {
+            out.add(fallbackCategory.name)
+        }
+        return out
+    }
+
+    private fun relatedCategoriesFor(categoryKey: String): Set<String> = when (categoryKey) {
+        VideoCategory.COMEDY.name -> setOf(VideoCategory.ENTERTAINMENT.name)
+        VideoCategory.ENTERTAINMENT.name -> setOf(VideoCategory.COMEDY.name)
+        VideoCategory.MUSIC.name -> setOf(VideoCategory.MIXES.name)
+        VideoCategory.MIXES.name -> setOf(VideoCategory.MUSIC.name)
+        else -> emptySet()
     }
 
     private fun tierPriorityForTrending(tier: DistributionTier): Int = when (tier) {

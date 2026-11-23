@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Pause
@@ -84,6 +85,8 @@ fun VideoCard(
     onVideoClick: () -> Unit,
     onChannelClick: () -> Unit,
     onOptionsClick: () -> Unit,
+    onEditThumbnailClick: (() -> Unit)? = null,
+    onBoostClick: (() -> Unit)? = null,
     onCardShown: () -> Unit = {},
     isGridCard: Boolean = false,
     modifier: Modifier = Modifier
@@ -248,24 +251,85 @@ fun VideoCard(
                     }
                 }
 
-                // Top-left category / HDR badge
-                if (!video.subtitleBadge.isNullOrBlank() && !video.isLive) {
-                    Box(
+                // Top-left Promoted & category / HDR badges
+                val isPromoted = video.isActivelyBoosted()
+                if (isPromoted || (!video.subtitleBadge.isNullOrBlank() && !video.isLive)) {
+                    Row(
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .padding(10.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(VizmoBadgeDark)
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = video.subtitleBadge,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = VizmoOrange
-                            )
-                        )
+                        if (isPromoted) {
+                            PromotedBadge(compact = isGridCard)
+                        }
+                        if (!video.subtitleBadge.isNullOrBlank() && !video.isLive) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(VizmoBadgeDark)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = video.subtitleBadge,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = VizmoOrange
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Top-right Boost + pencil thumbnail edit controls for creator's own uploaded video
+                if (onEditThumbnailClick != null || onBoostClick != null) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (onBoostClick != null) {
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("boost_video_button_${video.id}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                BoostActionPill(
+                                    onClick = onBoostClick,
+                                    isCurrentlyBoosted = video.isActivelyBoosted()
+                                )
+                            }
+                        }
+                        if (onEditThumbnailClick != null) {
+                            IconButton(
+                                onClick = onEditThumbnailClick,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("edit_video_thumbnail_${video.id}")
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.72f))
+                                        .border(1.dp, VizmoOrange.copy(alpha = 0.85f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Edit,
+                                        contentDescription = "Edit thumbnail for ${video.title}",
+                                        tint = VizmoOrange,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
