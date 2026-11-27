@@ -172,6 +172,8 @@
         "isBoosted": { "type": "boolean", "description": "True when an active paid Boost promotion is enabled by Vizmo Master" },
         "boostExpiresAt": { "type": "string", "format": "date-time", "description": "Boost expiry timestamp (or epoch millis) after which promoted priority expires" },
         "boostPackageId": { "type": "string", "description": "Optional active boost package tier ID" },
+        "paidPartnership": { "type": "boolean", "description": "True when the creator discloses the video or Short as a Paid Partnership / sponsored promotion" },
+        "sponsorBrandName": { "type": "string", "description": "Optional sponsor or brand partner name disclosed by the creator (max 80 chars)" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" }
       },
@@ -266,7 +268,7 @@
         "actorUserId": { "type": "string" },
         "actorName": { "type": "string" },
         "actorColorHex": { "type": "integer" },
-        "type": { "type": "string", "enum": ["UPLOAD", "LIKE", "COMMENT", "SUBSCRIBER", "MILESTONE", "CHEER", "MEMBERSHIP", "BOOST"] },
+        "type": { "type": "string", "enum": ["UPLOAD", "LIKE", "COMMENT", "SUBSCRIBER", "MILESTONE", "CHEER", "MEMBERSHIP", "BOOST", "BRAND_COLLAB"] },
         "title": { "type": "string" },
         "message": { "type": "string" },
         "videoId": { "type": "string" },
@@ -664,6 +666,32 @@
         "commentText", "violationCategory", "severity", "reason", "status",
         "createdAt", "updatedAt"
       ]
+    },
+    "BrandCollabRequest": {
+      "title": "BrandCollabRequest",
+      "description": "Brand collaboration and sponsorship inquiry sent to verified/popular creators without exposing creator private phone numbers",
+      "type": "object",
+      "properties": {
+        "collabId": { "type": "string" },
+        "creatorId": { "type": "string", "description": "Target creator channel / user UID" },
+        "creatorName": { "type": "string" },
+        "creatorHandle": { "type": "string" },
+        "senderUserId": { "type": "string", "description": "Authenticated sender UID submitting the brand collab request" },
+        "senderName": { "type": "string" },
+        "brandName": { "type": "string", "description": "Sponsoring brand or company name (2-100 chars)" },
+        "contactInfo": { "type": "string", "description": "Brand contact email, website, or business phone (3-160 chars)" },
+        "campaignBrief": { "type": "string", "description": "Sponsorship deliverables, timeline, and campaign details (5-1000 chars)" },
+        "offeredBudget": { "type": "string", "description": "Proposed sponsorship budget or compensation range (1-80 chars)" },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "DECLINED"] },
+        "creatorResponseNote": { "type": "string", "description": "Optional response note when creator accepts or declines (max 400 chars)" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" }
+      },
+      "required": [
+        "collabId", "creatorId", "creatorName", "creatorHandle", "senderUserId", "senderName",
+        "brandName", "contactInfo", "campaignBrief", "offeredBudget", "status",
+        "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -774,6 +802,10 @@
     "/flagged_comments/{flagId}": {
       "schema": { "$ref": "#/entities/FlaggedComment" },
       "description": "AI-blocked abusive, vulgar, harassing, or threatening comments logged for Vizmo Master safety review"
+    },
+    "/brand_collabs/{collabId}": {
+      "schema": { "$ref": "#/entities/BrandCollabRequest" },
+      "description": "Brand collaboration & sponsorship requests submitted to creators for accept/decline management in Vizmo Studio"
     }
   }
 }

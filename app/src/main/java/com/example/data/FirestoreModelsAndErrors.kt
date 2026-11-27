@@ -241,6 +241,8 @@ data class FirestoreVideoRecord(
     val isBoosted: Boolean = false,
     val boostExpiresAt: Any? = null,
     val boostPackageId: String? = null,
+    val paidPartnership: Boolean = false,
+    val sponsorBrandName: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -277,6 +279,8 @@ data class FirestoreVideoRecord(
         "originalFileName" to originalFileName?.trim()?.take(160)?.takeIf { it.isNotBlank() },
         "originalUpload" to originalUpload,
         "keywords" to keywords?.map { it.trim() }?.filter { it.isNotBlank() }?.distinct()?.take(25),
+        "paidPartnership" to paidPartnership,
+        "sponsorBrandName" to if (paidPartnership) sponsorBrandName?.trim()?.take(80)?.takeIf { it.isNotBlank() } else null,
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp()
     ).filterValues { it != null } as Map<String, Any>
@@ -319,11 +323,11 @@ data class FirestoreVideoComment(
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun toCreateMap(): Map<String, Any> = mapOf(
-        "commentId" to commentId,
-        "videoId" to videoId,
-        "userId" to userId,
-        "authorName" to authorName.take(80).ifBlank { "Vizmo Viewer" },
-        "authorInitials" to authorInitials.take(4).ifBlank { "VV" },
+        "commentId" to commentId.trim().take(128),
+        "videoId" to videoId.trim().take(128),
+        "userId" to userId.trim(),
+        "authorName" to authorName.trim().take(80).ifBlank { "Vizmo Viewer" },
+        "authorInitials" to authorInitials.trim().take(4).ifBlank { "VV" },
         "authorColorHex" to authorColorHex,
         "text" to text.trim().take(1000),
         "likesCount" to 0L,
@@ -454,7 +458,7 @@ data class FirestoreUserNotification(
 ) {
     @Suppress("UNCHECKED_CAST")
     fun toCreateMap(): Map<String, Any> {
-        val allowedTypes = setOf("UPLOAD", "LIKE", "COMMENT", "SUBSCRIBER", "MILESTONE", "CHEER", "MEMBERSHIP", "BOOST")
+        val allowedTypes = setOf("UPLOAD", "LIKE", "COMMENT", "SUBSCRIBER", "MILESTONE", "CHEER", "MEMBERSHIP", "BOOST", "BRAND_COLLAB")
         val resolvedType = type.uppercase().takeIf { it in allowedTypes } ?: "UPLOAD"
         return mapOf<String, Any?>(
             "notificationId" to notificationId,
@@ -518,6 +522,7 @@ object VizmoFirestoreCollections {
     const val BOOST_REQUESTS = "boost_requests"
     const val NOTIFICATIONS = "notifications"
     const val FLAGGED_COMMENTS = "flagged_comments"
+    const val BRAND_COLLABS = "brand_collabs"
 }
 
 @Keep
@@ -1217,8 +1222,38 @@ data class FirestoreFlaggedComment(
     }
 }
 
-
-
-
-
-
+@Keep
+@IgnoreExtraProperties
+data class FirestoreBrandCollab(
+    @DocumentId val id: String = "",
+    val collabId: String = "",
+    val creatorId: String = "",
+    val creatorName: String = "",
+    val creatorHandle: String = "",
+    val senderUserId: String = "",
+    val senderName: String = "",
+    val brandName: String = "",
+    val contactInfo: String = "",
+    val campaignBrief: String = "",
+    val offeredBudget: String = "",
+    val status: String = "PENDING",
+    val creatorResponseNote: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toCreateMap(): Map<String, Any> = mapOf(
+        "collabId" to collabId.take(128),
+        "creatorId" to creatorId.take(128),
+        "creatorName" to creatorName.trim().take(80).ifBlank { "Vizmo Creator" },
+        "creatorHandle" to creatorHandle.trim().take(60).ifBlank { "@vizmo_creator" },
+        "senderUserId" to senderUserId.take(128),
+        "senderName" to senderName.trim().take(80).ifBlank { "Vizmo Partner" },
+        "brandName" to brandName.trim().take(100),
+        "contactInfo" to contactInfo.trim().take(160),
+        "campaignBrief" to campaignBrief.trim().take(1000),
+        "offeredBudget" to offeredBudget.trim().take(80),
+        "status" to "PENDING",
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
+}

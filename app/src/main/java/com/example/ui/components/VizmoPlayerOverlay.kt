@@ -72,6 +72,8 @@ import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -181,6 +183,8 @@ fun VizmoPlayerOverlay(
     latestLiveCheerBanner: LiveCheerEvent? = null,
     activeMembership: ChannelMembershipRecord? = null,
     isOwnChannel: Boolean = false,
+    isPostingComment: Boolean = false,
+    onSignInPrompt: () -> Unit = {},
     onOpenLiveGiftPicker: () -> Unit = {},
     onOpenMembershipSheet: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -516,7 +520,7 @@ fun VizmoPlayerOverlay(
 
     var isDescriptionExpanded by remember(activeVideo.id) { mutableStateOf(false) }
     var areAllCommentsExpanded by remember(activeVideo.id) { mutableStateOf(false) }
-    var commentDraft by remember { mutableStateOf("") }
+    var commentDraft by remember(activeVideo.id) { mutableStateOf("") }
 
     val youtubeContent = remember {
         movableContentOf { ytVideoId: String ->
@@ -968,6 +972,14 @@ fun VizmoPlayerOverlay(
                                     lineHeight = 24.sp
                                 )
                             )
+                            if (activeVideo.isPaidPartnership) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                PaidPartnershipBadge(
+                                    sponsorBrandName = activeVideo.sponsorBrandName,
+                                    compact = false,
+                                    onDarkSurface = false
+                                )
+                            }
                             Spacer(modifier = Modifier.height(6.dp))
                             val categoryDisplay = activeVideo.uploadCategoryLabel ?: activeVideo.category.label
                             Text(
@@ -1266,15 +1278,24 @@ fun VizmoPlayerOverlay(
                             item {
                                 WatchActionPill(
                                     icon = Icons.Filled.Comment,
-                                    label = if (totalCommentsCount > 0) formatCompactCount(totalCommentsCount) else "Comments",
-                                    isActive = false,
+                                    label = when {
+                                        activeVideo.isLive -> if (totalCommentsCount > 0) "Live Chat (${formatCompactCount(totalCommentsCount)})" else "Live Chat"
+                                        totalCommentsCount > 0 -> formatCompactCount(totalCommentsCount)
+                                        else -> "Comments"
+                                    },
+                                    isActive = activeVideo.isLive,
                                     onClick = {
                                         coroutineScope.launch {
                                             val targetIdx = 3 +
                                                 (if (activeVideo.isLive) 1 else 0) +
                                                 (if (isExpanded && MonetizationEngine.shouldRunAdsOnVideo(activeVideo)) 1 else 0)
-                                            watchListState.animateScrollToItem(targetIdx)
-                                            runCatching { commentFocusRequester.requestFocus() }
+                                            runCatching {
+                                                watchListState.animateScrollToItem(targetIdx)
+                                            }
+                                            if (isCloudSynced) {
+                                                delay(150L)
+                                                runCatching { commentFocusRequester.requestFocus() }
+                                            }
                                         }
                                     },
                                     modifier = Modifier.testTag("player_comments_button")
@@ -1346,12 +1367,19 @@ fun VizmoPlayerOverlay(
 
                     item(key = "watch_comments") {
                         val totalCommentsCount = maxOf(activeVideo.comments.size, activeVideo.remoteCommentsCount)
+                        val defaultVisibleLimit = if (activeVideo.isLive) 12 else 5
+                        val canSubmitComment = commentDraft.isNotBlank() && !isPostingComment
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 14.dp, vertical = 6.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(VizmoSurfaceElevated)
+                                .border(
+                                    width = if (activeVideo.isLive) 1.dp else 0.5.dp,
+                                    color = if (activeVideo.isLive) VizmoLiveRed.copy(alpha = 0.32f) else VizmoDivider,
+                                    shape = RoundedCornerShape(14.dp)
+                                )
                                 .padding(14.dp)
                                 .testTag("player_comments_section")
                         ) {
@@ -1364,8 +1392,20 @@ fun VizmoPlayerOverlay(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
+                                    if (activeVideo.isLive) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(VizmoLiveRed)
+                                        )
+                                    }
                                     Text(
-                                        text = "Comments · $totalCommentsCount",
+                                        text = if (activeVideo.isLive) {
+                                            "Live Chat · $totalCommentsCount"
+                                        } else {
+                                            "Comments · $totalCommentsCount"
+                                        },
                                         style = MaterialTheme.typography.titleSmall.copy(
                                             color = VizmoTextPrimary,
                                             fontWeight = FontWeight.Bold
@@ -1375,20 +1415,23 @@ fun VizmoPlayerOverlay(
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(10.dp))
-                                                .background(VizmoOrange.copy(alpha = 0.16f))
+                                                .background(
+                                                    if (activeVideo.isLive) VizmoLiveRed.copy(alpha = 0.14f)
+                                                    else VizmoOrange.copy(alpha = 0.16f)
+                                                )
                                                 .padding(horizontal = 8.dp, vertical = 2.dp)
                                         ) {
                                             Text(
-                                                text = "Live",
+                                                text = if (activeVideo.isLive) "LIVE" else "Live",
                                                 style = MaterialTheme.typography.labelSmall.copy(
-                                                    color = VizmoOrange,
+                                                    color = if (activeVideo.isLive) VizmoLiveRed else VizmoOrange,
                                                     fontWeight = FontWeight.Bold
                                                 )
                                             )
                                         }
                                     }
                                 }
-                                if (activeVideo.comments.size > 3) {
+                                if (activeVideo.comments.size > defaultVisibleLimit) {
                                     Text(
                                         text = if (areAllCommentsExpanded) "Show less" else "View all",
                                         style = MaterialTheme.typography.labelMedium.copy(
@@ -1402,83 +1445,150 @@ fun VizmoPlayerOverlay(
                                 }
                             }
                             Spacer(modifier = Modifier.height(10.dp))
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(22.dp))
-                                    .background(VizmoSurface)
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (commentDraft.isNotBlank()) VizmoOrange.copy(alpha = 0.7f) else VizmoDivider,
-                                        shape = RoundedCornerShape(22.dp)
-                                    )
-                                    .padding(start = 8.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
+                            if (!isCloudSynced) {
+                                Row(
                                     modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(CircleShape)
-                                        .background(VizmoOrange),
-                                    contentAlignment = Alignment.Center
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(VizmoSurface)
+                                        .border(1.dp, VizmoDivider, RoundedCornerShape(14.dp))
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        text = userInitials,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            color = Color.White,
-                                            fontWeight = FontWeight.Bold
-                                        )
+                                        text = if (activeVideo.isLive) {
+                                            "Sign in to send live chat messages"
+                                        } else {
+                                            "Sign in with Google to add a comment"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            color = VizmoTextSecondary,
+                                            fontWeight = FontWeight.Medium
+                                        ),
+                                        modifier = Modifier.weight(1f)
                                     )
-                                }
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Box(modifier = Modifier.weight(1f)) {
-                                    if (commentDraft.isEmpty()) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Button(
+                                        onClick = onSignInPrompt,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = VizmoOrange,
+                                            contentColor = Color.White
+                                        ),
+                                        shape = RoundedCornerShape(18.dp),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("player_comment_signin_button")
+                                    ) {
                                         Text(
-                                            text = "Add a comment...",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = VizmoTextSecondary
+                                            text = "Sign in",
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = FontWeight.Bold
+                                            )
                                         )
                                     }
-                                    BasicTextField(
-                                        value = commentDraft,
-                                        onValueChange = { commentDraft = it },
-                                        cursorBrush = SolidColor(VizmoOrange),
-                                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                            color = VizmoTextPrimary
-                                        ),
-                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                                        keyboardActions = KeyboardActions(
-                                            onSend = {
-                                                if (commentDraft.isNotBlank()) {
-                                                    onAddComment(commentDraft)
-                                                    commentDraft = ""
-                                                }
-                                            }
-                                        ),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .focusRequester(commentFocusRequester)
-                                            .testTag("player_comment_input")
-                                    )
                                 }
-                                IconButton(
-                                    onClick = {
-                                        if (commentDraft.isNotBlank()) {
-                                            onAddComment(commentDraft)
-                                            commentDraft = ""
-                                        }
-                                    },
-                                    enabled = commentDraft.isNotBlank(),
+                            } else {
+                                Row(
                                     modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("player_comment_send")
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(22.dp))
+                                        .background(VizmoSurface)
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (commentDraft.isNotBlank()) VizmoOrange.copy(alpha = 0.75f) else VizmoDivider,
+                                            shape = RoundedCornerShape(22.dp)
+                                        )
+                                        .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.Send,
-                                        contentDescription = "Post comment",
-                                        tint = if (commentDraft.isNotBlank()) VizmoOrange else VizmoTextSecondary.copy(alpha = 0.5f),
-                                        modifier = Modifier.size(20.dp)
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .background(VizmoOrange),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = userInitials.take(2).uppercase(),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 38.dp),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        if (commentDraft.isEmpty()) {
+                                            Text(
+                                                text = if (activeVideo.isLive) {
+                                                    "Say something in live chat..."
+                                                } else {
+                                                    "Add a comment..."
+                                                },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = VizmoTextSecondary
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = commentDraft,
+                                            onValueChange = { commentDraft = it.take(1000) },
+                                            enabled = !isPostingComment,
+                                            maxLines = 4,
+                                            cursorBrush = SolidColor(VizmoOrange),
+                                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                                color = VizmoTextPrimary
+                                            ),
+                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                            keyboardActions = KeyboardActions(
+                                                onSend = {
+                                                    if (canSubmitComment) {
+                                                        val toSend = commentDraft.trim()
+                                                        commentDraft = ""
+                                                        onAddComment(toSend)
+                                                    }
+                                                }
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .focusRequester(commentFocusRequester)
+                                                .testTag("player_comment_input")
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            if (canSubmitComment) {
+                                                val toSend = commentDraft.trim()
+                                                commentDraft = ""
+                                                onAddComment(toSend)
+                                            }
+                                        },
+                                        enabled = canSubmitComment,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("player_comment_send")
+                                    ) {
+                                        if (isPostingComment) {
+                                            CircularProgressIndicator(
+                                                color = VizmoOrange,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                                contentDescription = if (activeVideo.isLive) "Send live chat message" else "Post comment",
+                                                tint = if (commentDraft.isNotBlank()) VizmoOrange else VizmoTextSecondary.copy(alpha = 0.5f),
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                             if (activeVideo.comments.isNotEmpty()) {
@@ -1486,7 +1596,7 @@ fun VizmoPlayerOverlay(
                                 val visibleComments = if (areAllCommentsExpanded) {
                                     activeVideo.comments
                                 } else {
-                                    activeVideo.comments.take(3)
+                                    activeVideo.comments.take(defaultVisibleLimit)
                                 }
                                 visibleComments.forEach { comment ->
                                     Row(
@@ -1497,13 +1607,13 @@ fun VizmoPlayerOverlay(
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .size(30.dp)
+                                                .size(32.dp)
                                                 .clip(CircleShape)
                                                 .background(Color(comment.authorColorHex)),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Text(
-                                                text = comment.authorInitials,
+                                                text = comment.authorInitials.take(2).uppercase(),
                                                 style = MaterialTheme.typography.labelSmall.copy(
                                                     color = Color.White,
                                                     fontWeight = FontWeight.Bold
@@ -1512,11 +1622,27 @@ fun VizmoPlayerOverlay(
                                         }
                                         Spacer(modifier = Modifier.width(10.dp))
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "${comment.authorName} · ${comment.timeAgo}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = VizmoTextSecondary
-                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = comment.authorName,
+                                                    style = MaterialTheme.typography.labelMedium.copy(
+                                                        color = VizmoTextPrimary,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    ),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                Text(
+                                                    text = "· ${comment.timeAgo}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = VizmoTextSecondary,
+                                                    maxLines = 1
+                                                )
+                                            }
                                             Spacer(modifier = Modifier.height(2.dp))
                                             Text(
                                                 text = comment.text,
@@ -1553,7 +1679,11 @@ fun VizmoPlayerOverlay(
                             } else {
                                 Spacer(modifier = Modifier.height(10.dp))
                                 Text(
-                                    text = "Be the first to share your thoughts!",
+                                    text = if (activeVideo.isLive) {
+                                        "Live chat is open — be the first to say hello!"
+                                    } else {
+                                        "Be the first to share your thoughts!"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = VizmoTextSecondary
                                 )

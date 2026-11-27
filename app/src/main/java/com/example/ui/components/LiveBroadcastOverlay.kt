@@ -22,22 +22,35 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.RadioButtonChecked
@@ -48,7 +61,9 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -69,9 +84,11 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -80,6 +97,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.model.LiveCheerEvent
+import com.example.data.model.VideoComment
 import com.example.ui.theme.VizmoBackground
 import com.example.ui.theme.VizmoChipSurface
 import com.example.ui.theme.VizmoDivider
@@ -106,13 +124,30 @@ data class ActiveLiveBroadcastSession(
 fun LiveBroadcastOverlay(
     session: ActiveLiveBroadcastSession,
     onEndBroadcast: (elapsedSeconds: Long) -> Unit,
+    liveComments: List<VideoComment> = emptyList(),
     liveCheers: List<LiveCheerEvent> = emptyList(),
     latestCheerBanner: LiveCheerEvent? = null,
+    userInitials: String = "VV",
+    isCloudSynced: Boolean = true,
+    isPostingComment: Boolean = false,
+    onSendLiveComment: (String) -> Unit = {},
+    onSignInPrompt: () -> Unit = {},
     onOpenGiftPicker: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    var isLiveChatExpanded by remember(session.videoId) { mutableStateOf(true) }
+    var liveChatDraft by remember(session.videoId) { mutableStateOf("") }
+    val chatListState = rememberLazyListState()
+
+    LaunchedEffect(liveComments.size, isLiveChatExpanded) {
+        if (isLiveChatExpanded && liveComments.isNotEmpty()) {
+            runCatching {
+                chatListState.animateScrollToItem(liveComments.lastIndex)
+            }
+        }
+    }
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -353,19 +388,280 @@ fun LiveBroadcastOverlay(
             }
         }
 
-        // Bottom Broadcast Info & Controls
+        // Bottom Broadcast Info, Live Chat & Controls
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .imePadding()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             LiveCheerBannerOverlay(
                 cheer = latestCheerBanner,
                 modifier = Modifier.fillMaxWidth()
             )
+
+            // Real-Time Live Chat Panel (Host & Viewers synced via Firestore)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.Black.copy(alpha = 0.48f))
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .testTag("live_broadcast_chat_panel"),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { isLiveChatExpanded = !isLiveChatExpanded }
+                        .padding(vertical = 2.dp)
+                        .testTag("live_chat_toggle_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ChatBubble,
+                            contentDescription = "Live chat",
+                            tint = VizmoOrange,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Live Chat · ${liveComments.size}",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                        )
+                    }
+                    Icon(
+                        imageVector = if (isLiveChatExpanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp,
+                        contentDescription = if (isLiveChatExpanded) "Hide live chat" else "Show live chat",
+                        tint = Color.White.copy(alpha = 0.85f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                if (isLiveChatExpanded) {
+                    if (liveComments.isEmpty()) {
+                        Text(
+                            text = "Live chat is open — viewer comments appear here in real time.",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = Color.White.copy(alpha = 0.78f)
+                            ),
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        )
+                    } else {
+                        LazyColumn(
+                            state = chatListState,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 152.dp)
+                                .testTag("live_chat_messages_list"),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(items = liveComments, key = { it.id }) { comment ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color.Black.copy(alpha = 0.42f))
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(comment.authorColorHex)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = comment.authorInitials.take(2).uppercase(),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 10.sp
+                                            )
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Text(
+                                                text = comment.authorName,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    color = VizmoOrange,
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            Text(
+                                                text = "· ${comment.timeAgo}",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    color = Color.White.copy(alpha = 0.65f),
+                                                    fontSize = 10.sp
+                                                ),
+                                                maxLines = 1
+                                            )
+                                        }
+                                        Text(
+                                            text = comment.text,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                color = Color.White
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (!isCloudSynced) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color.Black.copy(alpha = 0.45f))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Sign in to chat live",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    color = Color.White.copy(alpha = 0.85f)
+                                )
+                            )
+                            Button(
+                                onClick = onSignInPrompt,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = VizmoOrange,
+                                    contentColor = Color.White
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("live_chat_signin_button")
+                            ) {
+                                Text("Sign in", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
+                            }
+                        }
+                    } else {
+                        val canSendLive = liveChatDraft.isNotBlank() && !isPostingComment
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(Color.Black.copy(alpha = 0.56f))
+                                .border(
+                                    width = 1.dp,
+                                    color = if (liveChatDraft.isNotBlank()) VizmoOrange.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.22f),
+                                    shape = RoundedCornerShape(22.dp)
+                                )
+                                .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(VizmoOrange),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = userInitials.take(2).uppercase(),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp
+                                    )
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 36.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (liveChatDraft.isEmpty()) {
+                                    Text(
+                                        text = "Reply in live chat...",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White.copy(alpha = 0.65f)
+                                    )
+                                }
+                                BasicTextField(
+                                    value = liveChatDraft,
+                                    onValueChange = { liveChatDraft = it.take(1000) },
+                                    enabled = !isPostingComment,
+                                    maxLines = 2,
+                                    cursorBrush = SolidColor(VizmoOrange),
+                                    textStyle = MaterialTheme.typography.bodySmall.copy(
+                                        color = Color.White
+                                    ),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                    keyboardActions = KeyboardActions(
+                                        onSend = {
+                                            if (canSendLive) {
+                                                val toSend = liveChatDraft.trim()
+                                                liveChatDraft = ""
+                                                onSendLiveComment(toSend)
+                                            }
+                                        }
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("live_chat_input")
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    if (canSendLive) {
+                                        val toSend = liveChatDraft.trim()
+                                        liveChatDraft = ""
+                                        onSendLiveComment(toSend)
+                                    }
+                                },
+                                enabled = canSendLive,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("live_chat_send_button")
+                            ) {
+                                if (isPostingComment) {
+                                    CircularProgressIndicator(
+                                        color = VizmoOrange,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Send,
+                                        contentDescription = "Send live chat message",
+                                        tint = if (liveChatDraft.isNotBlank()) VizmoOrange else Color.White.copy(alpha = 0.45f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = session.title,

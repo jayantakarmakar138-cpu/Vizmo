@@ -172,4 +172,99 @@ class SafetyModerationAndTermsTest {
         assertEquals("Voter ID", appMap["addressProofType"])
         assertEquals("WB/01/123456", appMap["addressProofNumber"])
     }
+
+    @Test
+    fun safetyModeration_classifiesAppCheckErrorsAndPreservesDuplicateCopyrightCheck() {
+        assertTrue(
+            VizmoSafetyModerationService.isAppCheckOrServiceUnavailableError(
+                RuntimeException("Firebase App Check token is invalid.")
+            )
+        )
+        assertTrue(
+            VizmoSafetyModerationService.isAppCheckOrServiceUnavailableError(
+                IllegalStateException("HTTP 403 attestation failed")
+            )
+        )
+        assertFalse(
+            VizmoSafetyModerationService.isAppCheckOrServiceUnavailableError(
+                IllegalArgumentException("Malformed input")
+            )
+        )
+
+        val safeUploadFallback = VizmoSafetyModerationService.buildFallbackDuplicateOrServiceError(
+            request = com.example.ai.UploadModerationRequest(
+                title = "Morning Street Food Vlog in Kolkata",
+                description = "Exploring local tea stalls and breakfast spots",
+                categoryLabel = "Vlogs",
+                tags = listOf("vlog", "food", "kolkata"),
+                originalFileName = "kolkata_vlog.mp4",
+                isShort = false,
+                thumbnailUri = null
+            ),
+            duplicateTitle = null,
+            duplicateFile = null,
+            message = "Firebase App Check token is invalid.",
+            durationMs = 210L,
+            isServiceUnavailable = true
+        )
+        assertTrue(safeUploadFallback is UploadModerationResult.Error)
+        assertTrue((safeUploadFallback as UploadModerationResult.Error).isAppCheckOrServiceUnavailable)
+
+        val explicitFallback = VizmoSafetyModerationService.buildFallbackDuplicateOrServiceError(
+            request = com.example.ai.UploadModerationRequest(
+                title = "Explicit Nudity Porn Video",
+                description = "Adult clip",
+                categoryLabel = "Entertainment",
+                tags = emptyList(),
+                originalFileName = "clip.mp4",
+                isShort = false,
+                thumbnailUri = null
+            ),
+            duplicateTitle = null,
+            duplicateFile = null,
+            message = "Firebase App Check token is invalid.",
+            durationMs = 180L,
+            isServiceUnavailable = true
+        )
+        assertTrue(explicitFallback is UploadModerationResult.Blocked)
+        assertEquals(
+            UploadModerationDecision.BLOCKED_POLICY_VIOLATION,
+            (explicitFallback as UploadModerationResult.Blocked).decision
+        )
+        assertEquals(UploadViolationCategory.SEXUAL_EXPLICIT, explicitFallback.violationCategory)
+
+        val piratedCopyrightFallback = VizmoSafetyModerationService.buildFallbackDuplicateOrServiceError(
+            request = com.example.ai.UploadModerationRequest(
+                title = "Blockbuster 2026 Full Movie Leaked Camrip",
+                description = "Watch free",
+                categoryLabel = "Entertainment",
+                tags = emptyList(),
+                originalFileName = "movie_camrip.mp4",
+                isShort = false,
+                thumbnailUri = null
+            ),
+            duplicateTitle = null,
+            duplicateFile = null,
+            message = "Firebase App Check token is invalid.",
+            durationMs = 185L,
+            isServiceUnavailable = true
+        )
+        assertTrue(piratedCopyrightFallback is UploadModerationResult.Blocked)
+        assertEquals(
+            UploadModerationDecision.COPYRIGHT_VIOLATION,
+            (piratedCopyrightFallback as UploadModerationResult.Blocked).decision
+        )
+
+        val duplicateCopyright = VizmoSafetyModerationService.buildFallbackDuplicateOrServiceError(
+            duplicateTitle = "Original Creator Travel Documentary",
+            duplicateFile = null,
+            message = "Firebase App Check token is invalid.",
+            durationMs = 190L,
+            isServiceUnavailable = true
+        )
+        assertTrue(duplicateCopyright is UploadModerationResult.Blocked)
+        val blocked = duplicateCopyright as UploadModerationResult.Blocked
+        assertEquals(UploadModerationDecision.COPYRIGHT_VIOLATION, blocked.decision)
+        assertEquals(UploadViolationCategory.COPYRIGHT, blocked.violationCategory)
+    }
 }

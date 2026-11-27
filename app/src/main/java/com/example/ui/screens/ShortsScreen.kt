@@ -96,6 +96,7 @@ import com.example.data.model.ShortItem
 import com.example.data.model.VideoFormatType
 import com.google.android.gms.ads.nativead.NativeAd
 import com.example.ui.components.ChannelAvatar
+import com.example.ui.components.PaidPartnershipBadge
 import com.example.ui.components.PromotedBadge
 import com.example.ui.components.ShortThumbnailArtwork
 import com.example.ui.components.YouTubeIFramePlayer
@@ -635,11 +636,23 @@ fun ShortsScreen(
                             bottom = 20.dp
                         )
                 ) {
-                    if (item.isActivelyBoosted()) {
-                        PromotedBadge(
-                            compact = true,
-                            modifier = Modifier.padding(bottom = 6.dp)
-                        )
+                    if (item.isActivelyBoosted() || item.isPaidPartnership) {
+                        Row(
+                            modifier = Modifier.padding(bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (item.isActivelyBoosted()) {
+                                PromotedBadge(compact = true)
+                            }
+                            if (item.isPaidPartnership) {
+                                PaidPartnershipBadge(
+                                    sponsorBrandName = item.sponsorBrandName,
+                                    compact = false,
+                                    onDarkSurface = true
+                                )
+                            }
+                        }
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),

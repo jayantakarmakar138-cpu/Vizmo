@@ -74,6 +74,7 @@ import com.example.notifications.VizmoNotificationHelper
 import com.example.ui.CreateMode
 import com.example.ui.VizmoViewModel
 import com.example.ui.components.BoostPromoteBottomSheet
+import com.example.ui.components.BrandCollabRequestBottomSheet
 import com.example.ui.components.ChannelMembershipBottomSheet
 import com.example.ui.components.CreateChannelBottomSheet
 import com.example.ui.components.CreateContentBottomSheet
@@ -404,8 +405,10 @@ private fun VizmoAppContent(
         uiState.isNotificationsSheetOpen ||
         uiState.selectedCreatorChannel != null ||
         uiState.optionsMenuVideo != null ||
+        uiState.activeShortCommentsId != null ||
         uiState.activeLiveBroadcast != null ||
-        uiState.editingThumbnailTarget != null
+        uiState.editingThumbnailTarget != null ||
+        uiState.brandCollabTargetChannel != null
     val isLongPlayerActive = !showSplash &&
         !isBlockingBrowseOrModal &&
         uiState.activeVideo != null &&
@@ -573,7 +576,8 @@ private fun VizmoAppContent(
                     shareCreatorProfile(selectedCreator.name, selectedCreator.handle, selectedCreator.id)
                 },
                 activeMembership = uiState.activeMembershipsByCreatorId[selectedCreator.id],
-                onOpenMembershipSheet = { viewModel.openChannelMembershipSheet(selectedCreator.id) }
+                onOpenMembershipSheet = { viewModel.openChannelMembershipSheet(selectedCreator.id) },
+                onOpenBrandCollabSheet = { viewModel.openBrandCollabSheet(selectedCreator.id) }
             )
         } else {
             Row(modifier = Modifier.fillMaxSize()) {
@@ -825,6 +829,15 @@ private fun VizmoAppContent(
                                         uiState.userProfile.handle,
                                         uiState.userProfile.uid
                                     )
+                                },
+                                incomingBrandCollabs = uiState.incomingBrandCollabs,
+                                sentBrandCollabs = uiState.sentBrandCollabs,
+                                updatingBrandCollabId = uiState.updatingBrandCollabId,
+                                onAcceptBrandCollab = { collabId ->
+                                    viewModel.respondToBrandCollab(collabId = collabId, accept = true)
+                                },
+                                onDeclineBrandCollab = { collabId ->
+                                    viewModel.respondToBrandCollab(collabId = collabId, accept = false)
                                 }
                             )
                         }
@@ -935,6 +948,8 @@ private fun VizmoAppContent(
                     latestLiveCheerBanner = uiState.latestLiveCheerBanner?.takeIf { it.videoId == activeVideo.id },
                     activeMembership = uiState.activeMembershipsByCreatorId[activeVideo.channel.id],
                     isOwnChannel = activeVideo.channel.id == uiState.userProfile.uid.ifBlank { "guest_creator" },
+                    isPostingComment = uiState.isCheckingCommentSafety,
+                    onSignInPrompt = onSignOutClick,
                     onOpenLiveGiftPicker = { viewModel.openLiveGiftPicker(activeVideo.id) },
                     onOpenMembershipSheet = { viewModel.openChannelMembershipSheet(activeVideo.channel.id) }
                 )
@@ -1066,6 +1081,8 @@ private fun VizmoAppContent(
                 comments = uiState.activeShortComments,
                 userInitials = uiState.userProfile.avatarInitials,
                 isCloudSynced = uiState.userProfile.uid.isNotBlank() && uiState.userProfile.uid != "guest_creator",
+                isPostingComment = uiState.isCheckingCommentSafety,
+                onSignInPrompt = onSignOutClick,
                 onAddComment = { text -> viewModel.addShortComment(activeShort.id, text) },
                 onToggleCommentLike = { commentId -> viewModel.toggleShortCommentLike(activeShort.id, commentId) },
                 onDismiss = viewModel::closeShortComments
@@ -1086,8 +1103,14 @@ private fun VizmoAppContent(
             LiveBroadcastOverlay(
                 session = activeLiveSession,
                 onEndBroadcast = viewModel::endLiveBroadcast,
+                liveComments = uiState.activeLiveComments,
                 liveCheers = uiState.activeLiveCheers,
                 latestCheerBanner = uiState.latestLiveCheerBanner?.takeIf { it.videoId == activeLiveSession.videoId },
+                userInitials = uiState.userProfile.avatarInitials,
+                isCloudSynced = uiState.userProfile.uid.isNotBlank() && uiState.userProfile.uid != "guest_creator",
+                isPostingComment = uiState.isCheckingCommentSafety,
+                onSendLiveComment = { text -> viewModel.addComment(activeLiveSession.videoId, text) },
+                onSignInPrompt = onSignOutClick,
                 onOpenGiftPicker = { viewModel.openLiveGiftPicker(activeLiveSession.videoId) },
                 modifier = Modifier.fillMaxSize()
             )
@@ -1145,6 +1168,24 @@ private fun VizmoAppContent(
             )
         }
 
+        val brandCollabChannel = uiState.brandCollabTargetChannel
+        if (brandCollabChannel != null) {
+            BrandCollabRequestBottomSheet(
+                channel = brandCollabChannel,
+                isSubmitting = uiState.isSubmittingBrandCollab,
+                onSubmit = { brandName, contactInfo, campaignBrief, offeredBudget ->
+                    viewModel.submitBrandCollabRequest(
+                        channel = brandCollabChannel,
+                        brandName = brandName,
+                        contactInfo = contactInfo,
+                        campaignBrief = campaignBrief,
+                        offeredBudget = offeredBudget
+                    )
+                },
+                onDismiss = viewModel::closeBrandCollabSheet
+            )
+        }
+
         val deleteTarget = uiState.deleteTargetMedia
         if (deleteTarget != null) {
             val mediaKind = if (deleteTarget.isShort) "Short" else "video"
@@ -1195,13 +1236,19 @@ private fun VizmoAppContent(
             )
         }
 
-        val uploadAlert = uiState.uploadModerationAlert
+        val uploadAlert = uiState.uploadModerationAlert?.takeUnless { it.isServiceError }
         if (uploadAlert != null) {
             val alertTitle = when {
-                uploadAlert.isServiceError -> "AI Safety Check Interrupted"
-                uploadAlert.accountSuspended -> "Account Suspended (3/3 Strikes)"
-                uploadAlert.decisionCode == "copyright_violation" -> "Upload Rejected · Copyright Violation"
-                else -> "Upload Blocked · Safety Violation"
+                uploadAlert.accountSuspended && uploadAlert.isPostUploadTakedown ->
+                    "Video Removed · Account Suspended (3/3 Strikes)"
+                uploadAlert.accountSuspended ->
+                    "Account Suspended (3/3 Strikes)"
+                uploadAlert.decisionCode == "copyright_violation" ->
+                    "Video Removed · Copyright Violation"
+                uploadAlert.isPostUploadTakedown ->
+                    "Video Removed · Safety Policy Violation"
+                else ->
+                    "Upload Blocked · Safety Violation"
             }
             AlertDialog(
                 onDismissRequest = viewModel::dismissUploadModerationAlert,
@@ -1212,37 +1259,40 @@ private fun VizmoAppContent(
                     Text(
                         text = alertTitle,
                         fontWeight = FontWeight.Bold,
-                        color = if (uploadAlert.isServiceError) VizmoTextPrimary else VizmoLiveRed
+                        color = VizmoLiveRed
                     )
                 },
                 text = {
                     androidx.compose.foundation.layout.Column(
                         verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
                     ) {
+                        if (!uploadAlert.removedMediaTitle.isNullOrBlank()) {
+                            Text(
+                                text = "Removed Upload: \"${uploadAlert.removedMediaTitle.take(80)}\"",
+                                fontWeight = FontWeight.SemiBold,
+                                color = VizmoTextPrimary
+                            )
+                        }
                         Text(
                             text = "Category: ${uploadAlert.violationCategoryLabel}",
                             fontWeight = FontWeight.SemiBold,
                             color = VizmoTextPrimary
                         )
-                        if (!uploadAlert.isServiceError) {
-                            Text(
-                                text = "Status Code: ${uploadAlert.decisionCode}",
-                                color = VizmoLiveRed,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                        Text(
+                            text = "Enforcement Code: ${uploadAlert.decisionCode}",
+                            color = VizmoLiveRed,
+                            fontWeight = FontWeight.Bold
+                        )
                         Text(text = uploadAlert.reason)
-                        if (!uploadAlert.isServiceError) {
-                            Text(
-                                text = if (uploadAlert.accountSuspended || uploadAlert.monetizationDisabled) {
-                                    "Policy Strikes: ${uploadAlert.strikeCount} / 3 · Your monetization has been disabled and your creator account is now suspended."
-                                } else {
-                                    "Policy Strikes: ${uploadAlert.strikeCount} / 3 · Reaching 3 strikes will automatically disable monetization and suspend your account."
-                                },
-                                color = if (uploadAlert.accountSuspended) VizmoLiveRed else VizmoTextPrimary,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
+                        Text(
+                            text = if (uploadAlert.accountSuspended || uploadAlert.monetizationDisabled) {
+                                "Policy Strikes: ${uploadAlert.strikeCount} / 3 · Your monetization has been disabled and your creator account is now suspended."
+                            } else {
+                                "Policy Strikes: ${uploadAlert.strikeCount} / 3 · Reaching 3 strikes will automatically disable monetization and suspend your account."
+                            },
+                            color = if (uploadAlert.accountSuspended) VizmoLiveRed else VizmoTextPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 },
                 confirmButton = {
@@ -1261,7 +1311,7 @@ private fun VizmoAppContent(
             )
         }
 
-        val commentWarning = uiState.commentSafetyWarning
+        val commentWarning = uiState.commentSafetyWarning?.takeUnless { it.isServiceError }
         if (commentWarning != null) {
             AlertDialog(
                 onDismissRequest = viewModel::dismissCommentSafetyWarning,
@@ -1270,13 +1320,9 @@ private fun VizmoAppContent(
                 textContentColor = VizmoTextSecondary,
                 title = {
                     Text(
-                        text = if (commentWarning.isServiceError) {
-                            "Comment Safety Check Unavailable"
-                        } else {
-                            "Comment Blocked by AI Safety Filter"
-                        },
+                        text = "Comment Blocked by AI Safety Filter",
                         fontWeight = FontWeight.Bold,
-                        color = if (commentWarning.isServiceError) VizmoTextPrimary else VizmoLiveRed
+                        color = VizmoLiveRed
                     )
                 },
                 text = {

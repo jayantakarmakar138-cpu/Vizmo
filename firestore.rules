@@ -244,7 +244,9 @@ service cloud.firestore {
              (!('keywords' in data) || isValidBoundedStringList(data.keywords, 25)) &&
              (!('isBoosted' in data) || data.isBoosted is bool) &&
              (!('boostExpiresAt' in data) || data.boostExpiresAt is timestamp || (data.boostExpiresAt is int && data.boostExpiresAt >= 0)) &&
-             (!('boostPackageId' in data) || (data.boostPackageId is string && data.boostPackageId.size() <= 40));
+             (!('boostPackageId' in data) || (data.boostPackageId is string && data.boostPackageId.size() <= 40)) &&
+             (!('paidPartnership' in data) || data.paidPartnership is bool) &&
+             (!('sponsorBrandName' in data) || (data.sponsorBrandName is string && data.sponsorBrandName.size() <= 80));
     }
 
     function isValidUserDevice(data) {
@@ -269,7 +271,8 @@ service cloud.firestore {
                data.type == 'MILESTONE' ||
                data.type == 'CHEER' ||
                data.type == 'MEMBERSHIP' ||
-               data.type == 'BOOST'
+               data.type == 'BOOST' ||
+               data.type == 'BRAND_COLLAB'
              ) &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
              data.message is string && data.message.size() <= 400 &&
@@ -518,6 +521,25 @@ service cloud.firestore {
                data.status == 'REJECTED' ||
                data.status == 'EXPIRED'
              );
+    }
+
+    function isValidBrandCollab(data) {
+      return data.collabId is string && data.collabId.size() >= 1 && data.collabId.size() <= 128 &&
+             data.creatorId is string && data.creatorId.size() >= 1 && data.creatorId.size() <= 128 &&
+             data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 80 &&
+             data.creatorHandle is string && data.creatorHandle.size() >= 1 && data.creatorHandle.size() <= 60 &&
+             data.senderUserId is string && data.senderUserId.size() >= 1 && data.senderUserId.size() <= 128 &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
+             data.brandName is string && data.brandName.size() >= 2 && data.brandName.size() <= 100 &&
+             data.contactInfo is string && data.contactInfo.size() >= 3 && data.contactInfo.size() <= 160 &&
+             data.campaignBrief is string && data.campaignBrief.size() >= 5 && data.campaignBrief.size() <= 1000 &&
+             data.offeredBudget is string && data.offeredBudget.size() >= 1 && data.offeredBudget.size() <= 80 &&
+             data.status is string && (
+               data.status == 'PENDING' ||
+               data.status == 'ACCEPTED' ||
+               data.status == 'DECLINED'
+             ) &&
+             (!('creatorResponseNote' in data) || (data.creatorResponseNote is string && data.creatorResponseNote.size() <= 400));
     }
 
     // Vizmo Master administrator registry
@@ -1278,7 +1300,7 @@ service cloud.firestore {
                          'formatType', 'category', 'visibility', 'viewCount', 'watchSeconds',
                          'baseLikesCount', 'durationLabel', 'liveStream', 'subtitleBadge',
                          'location', 'uploadCategory', 'originalFileName', 'originalUpload',
-                         'keywords', 'createdAt', 'updatedAt'
+                         'keywords', 'paidPartnership', 'sponsorBrandName', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTimestamp(incoming().updatedAt) &&
@@ -1298,7 +1320,8 @@ service cloud.firestore {
                              'title', 'description', 'thumbnailUrl', 'category', 'visibility',
                              'viewCount', 'watchSeconds', 'baseLikesCount',
                              'durationLabel', 'liveStream', 'subtitleBadge',
-                             'location', 'uploadCategory', 'keywords', 'updatedAt'
+                             'location', 'uploadCategory', 'keywords',
+                             'paidPartnership', 'sponsorBrandName', 'updatedAt'
                            ])
                          ) ||
                          (
@@ -1637,6 +1660,61 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'status', 'reviewNotes', 'reviewedBy', 'updatedAt'
                        ]);
+
+      allow delete: if isMasterAdmin();
+    }
+
+    match /brand_collabs/{collabId} {
+      allow get: if isSignedIn() && isValidId(collabId) && (
+        isMasterAdmin() ||
+        resource == null ||
+        existing().creatorId == request.auth.uid ||
+        existing().senderUserId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isMasterAdmin() ||
+        existing().creatorId == request.auth.uid ||
+        existing().senderUserId == request.auth.uid
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(collabId) &&
+                       incoming().collabId == collabId &&
+                       incoming().senderUserId == request.auth.uid &&
+                       incoming().status == 'PENDING' &&
+                       incoming().keys().hasAll([
+                         'collabId', 'creatorId', 'creatorName', 'creatorHandle', 'senderUserId', 'senderName',
+                         'brandName', 'contactInfo', 'campaignBrief', 'offeredBudget', 'status',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'collabId', 'creatorId', 'creatorName', 'creatorHandle', 'senderUserId', 'senderName',
+                         'brandName', 'contactInfo', 'campaignBrief', 'offeredBudget', 'status',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidBrandCollab(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(collabId) &&
+                       isValidBrandCollab(incoming()) &&
+                       incoming().collabId == existing().collabId &&
+                       incoming().creatorId == existing().creatorId &&
+                       incoming().senderUserId == existing().senderUserId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       (
+                         isMasterAdmin() ||
+                         (
+                           existing().creatorId == request.auth.uid &&
+                           existing().status == 'PENDING' &&
+                           (incoming().status == 'ACCEPTED' || incoming().status == 'DECLINED') &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'creatorResponseNote', 'updatedAt'
+                           ])
+                         )
+                       );
 
       allow delete: if isMasterAdmin();
     }

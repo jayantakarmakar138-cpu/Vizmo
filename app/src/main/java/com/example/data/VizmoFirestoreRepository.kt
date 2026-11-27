@@ -20,6 +20,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
@@ -1546,17 +1547,28 @@ class VizmoFirestoreRepository(private val appContext: Context) {
 
     fun observeVideoComments(videoId: String): Flow<Result<List<FirestoreVideoComment>>> {
         val cleanId = sanitizeId(videoId)
+        if (cleanId.isBlank()) return flowOf(Result.success(emptyList()))
         val path = "videoEngagement/$cleanId/comments"
         return db.collection("videoEngagement").document(cleanId)
             .collection("comments")
             .snapshots(MetadataChanges.INCLUDE)
             .map { snapshot ->
+                val nowMillis = System.currentTimeMillis()
                 val comments = snapshot.documents.mapNotNull { doc ->
-                    doc.toObject(
+                    val parsed = doc.toObject(
                         FirestoreVideoComment::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ) ?: return@mapNotNull null
+                    val resolved = parsed.copy(
+                        commentId = parsed.commentId.ifBlank { doc.id },
+                        videoId = parsed.videoId.ifBlank { cleanId }
                     )
-                }.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                    val sortKey = resolved.createdAt?.toDate()?.time
+                        ?: if (doc.metadata.hasPendingWrites()) nowMillis else 0L
+                    resolved to sortKey
+                }
+                    .sortedByDescending { it.second }
+                    .map { it.first }
                 Result.success(comments)
             }
             .catch { exception ->
@@ -1652,47 +1664,61 @@ class VizmoFirestoreRepository(private val appContext: Context) {
     ): Result<Unit> {
         val cleanVideoId = sanitizeId(videoId)
         val cleanCommentId = sanitizeId(commentId)
+        val cleanAuthorUid = authorUid.trim()
         val trimmedText = text.trim().take(1000)
-        if (trimmedText.isBlank()) return Result.success(Unit)
+        if (cleanVideoId.isBlank() || cleanCommentId.isBlank() || cleanAuthorUid.isBlank() || trimmedText.isBlank()) {
+            return Result.failure(IllegalArgumentException("Invalid comment payload"))
+        }
+        val cleanAuthorName = authorName.trim().take(80).ifBlank { "Vizmo Viewer" }
+        val cleanInitials = authorInitials.trim().take(4).ifBlank { "VV" }
         val path = "videoEngagement/$cleanVideoId/comments/$cleanCommentId"
         return try {
             val engagementRef = db.collection("videoEngagement").document(cleanVideoId)
             val commentRef = engagementRef.collection("comments").document(cleanCommentId)
-            db.runTransaction { tx ->
-                val engSnap = tx.get(engagementRef)
-                if (!engSnap.exists()) {
-                    tx.set(
-                        engagementRef,
-                        FirestoreVideoEngagement(
-                            videoId = cleanVideoId,
-                            likesCount = initialLikes.coerceAtLeast(0L),
-                            dislikesCount = initialDislikes.coerceAtLeast(0L),
-                            commentsCount = (initialComments + 1L).coerceAtLeast(1L)
-                        ).toCreateMap()
-                    )
-                } else {
-                    val currentComments = engSnap.getLong("commentsCount") ?: initialComments
-                    tx.update(
-                        engagementRef,
-                        mapOf(
-                            "commentsCount" to (currentComments + 1L).coerceAtLeast(1L),
-                            "updatedAt" to FieldValue.serverTimestamp()
+            val commentModel = FirestoreVideoComment(
+                commentId = cleanCommentId,
+                videoId = cleanVideoId,
+                userId = cleanAuthorUid,
+                authorName = cleanAuthorName,
+                authorInitials = cleanInitials,
+                authorColorHex = authorColorHex,
+                text = trimmedText,
+                likesCount = 0L
+            )
+            // Write comment document directly first so real-time listeners update immediately
+            // and parent engagement counter contention never blocks posting a comment.
+            commentRef.set(commentModel.toCreateMap()).await()
+
+            // Best-effort engagement counter increment in Firestore.
+            runCatching {
+                db.runTransaction { tx ->
+                    val engSnap = tx.get(engagementRef)
+                    if (!engSnap.exists()) {
+                        tx.set(
+                            engagementRef,
+                            FirestoreVideoEngagement(
+                                videoId = cleanVideoId,
+                                likesCount = initialLikes.coerceAtLeast(0L),
+                                dislikesCount = initialDislikes.coerceAtLeast(0L),
+                                commentsCount = (initialComments + 1L).coerceAtLeast(1L)
+                            ).toCreateMap()
                         )
-                    )
-                }
-                val commentModel = FirestoreVideoComment(
-                    commentId = cleanCommentId,
-                    videoId = cleanVideoId,
-                    userId = authorUid,
-                    authorName = authorName,
-                    authorInitials = authorInitials,
-                    authorColorHex = authorColorHex,
-                    text = trimmedText,
-                    likesCount = 0L
-                )
-                tx.set(commentRef, commentModel.toCreateMap())
-                null
-            }.await()
+                    } else {
+                        val currentComments = engSnap.getLong("commentsCount") ?: initialComments
+                        tx.update(
+                            engagementRef,
+                            mapOf(
+                                "commentsCount" to (currentComments + 1L).coerceAtLeast(1L),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    null
+                }.await()
+            }.onFailure { engErr ->
+                if (engErr is CancellationException) throw engErr
+                Log.w("VizmoFirestore", "Comment saved, engagement counter sync skipped for $cleanVideoId: ${engErr.message}")
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2619,6 +2645,121 @@ class VizmoFirestoreRepository(private val appContext: Context) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeIncomingBrandCollabs(creatorUid: String): Flow<Result<List<FirestoreBrandCollab>>> {
+        val cleanUid = creatorUid.trim()
+        if (cleanUid.isBlank()) {
+            return kotlinx.coroutines.flow.flowOf(Result.success(emptyList()))
+        }
+        val path = "${VizmoFirestoreCollections.BRAND_COLLABS}?creatorId=$cleanUid"
+        return db.collection(VizmoFirestoreCollections.BRAND_COLLABS)
+            .whereEqualTo("creatorId", cleanUid)
+            .limit(50)
+            .snapshots(MetadataChanges.EXCLUDE)
+            .map { snapshot ->
+                val items = snapshot.documents.mapNotNull { doc ->
+                    runCatching {
+                        doc.toObject(FirestoreBrandCollab::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            ?.copy(id = doc.id)
+                    }.getOrNull()
+                }.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                Result.success(items)
+            }
+            .catch { error ->
+                if (error is CancellationException) throw error
+                handleFirestoreError(error, OperationType.LIST, path)
+                emit(Result.failure(error))
+            }
+    }
+
+    fun observeSentBrandCollabs(senderUid: String): Flow<Result<List<FirestoreBrandCollab>>> {
+        val cleanUid = senderUid.trim()
+        if (cleanUid.isBlank()) {
+            return kotlinx.coroutines.flow.flowOf(Result.success(emptyList()))
+        }
+        val path = "${VizmoFirestoreCollections.BRAND_COLLABS}?senderUserId=$cleanUid"
+        return db.collection(VizmoFirestoreCollections.BRAND_COLLABS)
+            .whereEqualTo("senderUserId", cleanUid)
+            .limit(50)
+            .snapshots(MetadataChanges.EXCLUDE)
+            .map { snapshot ->
+                val items = snapshot.documents.mapNotNull { doc ->
+                    runCatching {
+                        doc.toObject(FirestoreBrandCollab::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            ?.copy(id = doc.id)
+                    }.getOrNull()
+                }.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                Result.success(items)
+            }
+            .catch { error ->
+                if (error is CancellationException) throw error
+                handleFirestoreError(error, OperationType.LIST, path)
+                emit(Result.failure(error))
+            }
+    }
+
+    suspend fun submitBrandCollabRequest(request: FirestoreBrandCollab): Result<Unit> {
+        val cleanSenderUid = request.senderUserId.trim()
+        val cleanCreatorId = request.creatorId.trim()
+        if (cleanSenderUid.isBlank() || cleanCreatorId.isBlank()) {
+            return Result.failure(IllegalStateException("Authenticated user and target creator required."))
+        }
+        val collabId = sanitizeId(
+            request.collabId.ifBlank { "collab_${UUID.randomUUID().toString().replace("-", "").take(16)}" }
+        )
+        val path = "${VizmoFirestoreCollections.BRAND_COLLABS}/$collabId"
+        val normalized = request.copy(
+            collabId = collabId,
+            creatorId = cleanCreatorId,
+            senderUserId = cleanSenderUid,
+            status = "PENDING"
+        )
+        return try {
+            db.collection(VizmoFirestoreCollections.BRAND_COLLABS)
+                .document(collabId)
+                .set(normalized.toCreateMap())
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun respondToBrandCollabRequest(
+        collabId: String,
+        accept: Boolean,
+        responseNote: String? = null
+    ): Result<Unit> {
+        val cleanId = sanitizeId(collabId)
+        if (cleanId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Invalid collaboration ID"))
+        }
+        val path = "${VizmoFirestoreCollections.BRAND_COLLABS}/$cleanId"
+        val nextStatus = if (accept) "ACCEPTED" else "DECLINED"
+        val updates = mutableMapOf<String, Any>(
+            "status" to nextStatus,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        val cleanNote = responseNote?.trim()?.take(400)?.takeIf { it.isNotBlank() }
+        if (cleanNote != null) {
+            updates["creatorResponseNote"] = cleanNote
+        }
+        return try {
+            db.collection(VizmoFirestoreCollections.BRAND_COLLABS)
+                .document(cleanId)
+                .update(updates)
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }

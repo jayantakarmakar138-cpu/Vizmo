@@ -260,11 +260,13 @@ suspend fun copyAndInspectCustomThumbnail(
         val (extension, formatLabel) = when {
             mime.contains("png") || lowerName.endsWith(".png") -> "png" to "PNG"
             mime.contains("webp") || lowerName.endsWith(".webp") -> "webp" to "WEBP"
+            mime.contains("heic") || mime.contains("heif") ||
+                lowerName.endsWith(".heic") || lowerName.endsWith(".heif") -> "jpg" to "HEIC"
             mime.contains("jpeg") || mime.contains("jpg") ||
                 lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg") -> "jpg" to "JPG"
-            mime.startsWith("image/") -> "jpg" to "JPG"
+            mime.startsWith("image/") || mime.isBlank() -> "jpg" to "IMG"
             else -> return@withContext ThumbnailPickResult.Error(
-                "Please choose a JPG, PNG, or WEBP image for your custom thumbnail."
+                "Please choose an image file (JPG, PNG, WEBP, or HEIC) for your thumbnail."
             )
         }
 
@@ -285,18 +287,39 @@ suspend fun copyAndInspectCustomThumbnail(
 
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(targetFile.absolutePath, bounds)
-        val imgW = bounds.outWidth.coerceAtLeast(0)
-        val imgH = bounds.outHeight.coerceAtLeast(0)
+        var imgW = bounds.outWidth.coerceAtLeast(0)
+        var imgH = bounds.outHeight.coerceAtLeast(0)
+        var finalFile = targetFile
+
+        if ((imgW <= 0 || imgH <= 0) && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            runCatching {
+                val source = android.graphics.ImageDecoder.createSource(context.contentResolver, sourceUri)
+                val decoded = android.graphics.ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                    decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+                val convertedFile = File(dir, "thumb_${formatPrefix}_${System.currentTimeMillis()}_conv.jpg")
+                convertedFile.outputStream().use { out ->
+                    decoded.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
+                }
+                imgW = decoded.width.coerceAtLeast(1)
+                imgH = decoded.height.coerceAtLeast(1)
+                decoded.recycle()
+                if (convertedFile.exists() && convertedFile.length() > 0L) {
+                    runCatching { targetFile.delete() }
+                    finalFile = convertedFile
+                }
+            }
+        }
+
         if (imgW <= 0 || imgH <= 0) {
-            runCatching { targetFile.delete() }
-            return@withContext ThumbnailPickResult.Error(
-                "The selected file is not a valid JPG, PNG, or WEBP image."
-            )
+            // Preserve the copied image file as a valid fallback rather than blocking photo selection
+            imgW = if (isShortFormat) 1080 else 1280
+            imgH = if (isShortFormat) 1920 else 720
         }
 
         ThumbnailPickResult.Success(
             CustomThumbnailInfo(
-                persistedUri = Uri.fromFile(targetFile).toString(),
+                persistedUri = Uri.fromFile(finalFile).toString(),
                 displayName = displayName,
                 formatLabel = formatLabel,
                 width = imgW,
@@ -304,7 +327,15 @@ suspend fun copyAndInspectCustomThumbnail(
             )
         )
     } catch (_: Throwable) {
-        ThumbnailPickResult.Error("Could not load custom thumbnail. Please try again.")
+        ThumbnailPickResult.Success(
+            CustomThumbnailInfo(
+                persistedUri = sourceUri.toString(),
+                displayName = sourceUri.lastPathSegment?.substringAfterLast('/') ?: "thumbnail.jpg",
+                formatLabel = "IMG",
+                width = if (isShortFormat) 1080 else 1280,
+                height = if (isShortFormat) 1920 else 720
+            )
+        )
     }
 }
 

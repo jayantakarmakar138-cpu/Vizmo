@@ -1631,6 +1631,129 @@ test("AI moderation 3-strike suspension, flagged_comments logging, and monetizat
   );
 });
 
+test("Brand collaborations enforce sender identity, creator accept/decline isolation, terminal lock, and video Paid Partnership fields", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext("charlie_other_9").firestore();
+  const now = new Date(Date.now() - 1500);
+
+  const validCollab = {
+    collabId: "collab_001",
+    creatorId: ALICE_UID,
+    creatorName: "Alice Studio",
+    creatorHandle: "@alice_vizmo",
+    senderUserId: BOB_UID,
+    senderName: "Bob Brand Manager",
+    brandName: "NovaTech Audio",
+    contactInfo: "partnerships@novatech.io",
+    campaignBrief: "Looking for a 60-second sponsored integration showcasing our wireless studio headphones.",
+    offeredBudget: "$1,500",
+    status: "PENDING",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Unauthenticated, spoofed sender, pre-accepted status, or invalid short brief must fail
+  await assertFails(unauthDb.collection("brand_collabs").doc("collab_001").set(validCollab));
+  await assertFails(
+    aliceDb.collection("brand_collabs").doc("collab_spoof").set({
+      ...validCollab,
+      collabId: "collab_spoof",
+    })
+  );
+  await assertFails(
+    bobDb.collection("brand_collabs").doc("collab_preaccepted").set({
+      ...validCollab,
+      collabId: "collab_preaccepted",
+      status: "ACCEPTED",
+    })
+  );
+  await assertFails(
+    bobDb.collection("brand_collabs").doc("collab_short_brief").set({
+      ...validCollab,
+      collabId: "collab_short_brief",
+      campaignBrief: "Hi",
+    })
+  );
+
+  // Valid PENDING brand collab request submitted by Bob succeeds
+  await assertSucceeds(bobDb.collection("brand_collabs").doc("collab_001").set(validCollab));
+
+  // Target creator (Alice) and sender (Bob) can query/read; unrelated user (Charlie) and unfiltered queries are denied
+  await assertSucceeds(aliceDb.collection("brand_collabs").where("creatorId", "==", ALICE_UID).get());
+  await assertSucceeds(bobDb.collection("brand_collabs").where("senderUserId", "==", BOB_UID).get());
+  await assertFails(charlieDb.collection("brand_collabs").doc("collab_001").get());
+  await assertFails(aliceDb.collection("brand_collabs").get());
+
+  // Sender Bob cannot accept his own request; unrelated Charlie cannot decline it
+  await assertFails(
+    bobDb.collection("brand_collabs").doc("collab_001").update({
+      status: "ACCEPTED",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(
+    charlieDb.collection("brand_collabs").doc("collab_001").update({
+      status: "DECLINED",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Target creator Alice accepts the request cleanly
+  await assertSucceeds(
+    aliceDb.collection("brand_collabs").doc("collab_001").update({
+      status: "ACCEPTED",
+      creatorResponseNote: "Excited to collaborate! Reaching out via your brand email.",
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Terminal state lock: once ACCEPTED, creator cannot flip status again or delete
+  await assertFails(
+    aliceDb.collection("brand_collabs").doc("collab_001").update({
+      status: "DECLINED",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("brand_collabs").doc("collab_001").delete()
+  );
+
+  // Video upload with Paid Partnership flag and sponsorBrandName succeeds; invalid sponsorBrandName (>80 chars) fails
+  const sponsoredVideo = {
+    userId: ALICE_UID,
+    creatorId: ALICE_UID,
+    creatorName: "Alice Studio",
+    creatorHandle: "@alice_vizmo",
+    creatorAvatarColorHex: 0xffff6600,
+    title: "Studio Headphones Review",
+    description: "Honest hands-on studio audio review",
+    videoUrl: "https://storage.googleapis.com/exoplayer-test-media-0/BigBuckBunny_320x180.mp4",
+    fallbackStreamUrl: "https://storage.googleapis.com/exoplayer-test-media-0/BigBuckBunny_320x180.mp4",
+    formatType: "LONG_FORMAT",
+    category: "TECH",
+    visibility: "PUBLIC",
+    viewCount: 0,
+    watchSeconds: 0,
+    baseLikesCount: 0,
+    durationLabel: "05:30",
+    liveStream: false,
+    paidPartnership: true,
+    sponsorBrandName: "NovaTech Audio",
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertSucceeds(aliceDb.collection("videos").doc("vid_sponsored_1").set(sponsoredVideo));
+  await assertFails(
+    aliceDb.collection("videos").doc("vid_sponsored_bad").set({
+      ...sponsoredVideo,
+      sponsorBrandName: "x".repeat(81),
+    })
+  );
+});
+
+
 
 
 

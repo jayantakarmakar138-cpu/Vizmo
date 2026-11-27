@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Handshake
 import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.Bolt
@@ -74,6 +75,8 @@ import com.example.ads.VizmoAdConfig
 import com.example.data.ChannelMonetizationTier
 import com.example.data.DistributionTier
 import com.example.data.MonetizationEngine
+import com.example.data.model.BrandCollabRequest
+import com.example.data.model.BrandCollabStatus
 import com.example.data.model.Channel
 import com.example.data.model.CreatorMediaItem
 import com.example.data.model.MonetizationSetupStatus
@@ -83,6 +86,7 @@ import com.example.data.model.ShortItem
 import com.example.data.model.UserProfile
 import com.example.data.model.VideoItem
 import com.example.ui.components.ChannelAvatar
+import com.example.ui.components.CreatorBrandCollabsStudioCard
 import com.example.ui.components.CreatorMediaListRow
 import com.example.ui.components.MonetizationOnBadge
 import com.example.ui.components.SubscriptionsManageBottomSheet
@@ -144,6 +148,11 @@ fun YouProfileScreen(
     onBoostClick: (CreatorMediaItem) -> Unit = {},
     onDeleteClick: (CreatorMediaItem) -> Unit = {},
     onShareMyChannel: () -> Unit = {},
+    incomingBrandCollabs: List<BrandCollabRequest> = emptyList(),
+    sentBrandCollabs: List<BrandCollabRequest> = emptyList(),
+    updatingBrandCollabId: String? = null,
+    onAcceptBrandCollab: (String) -> Unit = {},
+    onDeclineBrandCollab: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedDashboardTab by remember { mutableStateOf(YouDashboardTab.PROFILE_LIBRARY) }
@@ -437,7 +446,81 @@ fun YouProfileScreen(
                         .padding(horizontal = 16.dp, vertical = 6.dp)
                 )
             }
+
+            // Creator Brand Collaboration & Sponsorship Inbox Card
+            item(key = "creator_brand_collabs_card") {
+                CreatorBrandCollabsStudioCard(
+                    incomingRequests = incomingBrandCollabs,
+                    sentRequests = sentBrandCollabs,
+                    updatingCollabId = updatingBrandCollabId,
+                    onAccept = onAcceptBrandCollab,
+                    onDecline = onDeclineBrandCollab,
+                    modifier = Modifier
+                        .widthIn(max = 860.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                )
+            }
         } else {
+            val pendingBrandCollabsCount = incomingBrandCollabs.count { it.status == BrandCollabStatus.PENDING }
+            if (pendingBrandCollabsCount > 0) {
+                item(key = "pending_brand_collab_banner") {
+                    Row(
+                        modifier = Modifier
+                            .widthIn(max = 860.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(VizmoOrange.copy(alpha = 0.12f))
+                            .border(1.dp, VizmoOrange.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                            .clickable { selectedDashboardTab = YouDashboardTab.EARNINGS_ANALYTICS }
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .testTag("pending_brand_collab_banner"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Handshake,
+                                contentDescription = "Pending Brand Collaboration",
+                                tint = VizmoOrange,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "$pendingBrandCollabsCount Pending Brand Collab ${if (pendingBrandCollabsCount == 1) "Request" else "Requests"}",
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        color = VizmoTextPrimary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                )
+                                Text(
+                                    text = "Tap to review budget & accept or decline in Studio",
+                                    style = MaterialTheme.typography.labelSmall.copy(color = VizmoTextSecondary)
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(VizmoOrange)
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "Review",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                        }
+                    }
+                }
+            }
             if (!userProfile.isCreatorChannelCreated) {
                 item(key = "create_channel_onboarding_card") {
                     Column(

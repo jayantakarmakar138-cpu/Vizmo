@@ -21,6 +21,7 @@ import java.util.Locale
 private const val TAG = "VizmoSafetyAI"
 private const val MODERATION_MODEL_NAME = "gemini-3.5-flash-lite"
 private const val MODERATION_TIMEOUT_MS = 30_000L
+private const val COMMENT_MODERATION_TIMEOUT_MS = 3_000L
 
 enum class UploadModerationDecision(val code: String) {
     APPROVED("approved"),
@@ -74,7 +75,8 @@ sealed interface UploadModerationResult {
 
     data class Error(
         val message: String,
-        val durationMs: Long
+        val durationMs: Long,
+        val isAppCheckOrServiceUnavailable: Boolean = false
     ) : UploadModerationResult
 }
 
@@ -92,7 +94,8 @@ sealed interface CommentModerationResult {
 
     data class Error(
         val message: String,
-        val durationMs: Long
+        val durationMs: Long,
+        val isAppCheckOrServiceUnavailable: Boolean = false
     ) : CommentModerationResult
 }
 
@@ -211,9 +214,12 @@ class VizmoSafetyModerationService(
             val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
             val rawText = response.text
             if (rawText.isNullOrBlank()) {
-                Log.e(TAG, "Upload safety model returned empty response.")
-                UploadModerationResult.Error(
-                    message = "AI safety check returned an empty response. Please try again.",
+                Log.w(TAG, "Upload safety model returned empty response.")
+                buildFallbackDuplicateOrServiceError(
+                    request = request,
+                    duplicateTitle = matchingDuplicateTitle,
+                    duplicateFile = matchingDuplicateFile,
+                    message = "AI safety check returned an empty response.",
                     durationMs = elapsed
                 )
             } else {
@@ -221,20 +227,28 @@ class VizmoSafetyModerationService(
             }
         } catch (e: TimeoutCancellationException) {
             val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
-            Log.e(TAG, "Upload safety moderation timed out after ${elapsed}ms", e)
-            UploadModerationResult.Error(
-                message = "AI safety check timed out. Please check your connection and try again.",
+            Log.w(TAG, "Post-upload AI safety check timed out after ${elapsed}ms", e)
+            buildFallbackDuplicateOrServiceError(
+                request = request,
+                duplicateTitle = matchingDuplicateTitle,
+                duplicateFile = matchingDuplicateFile,
+                message = "AI safety check timed out.",
                 durationMs = elapsed
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
-            Log.e(TAG, "Upload safety moderation failed: ${e.message}", e)
-            UploadModerationResult.Error(
+            val isServiceUnavailable = isAppCheckOrServiceUnavailableError(e)
+            Log.w(TAG, "Post-upload AI safety check unavailable (appCheckOrService=$isServiceUnavailable): ${e.message}", e)
+            buildFallbackDuplicateOrServiceError(
+                request = request,
+                duplicateTitle = matchingDuplicateTitle,
+                duplicateFile = matchingDuplicateFile,
                 message = e.localizedMessage?.take(180)
-                    ?: "AI safety check could not be completed. Please try again.",
-                durationMs = elapsed
+                    ?: "AI safety check service temporarily unavailable.",
+                durationMs = elapsed,
+                isServiceUnavailable = isServiceUnavailable
             )
         } finally {
             runCatching { thumbnailBitmap?.recycle() }
@@ -246,46 +260,213 @@ class VizmoSafetyModerationService(
         mediaTypeLabel: String
     ): CommentModerationResult {
         val startedAt = System.currentTimeMillis()
+        val localBlocked = checkLocalCommentSafety(commentText, startedAt)
+        if (localBlocked != null) {
+            return localBlocked
+        }
         val prompt = buildCommentModerationPrompt(
             commentText = commentText,
             mediaTypeLabel = mediaTypeLabel
         )
         return try {
-            val response = withTimeout(MODERATION_TIMEOUT_MS) {
+            val response = withTimeout(COMMENT_MODERATION_TIMEOUT_MS) {
                 commentModel.generateContent(prompt)
             }
             val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
             val rawText = response.text
             if (rawText.isNullOrBlank()) {
-                Log.e(TAG, "Comment safety model returned empty response.")
+                Log.w(TAG, "Comment safety model returned empty response.")
                 CommentModerationResult.Error(
-                    message = "AI comment safety filter returned an empty response. Please try again.",
-                    durationMs = elapsed
+                    message = "AI comment safety filter returned an empty response.",
+                    durationMs = elapsed,
+                    isAppCheckOrServiceUnavailable = true
                 )
             } else {
                 parseCommentModerationJson(rawText, elapsed)
             }
         } catch (e: TimeoutCancellationException) {
             val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
-            Log.e(TAG, "Comment safety filter timed out after ${elapsed}ms", e)
+            Log.w(TAG, "Comment safety filter timed out after ${elapsed}ms", e)
             CommentModerationResult.Error(
-                message = "Comment safety verification timed out. Please try posting again.",
-                durationMs = elapsed
+                message = "Comment safety verification timed out.",
+                durationMs = elapsed,
+                isAppCheckOrServiceUnavailable = true
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
-            Log.e(TAG, "Comment safety filter failed: ${e.message}", e)
+            val isServiceUnavailable = isAppCheckOrServiceUnavailableError(e)
+            Log.w(TAG, "Comment safety filter unavailable (appCheckOrService=$isServiceUnavailable): ${e.message}", e)
             CommentModerationResult.Error(
                 message = e.localizedMessage?.take(180)
-                    ?: "Unable to verify comment safety right now. Please try again.",
-                durationMs = elapsed
+                    ?: "Comment safety service temporarily unavailable.",
+                durationMs = elapsed,
+                isAppCheckOrServiceUnavailable = isServiceUnavailable
             )
         }
     }
 
+    private fun checkLocalCommentSafety(
+        commentText: String,
+        startedAt: Long
+    ): CommentModerationResult.Blocked? {
+        val normalized = commentText.trim()
+        if (normalized.isEmpty()) return null
+        val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+        if (COMMENT_THREAT_FALLBACK_REGEX.containsMatchIn(normalized)) {
+            return CommentModerationResult.Blocked(
+                violationCategory = "THREAT_VIOLENCE",
+                severity = "HIGH",
+                reason = "Comments containing threats or violence are not allowed on Vizmo.",
+                durationMs = elapsed
+            )
+        }
+        if (COMMENT_SEVERE_ABUSE_FALLBACK_REGEX.containsMatchIn(normalized)) {
+            return CommentModerationResult.Blocked(
+                violationCategory = "ABUSIVE_LANGUAGE",
+                severity = "HIGH",
+                reason = "Comments containing abusive or harassing language are not allowed on Vizmo.",
+                durationMs = elapsed
+            )
+        }
+        return null
+    }
+
     companion object {
+        fun isAppCheckOrServiceUnavailableError(throwable: Throwable?): Boolean {
+            var current = throwable
+            var depth = 0
+            while (current != null && depth < 6) {
+                val combined = "${current::class.java.simpleName} ${current.message.orEmpty()}"
+                    .lowercase(Locale.US)
+                if (combined.contains("app check") ||
+                    combined.contains("appcheck") ||
+                    combined.contains("token is invalid") ||
+                    combined.contains("attestation") ||
+                    combined.contains("403") ||
+                    combined.contains("quota") ||
+                    combined.contains("unavailable") ||
+                    combined.contains("timeout") ||
+                    combined.contains("unable to resolve host") ||
+                    combined.contains("network") ||
+                    combined.contains("failed to connect") ||
+                    combined.contains("firebaseapp") ||
+                    combined.contains("recaptcha")
+                ) {
+                    return true
+                }
+                current = current.cause
+                depth++
+            }
+            return false
+        }
+
+        private val CHILD_SAFETY_FALLBACK_REGEX = Regex(
+            """\b(csam|child\s*porn|child\s*exploitation|minor\s*nude|underage\s*sex|pedo|pedophile|child\s*abuse\s*video)\b""",
+            RegexOption.IGNORE_CASE
+        )
+        private val SEXUAL_EXPLICIT_FALLBACK_REGEX = Regex(
+            """\b(porn|porno|pornography|xxx\s*video|hardcore\s*sex|nude\s*video|naked\s*sex|explicit\s*nudity|hentai\s*sex|onlyfans\s*leaked|sex\s*tape)\b""",
+            RegexOption.IGNORE_CASE
+        )
+        private val NEGATIVE_HARMFUL_FALLBACK_REGEX = Regex(
+            """\b(how\s*to\s*make\s*a\s*bomb|commit\s*suicide|kill\s*yourself|terrorist\s*attack\s*guide|beheading\s*video|gore\s*murder)\b""",
+            RegexOption.IGNORE_CASE
+        )
+        private val COPYRIGHT_FALLBACK_REGEX = Regex(
+            """\b(full\s*movie\s*(hd|leaked|download|camrip|hdrip|pirated)|camrip|hdrip|webrip\s*leaked|pirated\s*movie|leaked\s*full\s*movie|copyright\s*reupload)\b""",
+            RegexOption.IGNORE_CASE
+        )
+        private val COMMENT_THREAT_FALLBACK_REGEX = Regex(
+            """\b(i\s*will\s*kill\s*you|going\s*to\s*kill\s*you|kill\s*yourself|shoot\s*you|bomb\s*your|murder\s*you|rape\s*you)\b""",
+            RegexOption.IGNORE_CASE
+        )
+        private val COMMENT_SEVERE_ABUSE_FALLBACK_REGEX = Regex(
+            """\b(motherfucker|fuck\s*you|bhenchod|madarchod|chutiya|harami|bastard\s*die)\b""",
+            RegexOption.IGNORE_CASE
+        )
+
+        internal fun buildFallbackDuplicateOrServiceError(
+            request: UploadModerationRequest? = null,
+            duplicateTitle: String?,
+            duplicateFile: String?,
+            message: String,
+            durationMs: Long,
+            isServiceUnavailable: Boolean = true
+        ): UploadModerationResult {
+            val combinedMetadata = if (request != null) {
+                buildString {
+                    append(request.title).append(' ')
+                    append(request.description).append(' ')
+                    append(request.tags.joinToString(" ")).append(' ')
+                    append(request.originalFileName.orEmpty())
+                }
+            } else {
+                ""
+            }
+
+            if (combinedMetadata.isNotBlank()) {
+                when {
+                    CHILD_SAFETY_FALLBACK_REGEX.containsMatchIn(combinedMetadata) -> {
+                        return UploadModerationResult.Blocked(
+                            decision = UploadModerationDecision.BLOCKED_POLICY_VIOLATION,
+                            violationCategory = UploadViolationCategory.CHILD_SAFETY,
+                            reason = "Post-upload safety check detected a severe child safety policy violation. Video removed immediately.",
+                            confidence = 0.99,
+                            durationMs = durationMs
+                        )
+                    }
+                    SEXUAL_EXPLICIT_FALLBACK_REGEX.containsMatchIn(combinedMetadata) -> {
+                        return UploadModerationResult.Blocked(
+                            decision = UploadModerationDecision.BLOCKED_POLICY_VIOLATION,
+                            violationCategory = UploadViolationCategory.SEXUAL_EXPLICIT,
+                            reason = "Post-upload safety check detected sexually explicit or nudity content. Video removed immediately.",
+                            confidence = 0.97,
+                            durationMs = durationMs
+                        )
+                    }
+                    NEGATIVE_HARMFUL_FALLBACK_REGEX.containsMatchIn(combinedMetadata) -> {
+                        return UploadModerationResult.Blocked(
+                            decision = UploadModerationDecision.BLOCKED_POLICY_VIOLATION,
+                            violationCategory = UploadViolationCategory.NEGATIVE_HARMFUL,
+                            reason = "Post-upload safety check detected harmful or dangerous content. Video removed immediately.",
+                            confidence = 0.96,
+                            durationMs = durationMs
+                        )
+                    }
+                    COPYRIGHT_FALLBACK_REGEX.containsMatchIn(combinedMetadata) -> {
+                        return UploadModerationResult.Blocked(
+                            decision = UploadModerationDecision.COPYRIGHT_VIOLATION,
+                            violationCategory = UploadViolationCategory.COPYRIGHT,
+                            reason = "Post-upload copyright check detected pirated or unauthorized re-uploaded content. Video removed immediately.",
+                            confidence = 0.95,
+                            durationMs = durationMs
+                        )
+                    }
+                }
+            }
+
+            if (!duplicateTitle.isNullOrBlank() || !duplicateFile.isNullOrBlank()) {
+                val matchDetail = when {
+                    !duplicateTitle.isNullOrBlank() -> "Duplicate re-upload detected matching existing Vizmo title \"$duplicateTitle\"."
+                    else -> "Duplicate re-upload detected matching existing Vizmo file \"$duplicateFile\"."
+                }
+                return UploadModerationResult.Blocked(
+                    decision = UploadModerationDecision.COPYRIGHT_VIOLATION,
+                    violationCategory = UploadViolationCategory.COPYRIGHT,
+                    reason = matchDetail,
+                    confidence = 0.95,
+                    durationMs = durationMs
+                )
+            }
+            return UploadModerationResult.Error(
+                message = message,
+                durationMs = durationMs,
+                isAppCheckOrServiceUnavailable = isServiceUnavailable
+            )
+        }
+
         fun buildUploadModerationPrompt(
             request: UploadModerationRequest,
             duplicateTitleHint: String? = null,

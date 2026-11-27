@@ -251,9 +251,9 @@ fun VideoCard(
                     }
                 }
 
-                // Top-left Promoted & category / HDR badges
+                // Top-left Promoted, Paid Partnership & category / HDR badges
                 val isPromoted = video.isActivelyBoosted()
-                if (isPromoted || (!video.subtitleBadge.isNullOrBlank() && !video.isLive)) {
+                if (isPromoted || video.isPaidPartnership || (!video.subtitleBadge.isNullOrBlank() && !video.isLive)) {
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopStart)
@@ -263,6 +263,13 @@ fun VideoCard(
                     ) {
                         if (isPromoted) {
                             PromotedBadge(compact = isGridCard)
+                        }
+                        if (video.isPaidPartnership) {
+                            PaidPartnershipBadge(
+                                sponsorBrandName = video.sponsorBrandName,
+                                compact = isGridCard,
+                                onDarkSurface = true
+                            )
                         }
                         if (!video.subtitleBadge.isNullOrBlank() && !video.isLive) {
                             Box(

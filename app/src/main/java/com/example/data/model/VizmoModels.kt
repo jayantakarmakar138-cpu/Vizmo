@@ -169,7 +169,9 @@ data class VideoItem(
     val testingAudienceProgress: Float = 0f,
     val isBoosted: Boolean = false,
     val boostExpiresAtMillis: Long = 0L,
-    val boostPackageId: String? = null
+    val boostPackageId: String? = null,
+    val isPaidPartnership: Boolean = false,
+    val sponsorBrandName: String? = null
 ) {
     val resolvedThumbnailUrl: String?
         get() = thumbnailUri
@@ -213,7 +215,9 @@ data class ShortItem(
     val testingAudienceProgress: Float = 0f,
     val isBoosted: Boolean = false,
     val boostExpiresAtMillis: Long = 0L,
-    val boostPackageId: String? = null
+    val boostPackageId: String? = null,
+    val isPaidPartnership: Boolean = false,
+    val sponsorBrandName: String? = null
 ) {
     val resolvedCoverUrl: String?
         get() = coverUri
@@ -238,6 +242,8 @@ sealed interface CreatorMediaItem {
     val location: String?
     val isBoosted: Boolean
     val boostExpiresAtMillis: Long
+    val isPaidPartnership: Boolean
+    val sponsorBrandName: String?
 
     fun isActivelyBoosted(nowMillis: Long = System.currentTimeMillis()): Boolean =
         isBoosted && boostExpiresAtMillis > nowMillis
@@ -257,6 +263,8 @@ sealed interface CreatorMediaItem {
         override val location: String? = video.location
         override val isBoosted: Boolean = video.isBoosted
         override val boostExpiresAtMillis: Long = video.boostExpiresAtMillis
+        override val isPaidPartnership: Boolean = video.isPaidPartnership
+        override val sponsorBrandName: String? = video.sponsorBrandName
     }
 
     data class ShortClip(
@@ -277,6 +285,8 @@ sealed interface CreatorMediaItem {
         override val location: String? = short.location
         override val isBoosted: Boolean = short.isBoosted
         override val boostExpiresAtMillis: Long = short.boostExpiresAtMillis
+        override val isPaidPartnership: Boolean = short.isPaidPartnership
+        override val sponsorBrandName: String? = short.sponsorBrandName
     }
 }
 

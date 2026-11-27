@@ -201,11 +201,18 @@ fun CreatorMediaListRow(
                     formatType = com.example.data.model.VideoFormatType.SHORTS
                 )
             }
-            if (isItemMonetized || onBoostClick != null) {
+            if (isItemMonetized || item.isPaidPartnership || onBoostClick != null) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (item.isPaidPartnership) {
+                        PaidPartnershipBadge(
+                            sponsorBrandName = item.sponsorBrandName,
+                            compact = true,
+                            onDarkSurface = false
+                        )
+                    }
                     if (isItemMonetized) {
                         MonetizationOnBadge(
                             tagId = "row_${item.id}",

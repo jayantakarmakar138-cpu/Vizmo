@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Handshake
 import androidx.compose.material.icons.filled.MonetizationOn
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ThumbUp
@@ -64,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.MonetizationEngine
+import com.example.data.model.BrandCollabValidator
 import com.example.data.model.Channel
 import com.example.data.model.ChannelMembershipRecord
 import com.example.data.model.CreatorMediaItem
@@ -110,6 +112,7 @@ fun CreatorChannelScreen(
     onShareChannel: () -> Unit = {},
     activeMembership: ChannelMembershipRecord? = null,
     onOpenMembershipSheet: () -> Unit = {},
+    onOpenBrandCollabSheet: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -443,6 +446,76 @@ fun CreatorChannelScreen(
                                     },
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         color = if (isMember || isOwnChannel) VizmoTextPrimary else Color.White,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                )
+                            }
+                        }
+                    }
+
+                    // Brand Collaboration / Sponsor button for Verified & Popular Creator Profiles (private phone stays hidden)
+                    if (!isOwnChannel && BrandCollabValidator.isEligibleForBrandCollab(channel)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .padding(bottom = 12.dp)
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(VizmoSurfaceElevated)
+                                .border(
+                                    width = 1.dp,
+                                    color = VizmoTextPrimary.copy(alpha = 0.22f),
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .clickable(onClick = onOpenBrandCollabSheet)
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .testTag("creator_channel_brand_collab_button"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Handshake,
+                                    contentDescription = "Brand Collab or Sponsor",
+                                    tint = VizmoOrange,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "Brand Collab / Sponsor",
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            color = VizmoTextPrimary,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "Send paid partnership brief · Private phone protected",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            color = VizmoTextSecondary,
+                                            fontSize = 11.sp
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(VizmoTextPrimary)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = "Sponsor",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = Color.White,
                                         fontWeight = FontWeight.Bold
                                     )
                                 )
