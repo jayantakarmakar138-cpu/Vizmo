@@ -88,8 +88,36 @@ data class CreatorPost(
     val timeAgo: String,
     val likesCount: Int,
     val commentsCount: Int,
-    val badgeLabel: String? = null
-)
+    val badgeLabel: String? = null,
+    val type: String = "text",
+    val imageUrl: String? = null,
+    val storagePath: String? = null,
+    val keywords: List<String> = emptyList(),
+    val linkedVideoId: String? = null,
+    val linkedVideoTitle: String? = null,
+    val linkedVideoThumbnailUrl: String? = null,
+    val linkedVideoDuration: String? = null,
+    val status: String = "public",
+    val moderationStatus: String = "CLEAN",
+    val moderationReason: String? = null,
+    val violationCategory: String? = null,
+    val creatorName: String = "",
+    val creatorHandle: String = "",
+    val creatorAvatarColorHex: Long = 0xFFFF6B1A,
+    val creatorAvatarPhotoUri: String? = null,
+    val createdAtMillis: Long = 0L
+) {
+    val isPhotoPost: Boolean
+        get() = type.equals("photo", ignoreCase = true) && !imageUrl.isNullOrBlank()
+
+    val isPubliclyDiscoverable: Boolean
+        get() = status.equals("public", ignoreCase = true) &&
+            !moderationStatus.equals("FLAGGED", ignoreCase = true)
+
+    val isFlaggedUnlisted: Boolean
+        get() = status.equals("unlisted", ignoreCase = true) ||
+            moderationStatus.equals("FLAGGED", ignoreCase = true)
+}
 
 data class Channel(
     val id: String,
@@ -171,11 +199,49 @@ data class VideoItem(
     val boostExpiresAtMillis: Long = 0L,
     val boostPackageId: String? = null,
     val isPaidPartnership: Boolean = false,
-    val sponsorBrandName: String? = null
+    val sponsorBrandName: String? = null,
+    val tags: List<String> = emptyList(),
+    val titleLowercase: String = "",
+    val videoHash: String? = null,
+    val contentFingerprint: String? = null,
+    val status: String = "public",
+    val isPublic: Boolean = true,
+    val moderationStatus: String = "CLEAN",
+    val moderationReason: String? = null,
+    val violationCategory: String? = null,
+    val correctionDeadlineAtMillis: Long = 0L,
+    val strikeLocked: Boolean = false,
+    val appealNote: String? = null,
+    val audioMutedTrimmed: Boolean = false,
+    val isLiveReplay: Boolean = false,
+    val liveEndedAtMillis: Long = 0L,
+    val expiresAtMillis: Long = 0L,
+    val liveReplayExpired: Boolean = false,
+    val storagePath: String? = null
 ) {
     val resolvedThumbnailUrl: String?
         get() = thumbnailUri
             ?: youtubeVideoId?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
+
+    fun isExpiredLiveReplay(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        com.example.data.VizmoSearchHelper.isLiveReplayExpired(
+            isLiveReplay = isLiveReplay,
+            expiresAtMillis = expiresAtMillis,
+            liveReplayExpired = liveReplayExpired,
+            nowMillis = nowMillis
+        )
+
+    val isPubliclyDiscoverable: Boolean
+        get() = isPublic &&
+            !isExpiredLiveReplay() &&
+            !status.equals("unlisted", ignoreCase = true) &&
+            !moderationStatus.equals("FLAGGED", ignoreCase = true) &&
+            !moderationStatus.equals("STRIKE_LOCKED", ignoreCase = true)
+
+    val isFlaggedForCorrection: Boolean
+        get() = moderationStatus.equals("FLAGGED", ignoreCase = true) ||
+            moderationStatus.equals("STRIKE_LOCKED", ignoreCase = true) ||
+            status.equals("unlisted", ignoreCase = true)
 
     fun isActivelyBoosted(nowMillis: Long = System.currentTimeMillis()): Boolean =
         isBoosted && boostExpiresAtMillis > nowMillis
@@ -217,11 +283,35 @@ data class ShortItem(
     val boostExpiresAtMillis: Long = 0L,
     val boostPackageId: String? = null,
     val isPaidPartnership: Boolean = false,
-    val sponsorBrandName: String? = null
+    val sponsorBrandName: String? = null,
+    val tags: List<String> = emptyList(),
+    val titleLowercase: String = "",
+    val videoHash: String? = null,
+    val contentFingerprint: String? = null,
+    val status: String = "public",
+    val isPublic: Boolean = true,
+    val moderationStatus: String = "CLEAN",
+    val moderationReason: String? = null,
+    val violationCategory: String? = null,
+    val correctionDeadlineAtMillis: Long = 0L,
+    val strikeLocked: Boolean = false,
+    val appealNote: String? = null,
+    val audioMutedTrimmed: Boolean = false
 ) {
     val resolvedCoverUrl: String?
         get() = coverUri
             ?: youtubeVideoId?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
+
+    val isPubliclyDiscoverable: Boolean
+        get() = isPublic &&
+            !status.equals("unlisted", ignoreCase = true) &&
+            !moderationStatus.equals("FLAGGED", ignoreCase = true) &&
+            !moderationStatus.equals("STRIKE_LOCKED", ignoreCase = true)
+
+    val isFlaggedForCorrection: Boolean
+        get() = moderationStatus.equals("FLAGGED", ignoreCase = true) ||
+            moderationStatus.equals("STRIKE_LOCKED", ignoreCase = true) ||
+            status.equals("unlisted", ignoreCase = true)
 
     fun isActivelyBoosted(nowMillis: Long = System.currentTimeMillis()): Boolean =
         isBoosted && boostExpiresAtMillis > nowMillis
@@ -229,7 +319,9 @@ data class ShortItem(
 
 sealed interface CreatorMediaItem {
     val id: String
+    val rawMediaId: String
     val title: String
+    val description: String
     val createdAtMillis: Long
     val timeAgoLabel: String
     val viewCount: Long
@@ -239,18 +331,49 @@ sealed interface CreatorMediaItem {
     val isLive: Boolean
     val uploadCategoryLabel: String?
     val keywords: List<String>
+    val tags: List<String>
     val location: String?
     val isBoosted: Boolean
     val boostExpiresAtMillis: Long
     val isPaidPartnership: Boolean
     val sponsorBrandName: String?
+    val isPublic: Boolean
+    val status: String
+    val moderationStatus: String
+    val moderationReason: String?
+    val violationCategory: String?
+    val correctionDeadlineAtMillis: Long
+    val strikeLocked: Boolean
+    val appealNote: String?
+    val audioMutedTrimmed: Boolean
+    val isLiveReplay: Boolean
+    val liveEndedAtMillis: Long
+    val expiresAtMillis: Long
+    val liveReplayExpired: Boolean
+    val videoUrl: String
+    val fallbackStreamUrl: String
+
+    val isFlaggedForCorrection: Boolean
+        get() = moderationStatus.equals("FLAGGED", ignoreCase = true) ||
+            moderationStatus.equals("STRIKE_LOCKED", ignoreCase = true) ||
+            status.equals("unlisted", ignoreCase = true)
+
+    fun isExpiredLiveReplay(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        com.example.data.VizmoSearchHelper.isLiveReplayExpired(
+            isLiveReplay = isLiveReplay,
+            expiresAtMillis = expiresAtMillis,
+            liveReplayExpired = liveReplayExpired,
+            nowMillis = nowMillis
+        )
 
     fun isActivelyBoosted(nowMillis: Long = System.currentTimeMillis()): Boolean =
         isBoosted && boostExpiresAtMillis > nowMillis
 
     data class LongVideo(val video: VideoItem) : CreatorMediaItem {
         override val id: String = "long_${video.id}"
+        override val rawMediaId: String = video.id
         override val title: String = video.title
+        override val description: String = video.description
         override val createdAtMillis: Long = video.createdAtMillis
         override val timeAgoLabel: String = video.timeAgoLabel
         override val viewCount: Long = video.viewCount
@@ -260,11 +383,27 @@ sealed interface CreatorMediaItem {
         override val isLive: Boolean = video.isLive
         override val uploadCategoryLabel: String? = video.uploadCategoryLabel
         override val keywords: List<String> = video.keywords
+        override val tags: List<String> = video.tags
         override val location: String? = video.location
         override val isBoosted: Boolean = video.isBoosted
         override val boostExpiresAtMillis: Long = video.boostExpiresAtMillis
         override val isPaidPartnership: Boolean = video.isPaidPartnership
         override val sponsorBrandName: String? = video.sponsorBrandName
+        override val isPublic: Boolean = video.isPublic
+        override val status: String = video.status
+        override val moderationStatus: String = video.moderationStatus
+        override val moderationReason: String? = video.moderationReason
+        override val violationCategory: String? = video.violationCategory
+        override val correctionDeadlineAtMillis: Long = video.correctionDeadlineAtMillis
+        override val strikeLocked: Boolean = video.strikeLocked
+        override val appealNote: String? = video.appealNote
+        override val audioMutedTrimmed: Boolean = video.audioMutedTrimmed
+        override val isLiveReplay: Boolean = video.isLiveReplay
+        override val liveEndedAtMillis: Long = video.liveEndedAtMillis
+        override val expiresAtMillis: Long = video.expiresAtMillis
+        override val liveReplayExpired: Boolean = video.liveReplayExpired
+        override val videoUrl: String = video.videoUrl
+        override val fallbackStreamUrl: String = video.fallbackStreamUrl
     }
 
     data class ShortClip(
@@ -272,7 +411,9 @@ sealed interface CreatorMediaItem {
         val formattedViewsLabel: String
     ) : CreatorMediaItem {
         override val id: String = "short_${short.id}"
+        override val rawMediaId: String = short.id
         override val title: String = short.title
+        override val description: String = short.caption
         override val createdAtMillis: Long = short.createdAtMillis
         override val timeAgoLabel: String = short.timeAgoLabel
         override val viewCount: Long = short.viewCount
@@ -282,11 +423,27 @@ sealed interface CreatorMediaItem {
         override val isLive: Boolean = false
         override val uploadCategoryLabel: String? = short.uploadCategoryLabel
         override val keywords: List<String> = short.keywords
+        override val tags: List<String> = short.tags
         override val location: String? = short.location
         override val isBoosted: Boolean = short.isBoosted
         override val boostExpiresAtMillis: Long = short.boostExpiresAtMillis
         override val isPaidPartnership: Boolean = short.isPaidPartnership
         override val sponsorBrandName: String? = short.sponsorBrandName
+        override val isPublic: Boolean = short.isPublic
+        override val status: String = short.status
+        override val moderationStatus: String = short.moderationStatus
+        override val moderationReason: String? = short.moderationReason
+        override val violationCategory: String? = short.violationCategory
+        override val correctionDeadlineAtMillis: Long = short.correctionDeadlineAtMillis
+        override val strikeLocked: Boolean = short.strikeLocked
+        override val appealNote: String? = short.appealNote
+        override val audioMutedTrimmed: Boolean = short.audioMutedTrimmed
+        override val isLiveReplay: Boolean = false
+        override val liveEndedAtMillis: Long = 0L
+        override val expiresAtMillis: Long = 0L
+        override val liveReplayExpired: Boolean = false
+        override val videoUrl: String = short.videoUrl
+        override val fallbackStreamUrl: String = short.fallbackStreamUrl
     }
 }
 

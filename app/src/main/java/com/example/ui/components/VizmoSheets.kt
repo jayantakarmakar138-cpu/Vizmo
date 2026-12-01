@@ -262,12 +262,14 @@ fun CreateContentBottomSheet(
 
     val commitTagInput: () -> Unit = {
         val parsed = tagInput.split(",", "\n")
-            .map { it.trim().removePrefix("#") }
+            .map { it.trim().removePrefix("#").take(60) }
             .filter { it.isNotBlank() }
         if (parsed.any { containsDisallowedUrl(it) }) {
-            validationError = "External URLs cannot be added as tags."
+            validationError = "External URLs cannot be added as keywords."
         } else if (parsed.isNotEmpty()) {
-            addedTags = (addedTags + parsed).distinctBy { it.lowercase() }.take(25)
+            addedTags = (addedTags + parsed)
+                .distinctBy { com.example.data.VizmoSearchHelper.normalizeUnicode(it) }
+                .take(40)
             tagInput = ""
             validationError = null
         }
@@ -688,19 +690,19 @@ fun CreateContentBottomSheet(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // 6. Dedicated Tags & Keywords Input Field
+                    // 6. Dedicated Tags & Keywords Input Field (English & Bengali / Unicode)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Tags & Keywords (${addedTags.size}/25)",
+                            text = "Search Keywords / Tags (সার্চ কিওয়ার্ড) (${addedTags.size}/40)",
                             style = MaterialTheme.typography.labelLarge,
                             color = VizmoTextSecondary
                         )
                         Text(
-                            text = "Boosts Vizmo search ranking",
+                            text = "Ranks in English & বাংলা search",
                             style = MaterialTheme.typography.labelSmall,
                             color = VizmoOrange
                         )
@@ -718,27 +720,27 @@ fun CreateContentBottomSheet(
                                 if (incoming.contains(',')) {
                                     val segments = incoming.split(',')
                                     val complete = segments.dropLast(1)
-                                        .map { it.trim().removePrefix("#") }
+                                        .map { it.trim().removePrefix("#").take(60) }
                                         .filter { it.isNotBlank() }
                                     if (complete.any { containsDisallowedUrl(it) }) {
-                                        validationError = "External URLs cannot be added as tags."
+                                        validationError = "External URLs cannot be added as keywords."
                                     } else if (complete.isNotEmpty()) {
                                         addedTags = (addedTags + complete)
-                                            .distinctBy { it.lowercase() }
-                                            .take(25)
+                                            .distinctBy { com.example.data.VizmoSearchHelper.normalizeUnicode(it) }
+                                            .take(40)
                                     }
-                                    tagInput = segments.last()
+                                    tagInput = segments.last().take(60)
                                 } else {
-                                    tagInput = incoming.take(40)
+                                    tagInput = incoming.take(60)
                                 }
                             },
-                            label = { Text("Add search tags") },
-                            placeholder = { Text("e.g. synth, tutorial, streetfood") },
+                            label = { Text("Add keywords / tags (comma separated)") },
+                            placeholder = { Text("e.g. chicken biryani, চিকেন বিরিয়ানি, recipe") },
                             singleLine = true,
                             leadingIcon = {
                                 Icon(
                                     imageVector = Icons.Filled.Tag,
-                                    contentDescription = "Search tags",
+                                    contentDescription = "Search keywords and tags",
                                     tint = VizmoOrange
                                 )
                             },
@@ -917,11 +919,11 @@ fun CreateContentBottomSheet(
                     Button(
                         onClick = {
                             val pendingTags = tagInput.split(",", "\n")
-                                .map { it.trim().removePrefix("#") }
+                                .map { it.trim().removePrefix("#").take(60) }
                                 .filter { it.isNotBlank() }
                             val finalTags = (addedTags + pendingTags)
-                                .distinctBy { it.lowercase() }
-                                .take(25)
+                                .distinctBy { com.example.data.VizmoSearchHelper.normalizeUnicode(it) }
+                                .take(40)
 
                             val hasUrl = containsDisallowedUrl(title) ||
                                 containsDisallowedUrl(description) ||
@@ -1432,6 +1434,8 @@ fun VideoOptionsBottomSheet(
     onToggleSubscribe: () -> Unit,
     onShare: () -> Unit,
     onDownload: () -> Unit,
+    onEditSeo: (() -> Unit)? = null,
+    onFixFlagged: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
@@ -1475,13 +1479,22 @@ fun VideoOptionsBottomSheet(
                     }
                 )
             }
+            val isOwnLiveReplay = isOwnUpload && video.isLiveReplay && !video.isLive && !video.isExpiredLiveReplay()
+            val downloadLabel = if (isOwnLiveReplay) {
+                val remaining = com.example.data.VizmoSearchHelper.formatLiveReplayTimeRemaining(video.expiresAtMillis)
+                "Download Live Video (ডাউনলোড করুন) · $remaining"
+            } else {
+                "Download video"
+            }
             OptionMenuItem(
                 icon = Icons.Filled.DownloadForOffline,
-                label = "Download video",
+                label = downloadLabel,
+                tint = if (isOwnLiveReplay) VizmoOrange else VizmoTextPrimary,
                 onClick = {
                     onDownload()
                     onDismiss()
-                }
+                },
+                modifier = if (isOwnLiveReplay) Modifier.testTag("options_download_live_replay") else Modifier
             )
             OptionMenuItem(
                 icon = Icons.Filled.Share,
@@ -1491,6 +1504,32 @@ fun VideoOptionsBottomSheet(
                     onDismiss()
                 }
             )
+            if (isOwnUpload && video.isFlaggedForCorrection && onFixFlagged != null) {
+                HorizontalDivider(thickness = 0.5.dp, color = VizmoDivider)
+                OptionMenuItem(
+                    icon = Icons.Filled.Edit,
+                    label = "Fix / Edit & Re-submit (সংশোধন করুন)",
+                    tint = VizmoOrange,
+                    onClick = {
+                        onDismiss()
+                        onFixFlagged()
+                    },
+                    modifier = Modifier.testTag("options_fix_flagged_video")
+                )
+            }
+            if (isOwnUpload && onEditSeo != null) {
+                HorizontalDivider(thickness = 0.5.dp, color = VizmoDivider)
+                OptionMenuItem(
+                    icon = Icons.Filled.Tag,
+                    label = "Edit Search Keywords & SEO (সার্চ কিওয়ার্ড)",
+                    tint = VizmoOrange,
+                    onClick = {
+                        onDismiss()
+                        onEditSeo()
+                    },
+                    modifier = Modifier.testTag("options_edit_video_seo")
+                )
+            }
             if (isOwnUpload && onDelete != null) {
                 HorizontalDivider(thickness = 0.5.dp, color = VizmoDivider)
                 OptionMenuItem(

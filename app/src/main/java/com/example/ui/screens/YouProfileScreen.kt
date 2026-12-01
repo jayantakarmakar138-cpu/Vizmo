@@ -87,7 +87,9 @@ import com.example.data.model.UserProfile
 import com.example.data.model.VideoItem
 import com.example.ui.components.ChannelAvatar
 import com.example.ui.components.CreatorBrandCollabsStudioCard
+import com.example.ui.components.CreatorLiveReplayRetentionCard
 import com.example.ui.components.CreatorMediaListRow
+import com.example.ui.components.CreatorModerationActionCard
 import com.example.ui.components.MonetizationOnBadge
 import com.example.ui.components.SubscriptionsManageBottomSheet
 import com.example.ui.components.VideoThumbnailArtwork
@@ -145,6 +147,9 @@ fun YouProfileScreen(
     onRequestPayout: () -> Unit = {},
     onSignOutClick: () -> Unit = {},
     onEditThumbnailClick: (CreatorMediaItem) -> Unit = {},
+    onEditSeoClick: (CreatorMediaItem) -> Unit = {},
+    onFixFlaggedClick: (CreatorMediaItem) -> Unit = {},
+    flaggedOwnerMedia: List<CreatorMediaItem> = emptyList(),
     onBoostClick: (CreatorMediaItem) -> Unit = {},
     onDeleteClick: (CreatorMediaItem) -> Unit = {},
     onShareMyChannel: () -> Unit = {},
@@ -153,6 +158,10 @@ fun YouProfileScreen(
     updatingBrandCollabId: String? = null,
     onAcceptBrandCollab: (String) -> Unit = {},
     onDeclineBrandCollab: (String) -> Unit = {},
+    activeOwnerLiveReplays: List<CreatorMediaItem> = emptyList(),
+    downloadingLiveReplayIds: Set<String> = emptySet(),
+    downloadedLiveReplayIds: Set<String> = emptySet(),
+    onDownloadLiveReplayClick: (CreatorMediaItem) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedDashboardTab by remember { mutableStateOf(YouDashboardTab.PROFILE_LIBRARY) }
@@ -631,6 +640,32 @@ fun YouProfileScreen(
                 }
             }
 
+            if (flaggedOwnerMedia.isNotEmpty()) {
+                item(key = "creator_moderation_action_section") {
+                    Box(modifier = Modifier.widthIn(max = 860.dp)) {
+                        CreatorModerationActionCard(
+                            flaggedMedia = flaggedOwnerMedia,
+                            onFixClick = onFixFlaggedClick,
+                            onDeleteClick = onDeleteClick
+                        )
+                    }
+                }
+            }
+
+            if (activeOwnerLiveReplays.isNotEmpty()) {
+                item(key = "creator_live_replay_retention_section") {
+                    Box(modifier = Modifier.widthIn(max = 860.dp)) {
+                        CreatorLiveReplayRetentionCard(
+                            liveReplays = activeOwnerLiveReplays,
+                            downloadingIds = downloadingLiveReplayIds,
+                            downloadedIds = downloadedLiveReplayIds,
+                            onDownloadClick = onDownloadLiveReplayClick,
+                            onRepostClick = onCreateClick
+                        )
+                    }
+                }
+            }
+
         // Creator Videos & Shorts Chronological Feed (YouTube Channel Layout)
         if (userProfile.isCreatorChannelCreated || userUploadedTimeline.isNotEmpty()) {
             item(key = "user_uploads_header") {
@@ -741,8 +776,13 @@ fun YouProfileScreen(
                             onShortClick = onShortClick,
                             onOptionsClick = onOptionsClick,
                             onEditThumbnailClick = onEditThumbnailClick,
+                            onEditSeoClick = onEditSeoClick,
+                            onFixFlaggedClick = onFixFlaggedClick,
                             onBoostClick = onBoostClick,
-                            onDeleteClick = onDeleteClick
+                            onDeleteClick = onDeleteClick,
+                            isDownloadingLiveReplay = downloadingLiveReplayIds.contains(mediaItem.rawMediaId),
+                            isLiveReplayDownloaded = downloadedLiveReplayIds.contains(mediaItem.rawMediaId),
+                            onDownloadLiveReplayClick = onDownloadLiveReplayClick
                         )
                     }
                 }

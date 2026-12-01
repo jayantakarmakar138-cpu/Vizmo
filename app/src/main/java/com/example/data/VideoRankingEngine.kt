@@ -596,19 +596,38 @@ object VideoRankingEngine {
         userCategoryInterests: Map<String, Int> = emptyMap(),
         nowMillis: Long = System.currentTimeMillis()
     ): List<VideoItem> {
-        if (tokens.isEmpty()) {
+        val normalizedTokens = tokens.map { VizmoSearchHelper.normalizeUnicode(it) }.filter { it.isNotBlank() }
+        if (normalizedTokens.isEmpty()) {
             return rankHomeOrCategoryFeed(matchedVideos, VideoCategory.ALL, userCategoryInterests, nowMillis)
         }
+        val fullPhrase = normalizedTokens.joinToString(" ")
         return matchedVideos.sortedByDescending { video ->
-            val lowerKeywords = video.keywords.map { it.lowercase() }
-            val lowerTitle = video.title.lowercase()
-            val lowerLocation = video.location?.lowercase().orEmpty()
-            val keywordScore = tokens.sumOf { token ->
+            val lowerTags = video.tags.map { VizmoSearchHelper.normalizeUnicode(it) }
+            val lowerKeywords = (lowerTags + video.keywords.map { VizmoSearchHelper.normalizeUnicode(it) }).distinct()
+            val lowerTitle = video.titleLowercase.takeIf { it.isNotBlank() }
+                ?.let { VizmoSearchHelper.normalizeUnicode(it) }
+                ?: VizmoSearchHelper.normalizeUnicode(video.title)
+            val lowerDescription = VizmoSearchHelper.normalizeUnicode(video.description)
+            val lowerCreator = VizmoSearchHelper.normalizeUnicode("${video.channel.name} ${video.channel.handle}")
+            val lowerLocation = VizmoSearchHelper.normalizeUnicode(video.location.orEmpty())
+
+            var keywordScore = 0.0
+            if (normalizedTokens.size > 1) {
+                if (lowerTags.any { it == fullPhrase }) keywordScore += 32.0
+                if (lowerTitle.contains(fullPhrase)) keywordScore += 26.0
+                if (lowerKeywords.any { it == fullPhrase || it.contains(fullPhrase) }) keywordScore += 22.0
+                if (lowerDescription.contains(fullPhrase)) keywordScore += 10.0
+            }
+            keywordScore += normalizedTokens.sumOf { token ->
                 var score = 0.0
-                if (lowerKeywords.any { it == token }) score += 16.0
-                else if (lowerKeywords.any { it.contains(token) }) score += 8.0
-                if (lowerTitle.contains(token)) score += 12.0
-                if (lowerLocation.contains(token)) score += 6.0
+                if (lowerTags.any { it == token }) score += 26.0
+                else if (lowerTags.any { it.contains(token) }) score += 16.0
+                if (lowerKeywords.any { it == token }) score += 18.0
+                else if (lowerKeywords.any { it.contains(token) }) score += 10.0
+                if (lowerTitle.contains(token)) score += 16.0
+                if (lowerDescription.contains(token)) score += 7.0
+                if (lowerCreator.contains(token)) score += 6.0
+                if (lowerLocation.contains(token)) score += 5.0
                 score
             }
             val tierBonus = when (video.distributionTier) {

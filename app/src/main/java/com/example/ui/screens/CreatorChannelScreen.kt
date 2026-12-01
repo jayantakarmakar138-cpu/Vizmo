@@ -113,6 +113,9 @@ fun CreatorChannelScreen(
     activeMembership: ChannelMembershipRecord? = null,
     onOpenMembershipSheet: () -> Unit = {},
     onOpenBrandCollabSheet: () -> Unit = {},
+    downloadingLiveReplayIds: Set<String> = emptySet(),
+    downloadedLiveReplayIds: Set<String> = emptySet(),
+    onDownloadLiveReplayClick: ((CreatorMediaItem) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -604,7 +607,10 @@ fun CreatorChannelScreen(
                                     onOptionsClick = onOptionsClick,
                                     onEditThumbnailClick = if (isOwnChannel) onEditThumbnailClick else null,
                                     onBoostClick = if (isOwnChannel) onBoostClick else null,
-                                    onDeleteClick = if (isOwnChannel) onDeleteClick else null
+                                    onDeleteClick = if (isOwnChannel) onDeleteClick else null,
+                                    isDownloadingLiveReplay = downloadingLiveReplayIds.contains(mediaItem.rawMediaId),
+                                    isLiveReplayDownloaded = downloadedLiveReplayIds.contains(mediaItem.rawMediaId),
+                                    onDownloadLiveReplayClick = if (isOwnChannel) onDownloadLiveReplayClick else null
                                 )
                             }
                         }
@@ -626,7 +632,10 @@ fun CreatorChannelScreen(
                                     onOptionsClick = onOptionsClick,
                                     onEditThumbnailClick = if (isOwnChannel) onEditThumbnailClick else null,
                                     onBoostClick = if (isOwnChannel) onBoostClick else null,
-                                    onDeleteClick = if (isOwnChannel) onDeleteClick else null
+                                    onDeleteClick = if (isOwnChannel) onDeleteClick else null,
+                                    isDownloadingLiveReplay = downloadingLiveReplayIds.contains(video.id),
+                                    isLiveReplayDownloaded = downloadedLiveReplayIds.contains(video.id),
+                                    onDownloadLiveReplayClick = if (isOwnChannel) onDownloadLiveReplayClick else null
                                 )
                             }
                         }

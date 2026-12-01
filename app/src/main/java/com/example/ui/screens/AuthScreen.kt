@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -81,20 +82,21 @@ fun AuthScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            // Crisp Solid White (#FFFFFF) Rounded Logo Container behind Orange-and-Black Vizmo Logo
+            // Crisp Solid White (#FFFFFF) Rounded Logo Container behind official Vizmo eye icon
             Box(
                 modifier = Modifier
-                    .size(104.dp)
+                    .size(112.dp)
                     .shadow(
-                        elevation = 6.dp,
-                        shape = RoundedCornerShape(26.dp),
-                        ambientColor = Color.Black.copy(alpha = 0.12f),
+                        elevation = 8.dp,
+                        shape = RoundedCornerShape(28.dp),
+                        ambientColor = Color.Black.copy(alpha = 0.10f),
                         spotColor = VizmoOrange.copy(alpha = 0.16f)
                     )
-                    .clip(RoundedCornerShape(26.dp))
+                    .clip(RoundedCornerShape(28.dp))
                     .background(Color.White)
-                    .border(1.dp, VizmoDivider, RoundedCornerShape(26.dp))
-                    .padding(10.dp),
+                    .border(1.dp, VizmoDivider, RoundedCornerShape(28.dp))
+                    .padding(10.dp)
+                    .testTag("auth_brand_logo"),
                 contentAlignment = Alignment.Center
             ) {
                 Image(
@@ -107,11 +109,12 @@ fun AuthScreen(
 
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    text = "Vizmo",
+                    text = stringResource(id = R.string.app_name),
                     fontFamily = OutfitFontFamily,
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 34.sp,
-                    color = VizmoTextPrimary
+                    color = VizmoTextPrimary,
+                    modifier = Modifier.testTag("auth_brand_name")
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(

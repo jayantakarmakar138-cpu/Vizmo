@@ -135,6 +135,9 @@ fun ShortsScreen(
     currentUserId: String = "",
     onBoostShortClick: ((ShortItem) -> Unit)? = null,
     onDeleteShortClick: ((ShortItem) -> Unit)? = null,
+    isLoadingMoreShorts: Boolean = false,
+    hasMoreShorts: Boolean = false,
+    onLoadMoreShorts: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (shorts.isEmpty()) {
@@ -164,6 +167,14 @@ fun ShortsScreen(
                 pagerState.scrollToPage(targetIdx)
             }
             onInitialShortConsumed()
+        }
+    }
+
+    LaunchedEffect(pagerState.currentPage, shorts.size, hasMoreShorts, isLoadingMoreShorts) {
+        if (hasMoreShorts && !isLoadingMoreShorts && shorts.isNotEmpty() &&
+            pagerState.currentPage >= (shorts.size - 2).coerceAtLeast(0)
+        ) {
+            onLoadMoreShorts()
         }
     }
 

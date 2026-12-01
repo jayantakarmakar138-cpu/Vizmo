@@ -54,6 +54,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -202,8 +203,8 @@ fun VizmoTopBar(
                                 .shadow(
                                     elevation = 2.dp,
                                     shape = RoundedCornerShape(11.dp),
-                                    ambientColor = Color.Black.copy(alpha = 0.14f),
-                                    spotColor = Color.Black.copy(alpha = 0.14f)
+                                    ambientColor = Color.Black.copy(alpha = 0.12f),
+                                    spotColor = Color.Black.copy(alpha = 0.12f)
                                 )
                                 .clip(RoundedCornerShape(11.dp))
                                 .background(Color.White)
@@ -220,7 +221,7 @@ fun VizmoTopBar(
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Vizmo",
+                            text = stringResource(id = R.string.app_name),
                             fontFamily = OutfitFontFamily,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 23.sp,

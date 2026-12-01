@@ -22,11 +22,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.GppMaybe
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Tag
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,8 +69,13 @@ fun CreatorMediaListRow(
     onShortClick: (ShortItem) -> Unit,
     onOptionsClick: (VideoItem) -> Unit,
     onEditThumbnailClick: ((CreatorMediaItem) -> Unit)? = null,
+    onEditSeoClick: ((CreatorMediaItem) -> Unit)? = null,
+    onFixFlaggedClick: ((CreatorMediaItem) -> Unit)? = null,
     onBoostClick: ((CreatorMediaItem) -> Unit)? = null,
     onDeleteClick: ((CreatorMediaItem) -> Unit)? = null,
+    isDownloadingLiveReplay: Boolean = false,
+    isLiveReplayDownloaded: Boolean = false,
+    onDownloadLiveReplayClick: ((CreatorMediaItem) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -105,7 +118,60 @@ fun CreatorMediaListRow(
                 }
             }
 
-            if (item.isActivelyBoosted()) {
+            if (item.isFlaggedForCorrection) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(VizmoLiveRed)
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.GppMaybe,
+                        contentDescription = "Unlisted policy flag",
+                        tint = Color.White,
+                        modifier = Modifier.size(10.dp)
+                    )
+                    Text(
+                        text = "UNLISTED",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 9.sp
+                        )
+                    )
+                }
+            } else if (item.isLiveReplay && !item.isLive && !item.isExpiredLiveReplay()) {
+                val countdown = com.example.data.VizmoSearchHelper.formatLiveReplayTimeRemaining(item.expiresAtMillis)
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(VizmoOrange)
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Schedule,
+                        contentDescription = "Live replay expiry countdown",
+                        tint = Color.White,
+                        modifier = Modifier.size(10.dp)
+                    )
+                    Text(
+                        text = "REPLAY · $countdown",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 9.sp
+                        )
+                    )
+                }
+            } else if (item.isActivelyBoosted()) {
                 PromotedBadge(
                     compact = true,
                     modifier = Modifier
@@ -201,10 +267,136 @@ fun CreatorMediaListRow(
                     formatType = com.example.data.model.VideoFormatType.SHORTS
                 )
             }
-            if (isItemMonetized || item.isPaidPartnership || onBoostClick != null) {
+            if (item.isFlaggedForCorrection) {
+                val countdown = if (item.strikeLocked) {
+                    "Strike Locked"
+                } else {
+                    com.example.data.VizmoSearchHelper.formatCorrectionTimeRemaining(item.correctionDeadlineAtMillis)
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Unlisted · $countdown",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = VizmoLiveRed,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (onFixFlaggedClick != null) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(VizmoOrange)
+                                .clickable { onFixFlaggedClick(item) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("row_fix_flagged_${item.rawMediaId}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Build,
+                                contentDescription = "Fix flagged upload",
+                                tint = Color.White,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = "Fix / সংশোধন",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (item.isLiveReplay && !item.isLive && !item.isExpiredLiveReplay()) {
+                val replayCountdown = com.example.data.VizmoSearchHelper.formatLiveReplayTimeRemaining(item.expiresAtMillis)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(VizmoOrange.copy(alpha = 0.08f))
+                        .border(0.75.dp, VizmoOrange.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Auto-deletes in $replayCountdown · Live replays are automatically deleted after 7 days. Download now to save or re-post.",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = VizmoTextPrimary,
+                            fontSize = 10.sp,
+                            lineHeight = 14.sp
+                        )
+                    )
+                    if (onDownloadLiveReplayClick != null) {
+                        Button(
+                            onClick = { onDownloadLiveReplayClick(item) },
+                            enabled = !isDownloadingLiveReplay,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = VizmoOrange,
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .testTag("download_live_replay_${item.rawMediaId}")
+                        ) {
+                            if (isDownloadingLiveReplay) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Downloading…",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (isLiveReplayDownloaded) Icons.Filled.CheckCircle else Icons.Filled.Download,
+                                    contentDescription = "Download Live Video",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = if (isLiveReplayDownloaded) {
+                                        "Downloaded ✓ (ডাউনলোড সম্পন্ন)"
+                                    } else {
+                                        "Download Live Video (ডাউনলোড করুন)"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (isItemMonetized || item.isPaidPartnership || onBoostClick != null || onEditSeoClick != null) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (item.isPaidPartnership) {
                         PaidPartnershipBadge(
@@ -219,12 +411,40 @@ fun CreatorMediaListRow(
                             compact = true
                         )
                     }
-                    if (onBoostClick != null) {
+                    if (onBoostClick != null && !item.isFlaggedForCorrection) {
                         BoostActionPill(
                             onClick = { onBoostClick(item) },
                             isCurrentlyBoosted = item.isActivelyBoosted(),
                             modifier = Modifier.testTag("boost_media_${item.id}")
                         )
+                    }
+                    if (onEditSeoClick != null) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(VizmoChipSurface)
+                                .border(0.75.dp, VizmoOrange.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                .clickable { onEditSeoClick(item) }
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                                .testTag("edit_seo_${item.rawMediaId}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Tag,
+                                contentDescription = "Edit search keywords and SEO",
+                                tint = VizmoOrange,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = "SEO / Tags",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = VizmoOrange,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 10.sp
+                                )
+                            )
+                        }
                     }
                 }
             }

@@ -217,18 +217,18 @@ service cloud.firestore {
     }
 
     function isValidVideo(data) {
-      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
-             data.creatorId is string && data.creatorId.size() >= 1 && data.creatorId.size() <= 128 &&
-             data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 80 &&
-             data.creatorHandle is string && data.creatorHandle.size() >= 1 && data.creatorHandle.size() <= 60 &&
+      return data.userId is string && data.userId.size() <= 128 &&
+             data.creatorId is string && data.creatorId.size() <= 128 &&
+             data.creatorName is string && data.creatorName.size() <= 80 &&
+             data.creatorHandle is string && data.creatorHandle.size() <= 60 &&
              data.creatorAvatarColorHex is int &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
              data.description is string && data.description.size() <= 2000 &&
              data.videoUrl is string && data.videoUrl.size() >= 1 && data.videoUrl.size() <= 1000 &&
              data.fallbackStreamUrl is string && data.fallbackStreamUrl.size() >= 1 && data.fallbackStreamUrl.size() <= 1000 &&
-             data.formatType is string && (data.formatType == 'LONG_FORMAT' || data.formatType == 'SHORTS') &&
+             data.formatType in ['LONG_FORMAT', 'SHORTS'] &&
              data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
-             data.visibility is string && (data.visibility == 'PUBLIC' || data.visibility == 'PRIVATE') &&
+             data.visibility in ['PUBLIC', 'PRIVATE', 'UNLISTED'] &&
              data.viewCount is int && data.viewCount >= 0 &&
              data.watchSeconds is int && data.watchSeconds >= 0 &&
              data.baseLikesCount is int && data.baseLikesCount >= 0 &&
@@ -241,12 +241,31 @@ service cloud.firestore {
              (!('uploadCategory' in data) || (data.uploadCategory is string && data.uploadCategory.size() <= 60)) &&
              (!('originalFileName' in data) || (data.originalFileName is string && data.originalFileName.size() <= 160)) &&
              (!('originalUpload' in data) || (data.originalUpload is bool && (!data.originalUpload || !('youtubeVideoId' in data)))) &&
-             (!('keywords' in data) || isValidBoundedStringList(data.keywords, 25)) &&
+             (!('keywords' in data) || isValidBoundedStringList(data.keywords, 40)) &&
+             (!('tags' in data) || isValidBoundedStringList(data.tags, 40)) &&
+             (!('titleLowercase' in data) || (data.titleLowercase is string && data.titleLowercase.size() <= 200)) &&
+             (!('searchableText' in data) || (data.searchableText is string && data.searchableText.size() <= 2500)) &&
+             (!('videoHash' in data) || (data.videoHash is string && data.videoHash.size() <= 128)) &&
+             (!('contentFingerprint' in data) || (data.contentFingerprint is string && data.contentFingerprint.size() <= 256)) &&
+             (!('status' in data) || data.status in ['public', 'unlisted']) &&
+             (!('isPublic' in data) || data.isPublic is bool) &&
+             (!('moderationStatus' in data) || data.moderationStatus in ['CLEAN', 'FLAGGED', 'UNDER_REVIEW', 'STRIKE_LOCKED']) &&
+             (!('moderationReason' in data) || (data.moderationReason is string && data.moderationReason.size() <= 500)) &&
+             (!('violationCategory' in data) || (data.violationCategory is string && data.violationCategory.size() <= 60)) &&
+             (!('correctionDeadlineAt' in data) || data.correctionDeadlineAt is timestamp || (data.correctionDeadlineAt is int && data.correctionDeadlineAt >= 0)) &&
+             (!('strikeLocked' in data) || data.strikeLocked is bool) &&
+             (!('appealNote' in data) || (data.appealNote is string && data.appealNote.size() <= 500)) &&
+             (!('audioMutedTrimmed' in data) || data.audioMutedTrimmed is bool) &&
              (!('isBoosted' in data) || data.isBoosted is bool) &&
              (!('boostExpiresAt' in data) || data.boostExpiresAt is timestamp || (data.boostExpiresAt is int && data.boostExpiresAt >= 0)) &&
              (!('boostPackageId' in data) || (data.boostPackageId is string && data.boostPackageId.size() <= 40)) &&
              (!('paidPartnership' in data) || data.paidPartnership is bool) &&
-             (!('sponsorBrandName' in data) || (data.sponsorBrandName is string && data.sponsorBrandName.size() <= 80));
+             (!('sponsorBrandName' in data) || (data.sponsorBrandName is string && data.sponsorBrandName.size() <= 80)) &&
+             (!('isLiveReplay' in data) || data.isLiveReplay is bool) &&
+             (!('liveEndedAt' in data) || data.liveEndedAt is timestamp || (data.liveEndedAt is int && data.liveEndedAt >= 0)) &&
+             (!('expiresAt' in data) || data.expiresAt is timestamp || (data.expiresAt is int && data.expiresAt >= 0)) &&
+             (!('liveReplayExpired' in data) || data.liveReplayExpired is bool) &&
+             (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 500));
     }
 
     function isValidUserDevice(data) {
@@ -272,7 +291,8 @@ service cloud.firestore {
                data.type == 'CHEER' ||
                data.type == 'MEMBERSHIP' ||
                data.type == 'BOOST' ||
-               data.type == 'BRAND_COLLAB'
+               data.type == 'BRAND_COLLAB' ||
+               data.type == 'POLICY_WARNING'
              ) &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
              data.message is string && data.message.size() <= 400 &&
@@ -327,25 +347,16 @@ service cloud.firestore {
     function isValidFlaggedComment(data) {
       return data.flagId is string && data.flagId.size() >= 1 && data.flagId.size() <= 128 &&
              data.videoId is string && data.videoId.size() >= 1 && data.videoId.size() <= 128 &&
-             data.mediaType is string && (data.mediaType == 'LONG_VIDEO' || data.mediaType == 'SHORT' || data.mediaType == 'LIVE_STREAM') &&
+             data.mediaType in ['LONG_VIDEO', 'SHORT', 'LIVE_STREAM'] &&
              data.authorUserId is string && data.authorUserId.size() >= 1 && data.authorUserId.size() <= 128 &&
              data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
              data.commentText is string && data.commentText.size() >= 1 && data.commentText.size() <= 1000 &&
-             data.violationCategory is string && (
-               data.violationCategory == 'ABUSIVE_LANGUAGE' ||
-               data.violationCategory == 'HARASSMENT' ||
-               data.violationCategory == 'THREAT_VIOLENCE' ||
-               data.violationCategory == 'HATE_SPEECH' ||
-               data.violationCategory == 'POLICY_VIOLATION'
-             ) &&
-             data.severity is string && (
-               data.severity == 'LOW' ||
-               data.severity == 'MEDIUM' ||
-               data.severity == 'HIGH' ||
-               data.severity == 'CRITICAL'
-             ) &&
+             data.violationCategory in ['ABUSIVE_LANGUAGE', 'HARASSMENT', 'THREAT_VIOLENCE', 'HATE_SPEECH', 'SPAM', 'POLICY_VIOLATION'] &&
+             data.severity in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'] &&
              data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 400 &&
-             data.status is string && (data.status == 'BLOCKED' || data.status == 'REVIEWED' || data.status == 'DISMISSED') &&
+             data.status in ['BLOCKED', 'REVIEWED', 'DISMISSED'] &&
+             (!('warningExpiresAt' in data) || data.warningExpiresAt is timestamp || (data.warningExpiresAt is int && data.warningExpiresAt >= 0)) &&
+             (!('userActionStatus' in data) || data.userActionStatus in ['WARNING_ISSUED', 'EDITED_RESUBMITTED', 'DISCARDED', 'STRIKE_APPLIED']) &&
              (!('reviewNotes' in data) || (data.reviewNotes is string && data.reviewNotes.size() <= 500)) &&
              (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 160));
     }
@@ -540,6 +551,44 @@ service cloud.firestore {
                data.status == 'DECLINED'
              ) &&
              (!('creatorResponseNote' in data) || (data.creatorResponseNote is string && data.creatorResponseNote.size() <= 400));
+    }
+
+    function isValidPhotoPost(data) {
+      return data.postId is string && data.postId.size() >= 1 && data.postId.size() <= 128 &&
+             data.type in ['photo', 'text'] &&
+             data.imageUrl is string && data.imageUrl.size() <= 1200 &&
+             (data.type != 'photo' || data.imageUrl.size() >= 1) &&
+             data.caption is string && data.caption.size() <= 2000 &&
+             data.creatorId is string && data.creatorId.size() >= 1 && data.creatorId.size() <= 128 &&
+             data.userId is string && data.userId == data.creatorId &&
+             data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 80 &&
+             data.creatorHandle is string && data.creatorHandle.size() >= 1 && data.creatorHandle.size() <= 60 &&
+             data.creatorAvatarColorHex is int &&
+             data.likesCount is int && data.likesCount >= 0 &&
+             data.commentsCount is int && data.commentsCount >= 0 &&
+             data.status in ['public', 'unlisted'] &&
+             (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 500)) &&
+             (!('keywords' in data) || isValidBoundedStringList(data.keywords, 40)) &&
+             (!('searchableText' in data) || (data.searchableText is string && data.searchableText.size() <= 2500)) &&
+             (!('linkedVideoId' in data) || (data.linkedVideoId is string && data.linkedVideoId.size() <= 128)) &&
+             (!('linkedVideoTitle' in data) || (data.linkedVideoTitle is string && data.linkedVideoTitle.size() <= 200)) &&
+             (!('linkedVideoThumbnailUrl' in data) || (data.linkedVideoThumbnailUrl is string && data.linkedVideoThumbnailUrl.size() <= 1000)) &&
+             (!('linkedVideoDuration' in data) || (data.linkedVideoDuration is string && data.linkedVideoDuration.size() <= 24)) &&
+             (!('creatorAvatarPhotoUri' in data) || (data.creatorAvatarPhotoUri is string && data.creatorAvatarPhotoUri.size() <= 1000)) &&
+             (!('moderationStatus' in data) || data.moderationStatus in ['CLEAN', 'FLAGGED', 'UNDER_REVIEW']) &&
+             (!('moderationReason' in data) || (data.moderationReason is string && data.moderationReason.size() <= 500)) &&
+             (!('violationCategory' in data) || (data.violationCategory is string && data.violationCategory.size() <= 60));
+    }
+
+    function isValidPostComment(data) {
+      return data.commentId is string && data.commentId.size() >= 1 && data.commentId.size() <= 128 &&
+             data.postId is string && data.postId.size() >= 1 && data.postId.size() <= 128 &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+             data.authorInitials is string && data.authorInitials.size() >= 1 && data.authorInitials.size() <= 4 &&
+             data.authorColorHex is int &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+             data.likesCount is int && data.likesCount >= 0;
     }
 
     // Vizmo Master administrator registry
@@ -1295,12 +1344,18 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'userId', 'creatorId', 'creatorName', 'creatorHandle',
-                         'creatorAvatarColorHex', 'title', 'description',
+                         'creatorAvatarColorHex', 'title', 'titleLowercase', 'description',
                          'videoUrl', 'fallbackStreamUrl', 'youtubeVideoId', 'thumbnailUrl',
-                         'formatType', 'category', 'visibility', 'viewCount', 'watchSeconds',
-                         'baseLikesCount', 'durationLabel', 'liveStream', 'subtitleBadge',
-                         'location', 'uploadCategory', 'originalFileName', 'originalUpload',
-                         'keywords', 'paidPartnership', 'sponsorBrandName', 'createdAt', 'updatedAt'
+                         'formatType', 'category', 'visibility', 'status', 'isPublic',
+                         'viewCount', 'watchSeconds', 'baseLikesCount', 'durationLabel',
+                         'liveStream', 'subtitleBadge', 'location', 'uploadCategory',
+                         'originalFileName', 'originalUpload', 'keywords', 'tags',
+                         'searchableText', 'videoHash', 'contentFingerprint',
+                         'moderationStatus', 'moderationReason', 'violationCategory',
+                         'correctionDeadlineAt', 'strikeLocked', 'appealNote',
+                         'audioMutedTrimmed', 'paidPartnership', 'sponsorBrandName',
+                         'isLiveReplay', 'liveEndedAt', 'expiresAt', 'liveReplayExpired', 'storagePath',
+                         'createdAt', 'updatedAt'
                        ]) &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTimestamp(incoming().updatedAt) &&
@@ -1308,21 +1363,22 @@ service cloud.firestore {
 
       allow update: if isSignedIn() &&
                        isValidId(videoId) &&
-                       isValidVideo(incoming()) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        isValidTimestamp(incoming().updatedAt) &&
                        (
-                         isMasterAdmin() ||
                          (
-                           existing().userId == request.auth.uid &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'title', 'description', 'thumbnailUrl', 'category', 'visibility',
-                             'viewCount', 'watchSeconds', 'baseLikesCount',
-                             'durationLabel', 'liveStream', 'subtitleBadge',
-                             'location', 'uploadCategory', 'keywords',
-                             'paidPartnership', 'sponsorBrandName', 'updatedAt'
-                           ])
+                           (
+                             (
+                               existing().userId == request.auth.uid &&
+                               !incoming().diff(existing()).affectedKeys().hasAny([
+                                 'userId', 'creatorId', 'createdAt', 'isBoosted',
+                                 'boostExpiresAt', 'boostPackageId', 'youtubeVideoId', 'originalUpload'
+                               ])
+                             ) ||
+                             isMasterAdmin()
+                           ) &&
+                           isValidVideo(incoming())
                          ) ||
                          (
                            existing().visibility == 'PUBLIC' &&
@@ -1644,22 +1700,33 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'flagId', 'videoId', 'mediaType', 'authorUserId', 'authorName',
                          'commentText', 'violationCategory', 'severity', 'reason', 'status',
-                         'createdAt', 'updatedAt'
+                         'warningExpiresAt', 'userActionStatus', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTimestamp(incoming().updatedAt) &&
                        isValidFlaggedComment(incoming());
 
-      allow update: if isMasterAdmin() &&
+      allow update: if isSignedIn() &&
                        isValidId(flagId) &&
                        isValidFlaggedComment(incoming()) &&
                        incoming().flagId == existing().flagId &&
                        incoming().authorUserId == existing().authorUserId &&
                        incoming().createdAt == existing().createdAt &&
                        isValidTimestamp(incoming().updatedAt) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly([
-                         'status', 'reviewNotes', 'reviewedBy', 'updatedAt'
-                       ]);
+                       (
+                         (
+                           isMasterAdmin() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'userActionStatus', 'reviewNotes', 'reviewedBy', 'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           existing().authorUserId == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'userActionStatus', 'updatedAt'
+                           ])
+                         )
+                       );
 
       allow delete: if isMasterAdmin();
     }
@@ -1717,6 +1784,124 @@ service cloud.firestore {
                        );
 
       allow delete: if isMasterAdmin();
+    }
+
+    match /posts/{postId} {
+      allow get: if isSignedIn() && isValidId(postId) && (
+        isMasterAdmin() ||
+        resource == null ||
+        existing().status == 'public' ||
+        existing().creatorId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isMasterAdmin() ||
+        existing().status == 'public' ||
+        existing().creatorId == request.auth.uid
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(postId) &&
+                       incoming().postId == postId &&
+                       incoming().creatorId == request.auth.uid &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().likesCount == 0 &&
+                       incoming().commentsCount == 0 &&
+                       incoming().keys().hasAll([
+                         'postId', 'type', 'imageUrl', 'caption', 'creatorId', 'userId',
+                         'creatorName', 'creatorHandle', 'creatorAvatarColorHex',
+                         'likesCount', 'commentsCount', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'postId', 'type', 'imageUrl', 'storagePath', 'caption', 'keywords',
+                         'searchableText', 'linkedVideoId', 'linkedVideoTitle',
+                         'linkedVideoThumbnailUrl', 'linkedVideoDuration',
+                         'creatorId', 'userId', 'creatorName', 'creatorHandle',
+                         'creatorAvatarColorHex', 'creatorAvatarPhotoUri',
+                         'likesCount', 'commentsCount', 'status', 'moderationStatus',
+                         'moderationReason', 'violationCategory', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidPhotoPost(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(postId) &&
+                       incoming().postId == existing().postId &&
+                       incoming().creatorId == existing().creatorId &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       (
+                         (
+                           (
+                             (
+                               existing().creatorId == request.auth.uid &&
+                               !incoming().diff(existing()).affectedKeys().hasAny([
+                                 'postId', 'creatorId', 'userId', 'createdAt'
+                               ])
+                             ) ||
+                             isMasterAdmin()
+                           ) &&
+                           isValidPhotoPost(incoming())
+                         ) ||
+                         (
+                           existing().status == 'public' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'commentsCount', 'updatedAt']) &&
+                           incoming().likesCount is int &&
+                           incoming().likesCount >= 0 &&
+                           incoming().likesCount >= existing().likesCount - 1 &&
+                           incoming().likesCount <= existing().likesCount + 1 &&
+                           incoming().commentsCount is int &&
+                           incoming().commentsCount >= 0 &&
+                           incoming().commentsCount >= existing().commentsCount &&
+                           incoming().commentsCount <= existing().commentsCount + 1
+                         )
+                       );
+
+      allow delete: if isSignedIn() && isValidId(postId) && (
+        existing().creatorId == request.auth.uid || isMasterAdmin()
+      );
+
+      match /comments/{commentId} {
+        allow get, list: if isSignedIn();
+
+        allow create: if isSignedIn() &&
+                         isValidId(postId) &&
+                         isValidId(commentId) &&
+                         incoming().commentId == commentId &&
+                         incoming().postId == postId &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().likesCount == 0 &&
+                         incoming().keys().hasAll([
+                           'commentId', 'postId', 'userId', 'authorName', 'authorInitials',
+                           'authorColorHex', 'text', 'likesCount', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'commentId', 'postId', 'userId', 'authorName', 'authorInitials',
+                           'authorColorHex', 'text', 'likesCount', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidPostComment(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidId(postId) &&
+                         isValidId(commentId) &&
+                         incoming().commentId == existing().commentId &&
+                         incoming().postId == existing().postId &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt']) &&
+                         incoming().likesCount is int &&
+                         incoming().likesCount >= 0 &&
+                         incoming().likesCount >= existing().likesCount - 1 &&
+                         incoming().likesCount <= existing().likesCount + 1;
+
+        allow delete: if isSignedIn() && isValidId(commentId) && (
+          existing().userId == request.auth.uid || isMasterAdmin()
+        );
+      }
     }
   }
 }

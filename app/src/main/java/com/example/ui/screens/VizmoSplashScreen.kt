@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -123,13 +124,13 @@ fun VizmoSplashScreen(
                     .shadow(
                         elevation = 10.dp,
                         shape = RoundedCornerShape(32.dp),
-                        ambientColor = Color.Black.copy(alpha = 0.12f),
-                        spotColor = VizmoOrange.copy(alpha = 0.18f)
+                        ambientColor = Color.Black.copy(alpha = 0.10f),
+                        spotColor = VizmoOrange.copy(alpha = 0.16f)
                     )
                     .clip(RoundedCornerShape(32.dp))
                     .background(Color.White)
                     .border(1.dp, VizmoDivider, RoundedCornerShape(32.dp))
-                    .padding(14.dp)
+                    .padding(12.dp)
                     .testTag("splash_brand_logo"),
                 contentAlignment = Alignment.Center
             ) {
@@ -144,12 +145,13 @@ fun VizmoSplashScreen(
             Spacer(modifier = Modifier.height(16.dp))
 
             Text(
-                text = "Vizmo",
+                text = stringResource(id = R.string.app_name),
                 fontFamily = OutfitFontFamily,
                 fontWeight = FontWeight.ExtraBold,
                 fontSize = 34.sp,
                 letterSpacing = (-0.8).sp,
-                color = VizmoTextPrimary
+                color = VizmoTextPrimary,
+                modifier = Modifier.testTag("splash_brand_name")
             )
 
             Spacer(modifier = Modifier.height(4.dp))

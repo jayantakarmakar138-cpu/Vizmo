@@ -8,6 +8,7 @@ import com.example.data.model.PlatformFundingBankConfig
 import com.example.data.model.VideoCategory
 import com.example.data.model.VideoFormatType
 import com.google.firebase.FirebaseApp
+import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
@@ -16,16 +17,24 @@ import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.firestoreSettings
 import com.google.firebase.firestore.persistentCacheSettings
 import com.google.firebase.firestore.snapshots
+import java.util.Date
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
+
+data class PaginatedVideosPage(
+    val items: List<FirestoreVideoRecord>,
+    val lastVisibleSnapshot: DocumentSnapshot?,
+    val hasMore: Boolean
+)
 
 class VizmoFirestoreRepository(private val appContext: Context) {
 
@@ -589,10 +598,50 @@ class VizmoFirestoreRepository(private val appContext: Context) {
             }
     }
 
-    fun observePublicVideos(): Flow<Result<List<FirestoreVideoRecord>>> {
+    /**
+     * Cursor-paginated fetch of public videos & Shorts using Firestore `limit(10)` and `startAfter(...)`
+     * to conserve Firestore document reads and bandwidth.
+     */
+    suspend fun fetchPublicVideosPage(
+        pageSize: Long = VizmoSearchHelper.FEED_PAGE_SIZE,
+        startAfterSnapshot: DocumentSnapshot? = null
+    ): Result<PaginatedVideosPage> {
+        val path = "videos"
+        val clampedLimit = pageSize.coerceIn(1L, 25L)
+        return try {
+            var query = db.collection("videos")
+                .whereEqualTo("visibility", "PUBLIC")
+                .limit(clampedLimit)
+            if (startAfterSnapshot != null) {
+                query = query.startAfter(startAfterSnapshot)
+            }
+            val snapshot = query.get().await()
+            val items = snapshot.documents.mapNotNull { doc ->
+                doc.toObject(
+                    FirestoreVideoRecord::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+            }.filter { it.isEffectivelyPublic() }
+            Result.success(
+                PaginatedVideosPage(
+                    items = items,
+                    lastVisibleSnapshot = snapshot.documents.lastOrNull(),
+                    hasMore = snapshot.documents.size.toLong() >= clampedLimit
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observePublicVideos(limitCount: Long = VizmoSearchHelper.FEED_PAGE_SIZE): Flow<Result<List<FirestoreVideoRecord>>> {
         val path = "videos"
         return db.collection("videos")
             .whereEqualTo("visibility", "PUBLIC")
+            .limit(limitCount.coerceIn(1L, 25L))
             .snapshots(MetadataChanges.INCLUDE)
             .map { snapshot ->
                 val items = snapshot.documents.mapNotNull { doc ->
@@ -600,7 +649,7 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                         FirestoreVideoRecord::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     )
-                }
+                }.filter { it.isEffectivelyPublic() }
                 Result.success(items)
             }
             .catch { exception ->
@@ -614,6 +663,7 @@ class VizmoFirestoreRepository(private val appContext: Context) {
         val path = "videos"
         return db.collection("videos")
             .whereEqualTo("userId", uid)
+            .limit(20)
             .snapshots(MetadataChanges.INCLUDE)
             .map { snapshot ->
                 val items = snapshot.documents.mapNotNull { doc ->
@@ -678,9 +728,260 @@ class VizmoFirestoreRepository(private val appContext: Context) {
         }
     }
 
+    /**
+     * Checks Firestore public catalog for a matching `videoHash` or `contentFingerprint`
+     * belonging STRICTLY to a DIFFERENT creator (`userId != uploaderUid`).
+     * Same-creator uploads are NEVER returned so self-copyright never occurs.
+     */
+    suspend fun findCrossCreatorCopyrightMatch(
+        uploaderUid: String,
+        videoHash: String?,
+        contentFingerprint: String?
+    ): FirestoreVideoRecord? {
+        val cleanUid = uploaderUid.trim()
+        val cleanHash = videoHash?.trim()?.take(128).orEmpty()
+        val cleanFp = contentFingerprint?.trim()?.take(256).orEmpty()
+        if (cleanUid.isBlank() || (cleanHash.isBlank() && cleanFp.isBlank())) return null
+
+        if (cleanHash.isNotBlank()) {
+            val hashMatch = runCatching {
+                db.collection("videos")
+                    .whereEqualTo("visibility", "PUBLIC")
+                    .whereEqualTo("videoHash", cleanHash)
+                    .limit(5)
+                    .get()
+                    .await()
+                    .documents
+                    .mapNotNull { doc ->
+                        doc.toObject(FirestoreVideoRecord::class.java)
+                    }
+                    .firstOrNull { record ->
+                        record.userId.isNotBlank() &&
+                            record.userId != cleanUid &&
+                            record.creatorId != cleanUid
+                    }
+            }.getOrNull()
+            if (hashMatch != null) return hashMatch
+        }
+
+        if (cleanFp.isNotBlank()) {
+            val fpMatch = runCatching {
+                db.collection("videos")
+                    .whereEqualTo("visibility", "PUBLIC")
+                    .whereEqualTo("contentFingerprint", cleanFp)
+                    .limit(5)
+                    .get()
+                    .await()
+                    .documents
+                    .mapNotNull { doc ->
+                        doc.toObject(FirestoreVideoRecord::class.java)
+                    }
+                    .firstOrNull { record ->
+                        record.userId.isNotBlank() &&
+                            record.userId != cleanUid &&
+                            record.creatorId != cleanUid
+                    }
+            }.getOrNull()
+            if (fpMatch != null) return fpMatch
+        }
+        return null
+    }
+
+    /**
+     * Automatically unlists a flagged video (`visibility = "UNLISTED"`, `status = "unlisted"`,
+     * `isPublic = false`) and opens the 48-hour creator correction window without permanently
+     * locking a strike on the creator's 3-strike record yet.
+     */
+    suspend fun unlistFlaggedVideo(
+        videoId: String,
+        reason: String,
+        violationCategory: String,
+        correctionDeadlineAtMillis: Long
+    ): Result<Unit> {
+        val cleanId = sanitizeId(videoId)
+        if (cleanId.isBlank()) return Result.failure(IllegalArgumentException("Invalid video ID"))
+        val path = "videos/$cleanId"
+        return try {
+            db.collection("videos").document(cleanId)
+                .update(
+                    mapOf(
+                        "visibility" to "UNLISTED",
+                        "status" to "unlisted",
+                        "isPublic" to false,
+                        "moderationStatus" to "FLAGGED",
+                        "moderationReason" to reason.trim().take(500),
+                        "violationCategory" to violationCategory.trim().take(60),
+                        "correctionDeadlineAt" to correctionDeadlineAtMillis.coerceAtLeast(0L),
+                        "strikeLocked" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Restores a corrected and AI-verified clean video back to public visibility
+     * (`visibility = "PUBLIC"`, `status = "public"`, `isPublic = true`, `moderationStatus = "CLEAN"`).
+     */
+    suspend fun restoreClearedVideoToPublic(
+        videoId: String,
+        title: String,
+        description: String,
+        tags: List<String>,
+        keywords: List<String>,
+        searchableText: String,
+        titleLowercase: String,
+        replacementVideoUrl: String? = null,
+        replacementFileName: String? = null,
+        replacementVideoHash: String? = null,
+        replacementContentFingerprint: String? = null,
+        appealNote: String? = null,
+        audioMutedTrimmed: Boolean = false
+    ): Result<Unit> {
+        val cleanId = sanitizeId(videoId)
+        if (cleanId.isBlank()) return Result.failure(IllegalArgumentException("Invalid video ID"))
+        val path = "videos/$cleanId"
+        val cleanTags = tags.map { VizmoSearchHelper.normalizeUnicode(it.removePrefix("#")).take(VizmoSearchHelper.MAX_KEYWORD_LENGTH) }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(VizmoSearchHelper.MAX_FIRESTORE_KEYWORDS)
+        val cleanKeywords = keywords.map { VizmoSearchHelper.normalizeUnicode(it).take(VizmoSearchHelper.MAX_KEYWORD_LENGTH) }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(VizmoSearchHelper.MAX_FIRESTORE_KEYWORDS)
+        val updates = mutableMapOf<String, Any>(
+            "title" to title.trim().take(200).ifBlank { "Untitled Vizmo Video" },
+            "titleLowercase" to titleLowercase.trim().take(200),
+            "description" to description.trim().take(2000),
+            "tags" to cleanTags,
+            "keywords" to cleanKeywords,
+            "searchableText" to searchableText.trim().take(VizmoSearchHelper.MAX_SEARCHABLE_TEXT_LENGTH),
+            "visibility" to "PUBLIC",
+            "status" to "public",
+            "isPublic" to true,
+            "moderationStatus" to "CLEAN",
+            "moderationReason" to "",
+            "violationCategory" to "",
+            "correctionDeadlineAt" to 0L,
+            "strikeLocked" to false,
+            "audioMutedTrimmed" to audioMutedTrimmed,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (!replacementVideoUrl.isNullOrBlank()) {
+            updates["videoUrl"] = replacementVideoUrl.trim().take(1000)
+            updates["fallbackStreamUrl"] = replacementVideoUrl.trim().take(1000)
+        }
+        if (!replacementFileName.isNullOrBlank()) {
+            updates["originalFileName"] = replacementFileName.trim().take(160)
+        }
+        if (!replacementVideoHash.isNullOrBlank()) {
+            updates["videoHash"] = replacementVideoHash.trim().take(128)
+        }
+        if (!replacementContentFingerprint.isNullOrBlank()) {
+            updates["contentFingerprint"] = replacementContentFingerprint.trim().take(256)
+        }
+        if (!appealNote.isNullOrBlank()) {
+            updates["appealNote"] = appealNote.trim().take(500)
+        }
+        return try {
+            db.collection("videos").document(cleanId).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Permanently locks a strike on a video whose 48-hour correction window expired unfixed.
+     */
+    suspend fun lockExpiredVideoStrike(videoId: String): Result<Unit> {
+        val cleanId = sanitizeId(videoId)
+        if (cleanId.isBlank()) return Result.failure(IllegalArgumentException("Invalid video ID"))
+        val path = "videos/$cleanId"
+        return try {
+            db.collection("videos").document(cleanId)
+                .update(
+                    mapOf(
+                        "visibility" to "UNLISTED",
+                        "status" to "unlisted",
+                        "isPublic" to false,
+                        "moderationStatus" to "STRIKE_LOCKED",
+                        "strikeLocked" to true,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Updates a video or Short's Title, Description, and Search Keywords / Tags (`tags`,
+     * `keywords`, `titleLowercase`, `searchableText`) directly in Firestore for search ranking.
+     */
+    suspend fun updateVideoSeoAndMetadata(
+        videoId: String,
+        title: String,
+        description: String,
+        tags: List<String>,
+        keywords: List<String>,
+        searchableText: String,
+        titleLowercase: String
+    ): Result<Unit> {
+        val cleanId = sanitizeId(videoId)
+        if (cleanId.isBlank()) return Result.failure(IllegalArgumentException("Invalid video ID"))
+        val path = "videos/$cleanId"
+        val cleanTags = tags.map { VizmoSearchHelper.normalizeUnicode(it.removePrefix("#")).take(VizmoSearchHelper.MAX_KEYWORD_LENGTH) }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(VizmoSearchHelper.MAX_FIRESTORE_KEYWORDS)
+        val cleanKeywords = keywords.map { VizmoSearchHelper.normalizeUnicode(it).take(VizmoSearchHelper.MAX_KEYWORD_LENGTH) }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(VizmoSearchHelper.MAX_FIRESTORE_KEYWORDS)
+        return try {
+            db.collection("videos").document(cleanId)
+                .update(
+                    mapOf(
+                        "title" to title.trim().take(200).ifBlank { "Untitled Vizmo Video" },
+                        "titleLowercase" to titleLowercase.trim().take(200),
+                        "description" to description.trim().take(2000),
+                        "tags" to cleanTags,
+                        "keywords" to cleanKeywords,
+                        "searchableText" to searchableText.trim().take(VizmoSearchHelper.MAX_SEARCHABLE_TEXT_LENGTH),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun endLiveBroadcast(
         videoId: String,
-        elapsedDurationLabel: String
+        elapsedDurationLabel: String,
+        endedAtMillis: Long = System.currentTimeMillis(),
+        expiresAtMillis: Long = VizmoSearchHelper.computeLiveReplayExpiresAtMillis(endedAtMillis)
     ): Result<Unit> {
         val cleanId = videoId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(128)
         val cleanDuration = elapsedDurationLabel.trim().take(24).ifBlank { "00:01" }
@@ -693,6 +994,10 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                 .update(
                     mapOf(
                         "liveStream" to false,
+                        "isLiveReplay" to true,
+                        "liveEndedAt" to Timestamp(Date(endedAtMillis)),
+                        "expiresAt" to Timestamp(Date(expiresAtMillis)),
+                        "liveReplayExpired" to false,
                         "durationLabel" to cleanDuration,
                         "subtitleBadge" to "LIVE REPLAY",
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -704,6 +1009,101 @@ class VizmoFirestoreRepository(private val appContext: Context) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Cleans up a single expired 7-day live replay: deletes its Firebase Storage media file
+     * (if stored there) and deletes its /videos/{videoId} document (falling back to marking it
+     * expired/private if delete is rejected).
+     *
+     * CRITICAL: NEVER touches or deletes financial records (live_cheers, creator_earnings,
+     * revenue_ledger, ad_reports, payout_requests, payout_transactions, or payoutSettings).
+     */
+    suspend fun cleanupExpiredLiveReplayDocument(
+        videoId: String,
+        ownerUid: String,
+        videoUrl: String? = null,
+        storagePath: String? = null
+    ): Result<Unit> {
+        val cleanVideoId = sanitizeId(videoId)
+        if (cleanVideoId.isBlank() || ownerUid.isBlank()) {
+            return Result.failure(IllegalArgumentException("Missing videoId or ownerUid for live replay cleanup"))
+        }
+        val path = "${VizmoFirestoreCollections.VIDEOS}/$cleanVideoId"
+        return try {
+            LiveReplayStorageAndDownloadManager.deleteLiveReplayStorageFileIfPresent(
+                context = appContext,
+                videoUrl = videoUrl,
+                storagePath = storagePath
+            )
+            val docRef = db.collection(VizmoFirestoreCollections.VIDEOS).document(cleanVideoId)
+            try {
+                docRef.delete().await()
+            } catch (deleteErr: Exception) {
+                if (deleteErr is CancellationException) throw deleteErr
+                docRef.update(
+                    mapOf(
+                        "visibility" to "PRIVATE",
+                        "status" to "unlisted",
+                        "isPublic" to false,
+                        "liveReplayExpired" to true,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Scans the signed-in creator's live replays and automatically deletes any replay where
+     * `currentTime >= expiresAt` from Firebase Storage and Firestore /videos.
+     * Financial records, live gift earnings, and payout history are strictly preserved.
+     */
+    suspend fun cleanupExpiredLiveReplaysForOwner(
+        ownerUid: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Result<List<String>> {
+        val cleanOwner = sanitizeId(ownerUid)
+        if (cleanOwner.isBlank()) return Result.success(emptyList())
+        return try {
+            val snap = db.collection(VizmoFirestoreCollections.VIDEOS)
+                .whereEqualTo("userId", cleanOwner)
+                .whereEqualTo("isLiveReplay", true)
+                .limit(50)
+                .get()
+                .await()
+
+            val cleanedIds = mutableListOf<String>()
+            for (doc in snap.documents) {
+                val record = doc.toObject(
+                    FirestoreVideoRecord::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ) ?: continue
+                if (record.isExpiredLiveReplay(nowMillis)) {
+                    val res = cleanupExpiredLiveReplayDocument(
+                        videoId = doc.id,
+                        ownerUid = cleanOwner,
+                        videoUrl = record.videoUrl,
+                        storagePath = record.storagePath
+                    )
+                    if (res.isSuccess) {
+                        cleanedIds.add(doc.id)
+                    }
+                }
+            }
+            Result.success(cleanedIds)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("VizmoFirestoreRepo", "Live replay cleanup scan skipped: ${e.message}")
             Result.failure(e)
         }
     }
@@ -2227,7 +2627,7 @@ class VizmoFirestoreRepository(private val appContext: Context) {
             else -> baseQuery.whereEqualTo("category", category.name)
         }
         return scopedQuery
-            .limit(100)
+            .limit(VizmoSearchHelper.FEED_PAGE_SIZE)
             .snapshots(MetadataChanges.INCLUDE)
             .map { snapshot ->
                 val items = snapshot.documents.mapNotNull { doc ->
@@ -2235,7 +2635,9 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                         FirestoreVideoRecord::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     )
-                }.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                }
+                    .filter { it.isEffectivelyPublic() }
+                    .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
                 Result.success(items)
             }
             .catch { exception ->
@@ -2246,59 +2648,116 @@ class VizmoFirestoreRepository(private val appContext: Context) {
     }
 
     /**
-     * Real-time Firestore search query matching indexed keywords/topics/titles/creator terms
-     * with live snapshot updates and category filtering.
+     * Unicode-safe (English & Bengali / বাংলা) Firestore search across all creators'
+     * public videos and Shorts checking normalized title, description, keywords/tags,
+     * and searchableText without failing on missing composite indexes.
      */
     fun searchVideosRealtime(
         rawQuery: String,
         category: VideoCategory
     ): Flow<Result<List<FirestoreVideoRecord>>> {
         val path = "videos"
-        val tokens = rawQuery.trim()
-            .lowercase()
-            .removePrefix("#")
-            .removePrefix("@")
-            .split(Regex("[\\s,]+"))
-            .map { it.trim().removePrefix("#").removePrefix("@") }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .take(10)
+        val queryTokens = VizmoSearchHelper.buildFirestoreQueryTokens(rawQuery)
 
-        if (tokens.isEmpty()) {
+        if (queryTokens.isEmpty()) {
             return observeVideosByCategory(category)
         }
 
-        val queryRef = db.collection("videos")
-            .whereEqualTo("visibility", "PUBLIC")
-            .whereArrayContainsAny("keywords", tokens)
-            .limit(60)
+        return flow {
+            val merged = LinkedHashMap<String, FirestoreVideoRecord>()
 
-        return queryRef
-            .snapshots(MetadataChanges.INCLUDE)
-            .map { snapshot ->
-                val items = snapshot.documents.mapNotNull { doc ->
+            // 1. Fast server-side keyword match (best-effort; never crashes if composite index is absent)
+            try {
+                val keywordSnap = db.collection("videos")
+                    .whereEqualTo("visibility", "PUBLIC")
+                    .whereArrayContainsAny("keywords", queryTokens)
+                    .limit(30)
+                    .get()
+                    .await()
+                keywordSnap.documents.forEach { doc ->
                     doc.toObject(
                         FirestoreVideoRecord::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
-                }.filter { record ->
-                    when (category) {
-                        VideoCategory.ALL, VideoCategory.TRENDING -> true
-                        VideoCategory.SHORTS -> record.formatType == VideoFormatType.SHORTS.name
-                        VideoCategory.LIVE -> record.liveStream
-                        VideoCategory.ENTERTAINMENT -> record.category == VideoCategory.ENTERTAINMENT.name ||
-                            record.category == VideoCategory.COMEDY.name ||
-                            (record.uploadCategory?.contains("entertainment", ignoreCase = true) == true)
-                        else -> record.category == category.name
+                    )?.takeIf { it.isEffectivelyPublic() }?.let { record ->
+                        merged[record.id] = record
                     }
                 }
-                Result.success(items)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.d("VizmoSearch", "Keyword array query fallback: ${e.message}")
             }
-            .catch { exception ->
-                if (exception is CancellationException) throw exception
-                handleFirestoreError(exception, OperationType.LIST, path)
-                emit(Result.failure(exception))
+
+            // 2. Guaranteed index-free public catalog scan matching normalized title, description,
+            // keywords/tags, and searchableText (supports English, Bengali, partial terms & legacy docs)
+            try {
+                val publicSnap = db.collection("videos")
+                    .whereEqualTo("visibility", "PUBLIC")
+                    .limit(100)
+                    .get()
+                    .await()
+                publicSnap.documents.forEach { doc ->
+                    doc.toObject(
+                        FirestoreVideoRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )?.takeIf { it.isEffectivelyPublic() }?.let { record ->
+                        val combinedKeywords = (record.tags.orEmpty() + record.keywords.orEmpty()).distinct()
+                        if (VizmoSearchHelper.matchesQuery(
+                                rawQuery = rawQuery,
+                                title = record.title,
+                                description = record.description,
+                                keywords = combinedKeywords,
+                                searchableText = record.searchableText,
+                                creatorName = record.creatorName,
+                                creatorHandle = record.creatorHandle,
+                                categoryLabel = record.category,
+                                uploadCategoryLabel = record.uploadCategory,
+                                location = record.location,
+                                extraText = record.titleLowercase ?: record.youtubeVideoId
+                            )
+                        ) {
+                            merged[record.id] = record
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.LIST, path)
+                if (merged.isEmpty()) {
+                    emit(Result.failure(e))
+                    return@flow
+                }
             }
+
+            val filtered = merged.values.filter { record ->
+                when (category) {
+                    VideoCategory.ALL, VideoCategory.TRENDING -> true
+                    VideoCategory.SHORTS -> record.formatType == VideoFormatType.SHORTS.name
+                    VideoCategory.LIVE -> record.liveStream
+                    VideoCategory.ENTERTAINMENT -> record.category == VideoCategory.ENTERTAINMENT.name ||
+                        record.category == VideoCategory.COMEDY.name ||
+                        (record.uploadCategory?.contains("entertainment", ignoreCase = true) == true)
+                    else -> record.category == category.name
+                }
+            }.filter { record ->
+                VizmoSearchHelper.matchesQuery(
+                    rawQuery = rawQuery,
+                    title = record.title,
+                    description = record.description,
+                    keywords = record.keywords.orEmpty(),
+                    searchableText = record.searchableText,
+                    creatorName = record.creatorName,
+                    creatorHandle = record.creatorHandle,
+                    categoryLabel = record.category,
+                    uploadCategoryLabel = record.uploadCategory,
+                    location = record.location,
+                    extraText = record.youtubeVideoId
+                )
+            }
+
+            emit(Result.success(filtered))
+        }
     }
 
     fun observeLiveCheersForVideo(videoId: String): Flow<Result<List<FirestoreLiveCheer>>> {
@@ -2621,7 +3080,7 @@ class VizmoFirestoreRepository(private val appContext: Context) {
         }
     }
 
-    suspend fun logFlaggedComment(flagged: FirestoreFlaggedComment): Result<Unit> {
+    suspend fun logFlaggedComment(flagged: FirestoreFlaggedComment): Result<String> {
         val cleanUid = flagged.authorUserId.trim()
         if (cleanUid.isBlank()) {
             return Result.failure(IllegalStateException("Authenticated user required to log flagged comment"))
@@ -2640,11 +3099,41 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                 .document(flagId)
                 .set(normalized.toCreateMap())
                 .await()
-            Result.success(Unit)
+            Result.success(flagId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateFlaggedCommentUserAction(
+        flagId: String,
+        userActionStatus: String
+    ): Result<Unit> {
+        val cleanId = sanitizeId(flagId)
+        if (cleanId.isBlank()) return Result.failure(IllegalArgumentException("Invalid flagId"))
+        val safeAction = when (userActionStatus.trim().uppercase()) {
+            "EDITED_RESUBMITTED", "DISCARDED", "STRIKE_APPLIED" -> userActionStatus.trim().uppercase()
+            else -> "WARNING_ISSUED"
+        }
+        val path = "${VizmoFirestoreCollections.FLAGGED_COMMENTS}/$cleanId"
+        return try {
+            db.collection(VizmoFirestoreCollections.FLAGGED_COMMENTS)
+                .document(cleanId)
+                .update(
+                    mapOf(
+                        "userActionStatus" to safeAction,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
@@ -2755,6 +3244,252 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                 .document(cleanId)
                 .update(updates)
                 .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Creator Photo Posts & Community Comments (`posts/{postId}`)
+    // -------------------------------------------------------------------------
+
+    fun observePublicPosts(limitCount: Long = 30L): Flow<Result<List<FirestorePhotoPost>>> {
+        val path = VizmoFirestoreCollections.POSTS
+        return db.collection(VizmoFirestoreCollections.POSTS)
+            .whereEqualTo("status", "public")
+            .limit(limitCount.coerceIn(1L, 50L))
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                val items = snapshot.documents.mapNotNull { doc ->
+                    runCatching {
+                        doc.toObject(
+                            FirestorePhotoPost::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )?.copy(id = doc.id)
+                    }.getOrNull()
+                }
+                    .filter { it.status.equals("public", ignoreCase = true) && !it.moderationStatus.equals("FLAGGED", ignoreCase = true) }
+                    .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                Result.success(items)
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.LIST, path)
+                emit(Result.failure(exception))
+            }
+    }
+
+    fun observeCreatorPosts(uid: String): Flow<Result<List<FirestorePhotoPost>>> {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) {
+            return flowOf(Result.success(emptyList()))
+        }
+        val path = "${VizmoFirestoreCollections.POSTS}?creatorId=$cleanUid"
+        return db.collection(VizmoFirestoreCollections.POSTS)
+            .whereEqualTo("creatorId", cleanUid)
+            .limit(40)
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                val items = snapshot.documents.mapNotNull { doc ->
+                    runCatching {
+                        doc.toObject(
+                            FirestorePhotoPost::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )?.copy(id = doc.id)
+                    }.getOrNull()
+                }.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                Result.success(items)
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.LIST, path)
+                emit(Result.failure(exception))
+            }
+    }
+
+    suspend fun createPhotoPost(
+        postId: String,
+        record: FirestorePhotoPost
+    ): Result<Unit> {
+        val cleanId = sanitizeId(postId)
+        val path = "${VizmoFirestoreCollections.POSTS}/$cleanId"
+        return try {
+            db.collection(VizmoFirestoreCollections.POSTS)
+                .document(cleanId)
+                .set(record.copy(postId = cleanId).toCreateMap())
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deletePhotoPost(
+        postId: String,
+        imageUrl: String? = null,
+        storagePath: String? = null
+    ): Result<Unit> {
+        val cleanId = sanitizeId(postId)
+        val path = "${VizmoFirestoreCollections.POSTS}/$cleanId"
+        return try {
+            db.collection(VizmoFirestoreCollections.POSTS)
+                .document(cleanId)
+                .delete()
+                .await()
+            runCatching {
+                PhotoPostStorageUploader.deletePhotoPostStorageAssetIfPresent(
+                    appContext = appContext,
+                    imageUrl = imageUrl,
+                    storagePath = storagePath
+                )
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun togglePhotoPostLike(
+        postId: String,
+        liked: Boolean
+    ): Result<Unit> {
+        val cleanId = sanitizeId(postId)
+        val path = "${VizmoFirestoreCollections.POSTS}/$cleanId"
+        val postRef = db.collection(VizmoFirestoreCollections.POSTS).document(cleanId)
+        return try {
+            db.runTransaction { transaction ->
+                val snap = transaction.get(postRef)
+                if (!snap.exists()) return@runTransaction null
+                val currentLikes = (snap.getLong("likesCount") ?: 0L).coerceAtLeast(0L)
+                val nextLikes = if (liked) currentLikes + 1L else (currentLikes - 1L).coerceAtLeast(0L)
+                if (nextLikes != currentLikes) {
+                    transaction.update(
+                        postRef,
+                        mapOf(
+                            "likesCount" to nextLikes,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                null
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observePostComments(postId: String): Flow<Result<List<FirestorePostComment>>> {
+        val cleanId = sanitizeId(postId)
+        val path = "${VizmoFirestoreCollections.POSTS}/$cleanId/${VizmoFirestoreCollections.POST_COMMENTS_SUBCOLLECTION}"
+        return db.collection(VizmoFirestoreCollections.POSTS)
+            .document(cleanId)
+            .collection(VizmoFirestoreCollections.POST_COMMENTS_SUBCOLLECTION)
+            .limit(100)
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                val items = snapshot.documents.mapNotNull { doc ->
+                    runCatching {
+                        doc.toObject(
+                            FirestorePostComment::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )?.copy(id = doc.id)
+                    }.getOrNull()
+                }.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                Result.success(items)
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.LIST, path)
+                emit(Result.failure(exception))
+            }
+    }
+
+    suspend fun addPostComment(
+        postId: String,
+        comment: FirestorePostComment
+    ): Result<Unit> {
+        val cleanPostId = sanitizeId(postId)
+        val cleanCommentId = sanitizeId(
+            comment.commentId.ifBlank { "pcmt_${UUID.randomUUID().toString().replace("-", "").take(16)}" }
+        )
+        val path = "${VizmoFirestoreCollections.POSTS}/$cleanPostId/${VizmoFirestoreCollections.POST_COMMENTS_SUBCOLLECTION}/$cleanCommentId"
+        return try {
+            val postRef = db.collection(VizmoFirestoreCollections.POSTS).document(cleanPostId)
+            val commentRef = postRef
+                .collection(VizmoFirestoreCollections.POST_COMMENTS_SUBCOLLECTION)
+                .document(cleanCommentId)
+            val normalized = comment.copy(
+                commentId = cleanCommentId,
+                postId = cleanPostId
+            )
+            commentRef.set(normalized.toCreateMap()).await()
+            runCatching {
+                db.runTransaction { transaction ->
+                    val snap = transaction.get(postRef)
+                    if (!snap.exists()) return@runTransaction null
+                    val currentCount = (snap.getLong("commentsCount") ?: 0L).coerceAtLeast(0L)
+                    transaction.update(
+                        postRef,
+                        mapOf(
+                            "commentsCount" to currentCount + 1L,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    null
+                }.await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun togglePostCommentLike(
+        postId: String,
+        commentId: String,
+        liked: Boolean
+    ): Result<Unit> {
+        val cleanPostId = sanitizeId(postId)
+        val cleanCommentId = sanitizeId(commentId)
+        val path = "${VizmoFirestoreCollections.POSTS}/$cleanPostId/${VizmoFirestoreCollections.POST_COMMENTS_SUBCOLLECTION}/$cleanCommentId"
+        val commentRef = db.collection(VizmoFirestoreCollections.POSTS)
+            .document(cleanPostId)
+            .collection(VizmoFirestoreCollections.POST_COMMENTS_SUBCOLLECTION)
+            .document(cleanCommentId)
+        return try {
+            db.runTransaction { transaction ->
+                val snap = transaction.get(commentRef)
+                if (!snap.exists()) return@runTransaction null
+                val currentLikes = (snap.getLong("likesCount") ?: 0L).coerceAtLeast(0L)
+                val nextLikes = if (liked) currentLikes + 1L else (currentLikes - 1L).coerceAtLeast(0L)
+                if (nextLikes != currentLikes) {
+                    transaction.update(
+                        commentRef,
+                        mapOf(
+                            "likesCount" to nextLikes,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                null
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

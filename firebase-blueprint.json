@@ -157,7 +157,9 @@
         "thumbnailUrl": { "type": "string", "description": "Optional thumbnail URL" },
         "formatType": { "type": "string", "enum": ["LONG_FORMAT", "SHORTS"], "description": "Format type for monetization & ad threshold calculation" },
         "category": { "type": "string", "description": "Category enum name" },
-        "visibility": { "type": "string", "enum": ["PUBLIC", "PRIVATE"], "description": "Feed visibility" },
+        "visibility": { "type": "string", "enum": ["PUBLIC", "PRIVATE", "UNLISTED"], "description": "Feed visibility (UNLISTED hides flagged videos from public feeds while keeping them accessible to owner and Master Admin)" },
+        "status": { "type": "string", "enum": ["public", "unlisted"], "description": "Normalized moderation visibility status" },
+        "isPublic": { "type": "boolean", "description": "True when video is publicly discoverable in feed and search" },
         "viewCount": { "type": "integer", "description": "Current view count driving AdMob threshold (>=200 long-format, >=500 shorts)" },
         "watchSeconds": { "type": "integer", "description": "Accumulated watch seconds" },
         "baseLikesCount": { "type": "integer", "description": "Likes count" },
@@ -168,12 +170,29 @@
         "uploadCategory": { "type": "string", "description": "Creator upload category label" },
         "originalFileName": { "type": "string", "description": "Original device video file display name" },
         "originalUpload": { "type": "boolean", "description": "True for direct original creator uploads (no external URL embeds)" },
-        "keywords": { "type": "array", "description": "Searchable keyword tags" },
+        "keywords": { "type": "array", "description": "Normalized Unicode searchable keyword tags (English, Bengali, etc.)" },
+        "tags": { "type": "array", "description": "Creator-defined SEO search tags (English, Bengali, etc.)" },
+        "titleLowercase": { "type": "string", "description": "Normalized lowercase title for reliable search matching" },
+        "searchableText": { "type": "string", "description": "Normalized lowercase searchable text combining title, description, keywords, category, and creator" },
+        "videoHash": { "type": "string", "description": "SHA-256 content hash used for cross-creator duplicate copyright detection (never self-copyright)" },
+        "contentFingerprint": { "type": "string", "description": "Composite media fingerprint (size, duration, resolution, metadata) for cross-creator originality verification" },
+        "moderationStatus": { "type": "string", "enum": ["CLEAN", "FLAGGED", "UNDER_REVIEW", "STRIKE_LOCKED"], "description": "Automated AI moderation and correction window state" },
+        "moderationReason": { "type": "string", "description": "Specific policy or copyright reason shown to the creator for correction" },
+        "violationCategory": { "type": "string", "description": "Violation category code (COPYRIGHT, CHILD_SAFETY, SEXUAL_EXPLICIT, NEGATIVE_HARMFUL)" },
+        "correctionDeadlineAt": { "type": "integer", "description": "Epoch millis deadline for the 48-hour creator correction window before a strike locks permanently" },
+        "strikeLocked": { "type": "boolean", "description": "True only after the correction window expires unfixed and the strike is permanently recorded" },
+        "appealNote": { "type": "string", "description": "Optional creator correction or appeal note submitted for AI re-verification" },
+        "audioMutedTrimmed": { "type": "boolean", "description": "True when creator trimmed or muted copyrighted audio segment during correction" },
         "isBoosted": { "type": "boolean", "description": "True when an active paid Boost promotion is enabled by Vizmo Master" },
         "boostExpiresAt": { "type": "string", "format": "date-time", "description": "Boost expiry timestamp (or epoch millis) after which promoted priority expires" },
         "boostPackageId": { "type": "string", "description": "Optional active boost package tier ID" },
         "paidPartnership": { "type": "boolean", "description": "True when the creator discloses the video or Short as a Paid Partnership / sponsored promotion" },
         "sponsorBrandName": { "type": "string", "description": "Optional sponsor or brand partner name disclosed by the creator (max 80 chars)" },
+        "isLiveReplay": { "type": "boolean", "description": "True when a live broadcast has ended and is saved as a 7-day temporary live replay" },
+        "liveEndedAt": { "type": "string", "format": "date-time", "description": "Timestamp when the live stream ended" },
+        "expiresAt": { "type": "string", "format": "date-time", "description": "Exact expiration timestamp (liveEndedAt + 7 days) after which the live replay video file and document are auto-deleted while preserving financial records" },
+        "liveReplayExpired": { "type": "boolean", "description": "True if the 7-day live replay retention period has elapsed and the replay is marked expired" },
+        "storagePath": { "type": "string", "description": "Optional Firebase Storage path for the live replay media object deleted upon 7-day expiration" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" }
       },
@@ -652,10 +671,12 @@
         "authorUserId": { "type": "string" },
         "authorName": { "type": "string" },
         "commentText": { "type": "string" },
-        "violationCategory": { "type": "string", "enum": ["ABUSIVE_LANGUAGE", "HARASSMENT", "THREAT_VIOLENCE", "HATE_SPEECH", "POLICY_VIOLATION"] },
+        "violationCategory": { "type": "string", "enum": ["ABUSIVE_LANGUAGE", "HARASSMENT", "THREAT_VIOLENCE", "HATE_SPEECH", "SPAM", "POLICY_VIOLATION"] },
         "severity": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
         "reason": { "type": "string" },
         "status": { "type": "string", "enum": ["BLOCKED", "REVIEWED", "DISMISSED"] },
+        "warningExpiresAt": { "type": "integer", "description": "Epoch millis for the limited-time comment policy warning window" },
+        "userActionStatus": { "type": "string", "enum": ["WARNING_ISSUED", "EDITED_RESUBMITTED", "DISCARDED", "STRIKE_APPLIED"] },
         "reviewNotes": { "type": "string" },
         "reviewedBy": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -691,6 +712,64 @@
         "collabId", "creatorId", "creatorName", "creatorHandle", "senderUserId", "senderName",
         "brandName", "contactInfo", "campaignBrief", "offeredBudget", "status",
         "createdAt", "updatedAt"
+      ]
+    },
+    "PhotoPost": {
+      "title": "PhotoPost",
+      "description": "Creator community photo post stored in Firestore with Firebase Storage image URL, searchable keywords, optional linked Vizmo video, and AI moderation status",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string" },
+        "type": { "type": "string", "enum": ["photo", "text"] },
+        "imageUrl": { "type": "string", "description": "Firebase Storage download URL or verified image URI" },
+        "storagePath": { "type": "string", "description": "Firebase Storage object path (posts/{userId}/{postId})" },
+        "caption": { "type": "string", "description": "Creator caption or update text (max 2000 chars)" },
+        "keywords": { "type": "array", "description": "Normalized Unicode search keywords/tags (max 40)" },
+        "searchableText": { "type": "string", "description": "Normalized searchable text for English & Bengali search" },
+        "linkedVideoId": { "type": "string", "description": "Optional Vizmo video ID promoted below the photo post" },
+        "linkedVideoTitle": { "type": "string", "description": "Optional linked video title snapshot" },
+        "linkedVideoThumbnailUrl": { "type": "string", "description": "Optional linked video thumbnail URL" },
+        "linkedVideoDuration": { "type": "string", "description": "Optional linked video duration label" },
+        "creatorId": { "type": "string", "description": "Creator Firebase Auth UID" },
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID matching creatorId" },
+        "creatorName": { "type": "string" },
+        "creatorHandle": { "type": "string" },
+        "creatorAvatarColorHex": { "type": "integer" },
+        "creatorAvatarPhotoUri": { "type": "string" },
+        "likesCount": { "type": "integer" },
+        "commentsCount": { "type": "integer" },
+        "status": { "type": "string", "enum": ["public", "unlisted"] },
+        "moderationStatus": { "type": "string", "enum": ["CLEAN", "FLAGGED", "UNDER_REVIEW"] },
+        "moderationReason": { "type": "string" },
+        "violationCategory": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "postId", "type", "imageUrl", "caption", "creatorId", "userId",
+        "creatorName", "creatorHandle", "creatorAvatarColorHex",
+        "likesCount", "commentsCount", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "PostComment": {
+      "title": "PostComment",
+      "description": "Real-time viewer comment on a Vizmo community Photo Post",
+      "type": "object",
+      "properties": {
+        "commentId": { "type": "string" },
+        "postId": { "type": "string" },
+        "userId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorInitials": { "type": "string" },
+        "authorColorHex": { "type": "integer" },
+        "text": { "type": "string" },
+        "likesCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "commentId", "postId", "userId", "authorName", "authorInitials",
+        "authorColorHex", "text", "likesCount", "createdAt", "updatedAt"
       ]
     }
   },
@@ -806,6 +885,14 @@
     "/brand_collabs/{collabId}": {
       "schema": { "$ref": "#/entities/BrandCollabRequest" },
       "description": "Brand collaboration & sponsorship requests submitted to creators for accept/decline management in Vizmo Studio"
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/PhotoPost" },
+      "description": "Creator Photo Posts displayed in Home/Community feed and Creator Profile Posts tab with optional linked Vizmo video"
+    },
+    "/posts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/PostComment" },
+      "description": "Real-time comment thread for a creator Photo Post"
     }
   }
 }

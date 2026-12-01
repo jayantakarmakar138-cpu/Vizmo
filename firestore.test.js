@@ -1753,11 +1753,327 @@ test("Brand collaborations enforce sender identity, creator accept/decline isola
   );
 });
 
+test("Videos support Unicode Bengali/English keywords (<=40), searchableText (<=2500), and 10-item cursor pagination", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 2000);
 
+  const bengaliVideo = {
+    userId: ALICE_UID,
+    creatorId: ALICE_UID,
+    creatorName: "Sonali Kitchen",
+    creatorHandle: "@sonalikitchen",
+    creatorAvatarColorHex: 0xffff6600,
+    title: "ঘরে তৈরি চিকেন বিরিয়ানি রেসিপি",
+    description: "সহজ উপায়ে চিকেন বিরিয়ানি বানানোর রেসিপি",
+    videoUrl: "https://storage.googleapis.com/exoplayer-test-media-0/BigBuckBunny_320x180.mp4",
+    fallbackStreamUrl: "https://storage.googleapis.com/exoplayer-test-media-0/BigBuckBunny_320x180.mp4",
+    formatType: "LONG_FORMAT",
+    category: "VLOGS",
+    visibility: "PUBLIC",
+    viewCount: 1,
+    watchSeconds: 60,
+    baseLikesCount: 1,
+    durationLabel: "08:20",
+    liveStream: false,
+    keywords: ["চিকেন বিরিয়ানি", "চিকেন", "বিরিয়ানি", "chicken biryani", "recipe"],
+    searchableText: "ঘরে তৈরি চিকেন বিরিয়ানি রেসিপি chicken biryani recipe sonali kitchen",
+    createdAt: now,
+    updatedAt: now,
+  };
 
+  await assertSucceeds(aliceDb.collection("videos").doc("vid_bengali_1").set(bengaliVideo));
 
+  // Oversized searchableText (>2500 chars) or >40 keywords must fail
+  await assertFails(
+    aliceDb.collection("videos").doc("vid_bad_searchable").set({
+      ...bengaliVideo,
+      searchableText: "a".repeat(2501),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("videos").doc("vid_bad_keywords").set({
+      ...bengaliVideo,
+      keywords: Array.from({ length: 41 }, (_, i) => `tag_${i}`),
+    })
+  );
 
+  // 10-item cursor pagination query succeeds for any signed-in viewer
+  const page1Snap = await assertSucceeds(
+    bobDb.collection("videos").where("visibility", "==", "PUBLIC").limit(10).get()
+  );
+  if (page1Snap.docs.length > 0) {
+    const lastDoc = page1Snap.docs[page1Snap.docs.length - 1];
+    await assertSucceeds(
+      bobDb.collection("videos").where("visibility", "==", "PUBLIC").startAfter(lastDoc).limit(10).get()
+    );
+  }
+});
 
+test("Smart copyright unlisting hides flagged videos from viewers while letting owner fix & restore within 48h and edit SEO tags", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const masterDb = testEnv.authenticatedContext("master_admin_uid", {
+    email: "karmakarsonali769@gmail.com",
+    email_verified: true,
+    admin: true,
+  }).firestore();
+  const now = new Date(Date.now() - 2000);
+  const deadline = new Date(Date.now() + 48 * 60 * 60 * 1000);
 
+  const originalVideo = {
+    userId: ALICE_UID,
+    creatorId: ALICE_UID,
+    creatorName: "Sonali Kitchen",
+    creatorHandle: "@sonalikitchen",
+    creatorAvatarColorHex: 0xffff6600,
+    title: "Authentic Kolkata Biryani",
+    titleLowercase: "authentic kolkata biryani",
+    description: "Step by step original biryani video",
+    videoUrl: "https://storage.googleapis.com/exoplayer-test-media-0/BigBuckBunny_320x180.mp4",
+    fallbackStreamUrl: "https://storage.googleapis.com/exoplayer-test-media-0/BigBuckBunny_320x180.mp4",
+    formatType: "LONG_FORMAT",
+    category: "VLOGS",
+    visibility: "PUBLIC",
+    status: "public",
+    isPublic: true,
+    moderationStatus: "CLEAN",
+    videoHash: "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+    contentFingerprint: "fp_kolkata_biryani_v1_001",
+    tags: ["kolkata biryani", "চিকেন বিরিয়ানি", "recipe"],
+    keywords: ["kolkata biryani", "চিকেন বিরিয়ানি", "recipe"],
+    searchableText: "authentic kolkata biryani চিকেন বিরিয়ানি recipe sonali kitchen",
+    viewCount: 0,
+    watchSeconds: 0,
+    baseLikesCount: 0,
+    durationLabel: "09:15",
+    liveStream: false,
+    strikeLocked: false,
+    audioMutedTrimmed: false,
+    createdAt: now,
+    updatedAt: now,
+  };
 
+  await assertSucceeds(aliceDb.collection("videos").doc("vid_smart_1").set(originalVideo));
 
+  // Public video is readable by viewer Bob
+  await assertSucceeds(bobDb.collection("videos").doc("vid_smart_1").get());
+
+  // Unlist flagged video with 48h correction window (no permanent strike locked yet)
+  await assertSucceeds(
+    aliceDb.collection("videos").doc("vid_smart_1").update({
+      visibility: "UNLISTED",
+      status: "unlisted",
+      isPublic: false,
+      moderationStatus: "FLAGGED",
+      moderationReason: "Third-party Facebook Reels watermark detected.",
+      violationCategory: "COPYRIGHT",
+      correctionDeadlineAt: deadline,
+      strikeLocked: false,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Viewer Bob CANNOT read the unlisted video; Owner Alice and Master Admin CAN read it
+  await assertFails(bobDb.collection("videos").doc("vid_smart_1").get());
+  await assertSucceeds(aliceDb.collection("videos").doc("vid_smart_1").get());
+  await assertSucceeds(masterDb.collection("videos").doc("vid_smart_1").get());
+
+  // Owner fixes video (mutes audio, updates SEO tags & appeal note) and restores public visibility
+  await assertSucceeds(
+    aliceDb.collection("videos").doc("vid_smart_1").update({
+      visibility: "PUBLIC",
+      status: "public",
+      isPublic: true,
+      moderationStatus: "CLEAN",
+      moderationReason: "",
+      violationCategory: "",
+      strikeLocked: false,
+      audioMutedTrimmed: true,
+      appealNote: "Removed third-party clip and uploaded my original camera footage.",
+      tags: ["kolkata biryani", "homemade biryani", "চিকেন বিরিয়ানি"],
+      keywords: ["kolkata biryani", "homemade biryani", "চিকেন বিরিয়ানি"],
+      titleLowercase: "authentic kolkata biryani original",
+      title: "Authentic Kolkata Biryani Original",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Restored public video is readable by Bob again
+  await assertSucceeds(bobDb.collection("videos").doc("vid_smart_1").get());
+
+  // POLICY_WARNING notification is permitted for owner
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("notifications").doc("notif_warn_1").set({
+      notificationId: "notif_warn_1",
+      recipientUserId: ALICE_UID,
+      actorUserId: ALICE_UID,
+      actorName: "Vizmo Safety",
+      actorColorHex: 0xffff6b1a,
+      type: "POLICY_WARNING",
+      title: "Video Unlisted · 48h Correction Window",
+      message: "Fix or delete within 48h to avoid a permanent strike.",
+      videoId: "vid_smart_1",
+      unread: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+test("Flagged comments support SPAM category, 24h warningExpiresAt, and author edit/discard userActionStatus updates", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 1500);
+  const warningExpiry = Date.now() + 24 * 60 * 60 * 1000;
+
+  const flaggedSpam = {
+    flagId: "flag_spam_1",
+    videoId: "vid_smart_1",
+    mediaType: "LONG_VIDEO",
+    authorUserId: BOB_UID,
+    authorName: "Bob Viewer",
+    commentText: "FREE MONEY click whatsapp +919999999999 crypto scam",
+    violationCategory: "SPAM",
+    severity: "MEDIUM",
+    reason: "Blocked promotional spam / scam link before posting publicly.",
+    status: "BLOCKED",
+    warningExpiresAt: warningExpiry,
+    userActionStatus: "WARNING_ISSUED",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await assertSucceeds(bobDb.collection("flagged_comments").doc("flag_spam_1").set(flaggedSpam));
+
+  // Author Bob can update userActionStatus to EDITED_RESUBMITTED or DISCARDED
+  await assertSucceeds(
+    bobDb.collection("flagged_comments").doc("flag_spam_1").update({
+      userActionStatus: "EDITED_RESUBMITTED",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Unrelated user Alice cannot tamper with Bob's flagged_comments action status
+  await assertFails(
+    aliceDb.collection("flagged_comments").doc("flag_spam_1").update({
+      userActionStatus: "DISCARDED",
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+});
+
+test("7-day live replay retention fields validate cleanly and expired replay deletion preserves live gifts, earnings, and payouts", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+  const endedAt = new Date(Date.now() - 1000);
+  const expiresAt = new Date(endedAt.getTime() + 7 * 24 * 60 * 60 * 1000);
+
+  // 1. Creator Alice starts a live stream
+  const liveVideo = {
+    userId: ALICE_UID,
+    creatorId: ALICE_UID,
+    creatorName: "Sonali Studio",
+    creatorHandle: "@sonali_vizmo",
+    creatorAvatarColorHex: 0xffff6b1a,
+    title: "Sunday Live Q&A & Cooking",
+    titleLowercase: "sunday live q&a & cooking",
+    description: "Live session with viewers",
+    category: "LIVE",
+    formatType: "LONG_FORMAT",
+    videoUrl: "https://storage.googleapis.com/vizmo-fa12f/live_replays/live_qna_1.mp4",
+    fallbackStreamUrl: "https://storage.googleapis.com/vizmo-fa12f/live_replays/live_qna_1.mp4",
+    storagePath: "live_replays/live_qna_1.mp4",
+    durationLabel: "LIVE",
+    visibility: "PUBLIC",
+    status: "public",
+    isPublic: true,
+    moderationStatus: "CLEAN",
+    liveStream: true,
+    isLiveReplay: false,
+    liveReplayExpired: false,
+    viewCount: 42,
+    watchSeconds: 1800,
+    baseLikesCount: 15,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertSucceeds(aliceDb.collection("videos").doc("live_qna_1").set(liveVideo));
+
+  // 2. Viewer Bob sends a live cheer gift & creator earnings + payout history exist
+  await assertSucceeds(
+    bobDb.collection("live_cheers").doc("cheer_live_1").set({
+      cheerId: "cheer_live_1",
+      videoId: "live_qna_1",
+      creatorId: ALICE_UID,
+      creatorName: "Sonali Studio",
+      senderUserId: BOB_UID,
+      senderName: "Bob Viewer",
+      senderColorHex: 0xff1a1d24,
+      giftId: "DIAMOND_CROWN",
+      giftName: "Diamond Crown",
+      giftEmoji: "👑",
+      coinsAmount: 1000,
+      grossAmountUsd: 10.0,
+      creatorSharePercent: 70,
+      platformSharePercent: 30,
+      creatorShareUsd: 7.0,
+      platformCommissionUsd: 3.0,
+      message: "Awesome live cooking!",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("creator_earnings").doc(ALICE_UID).set({
+      creatorId: ALICE_UID,
+      userId: ALICE_UID,
+      balanceUsd: 57.0,
+      lifetimeEarningsUsd: 57.0,
+      shortsEarningsUsd: 20.0,
+      longFormatEarningsUsd: 37.0,
+      totalPaidOutUsd: 0.0,
+      payoutThresholdUsd: 50.0,
+      shortsMonetized: true,
+      longFormatMonetized: true,
+      adSenseProfileStatus: "ACTIVE_REVENUE_SPLIT",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 3. Creator Alice ends live stream -> saves isLiveReplay=true, liveEndedAt, expiresAt = endedAt + 7 days
+  await assertSucceeds(
+    aliceDb.collection("videos").doc("live_qna_1").update({
+      liveStream: false,
+      isLiveReplay: true,
+      liveEndedAt: endedAt,
+      expiresAt: expiresAt,
+      liveReplayExpired: false,
+      durationLabel: "24:15",
+      subtitleBadge: "LIVE REPLAY",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Unrelated viewer Bob CANNOT delete Alice's live replay
+  await assertFails(bobDb.collection("videos").doc("live_qna_1").delete());
+
+  // 4. After 7 days, owner cleanup deletes ONLY the expired live replay video doc
+  await assertSucceeds(aliceDb.collection("videos").doc("live_qna_1").delete());
+
+  // Verify the video is gone while live_cheers and creator_earnings remain intact!
+  const deletedReplaySnap = await assertSucceeds(aliceDb.collection("videos").doc("live_qna_1").get());
+  if (deletedReplaySnap.exists) {
+    throw new Error("Expired live replay video doc should be deleted");
+  }
+  const preservedCheerSnap = await assertSucceeds(aliceDb.collection("live_cheers").doc("cheer_live_1").get());
+  if (!preservedCheerSnap.exists) {
+    throw new Error("Live gift earnings record must be preserved after replay auto-delete");
+  }
+  const preservedEarningsSnap = await assertSucceeds(aliceDb.collection("creator_earnings").doc(ALICE_UID).get());
+  if (!preservedEarningsSnap.exists || preservedEarningsSnap.data().balanceUsd !== 57.0) {
+    throw new Error("Creator financial balance must be preserved after replay auto-delete");
+  }
+});

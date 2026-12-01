@@ -236,6 +236,22 @@ data class FirestoreVideoRecord(
     val originalFileName: String? = null,
     val originalUpload: Boolean? = null,
     val keywords: List<String>? = null,
+    val tags: List<String>? = null,
+    val titleLowercase: String? = null,
+    val searchableText: String? = null,
+    val videoHash: String? = null,
+    val contentFingerprint: String? = null,
+    val status: String = "public",
+    @get:PropertyName("isPublic")
+    @PropertyName("isPublic")
+    val isPublic: Boolean = true,
+    val moderationStatus: String = "CLEAN",
+    val moderationReason: String? = null,
+    val violationCategory: String? = null,
+    val correctionDeadlineAt: Long = 0L,
+    val strikeLocked: Boolean = false,
+    val appealNote: String? = null,
+    val audioMutedTrimmed: Boolean = false,
     @get:PropertyName("isBoosted")
     @PropertyName("isBoosted")
     val isBoosted: Boolean = false,
@@ -243,6 +259,13 @@ data class FirestoreVideoRecord(
     val boostPackageId: String? = null,
     val paidPartnership: Boolean = false,
     val sponsorBrandName: String? = null,
+    @get:PropertyName("isLiveReplay")
+    @PropertyName("isLiveReplay")
+    val isLiveReplay: Boolean = false,
+    val liveEndedAt: Any? = null,
+    val expiresAt: Any? = null,
+    val liveReplayExpired: Boolean = false,
+    val storagePath: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -252,38 +275,135 @@ data class FirestoreVideoRecord(
         else -> 0L
     }
 
+    fun resolvedLiveEndedAtMillis(): Long = when (val raw = liveEndedAt) {
+        is Timestamp -> raw.toDate().time
+        is Number -> raw.toLong().coerceAtLeast(0L)
+        else -> 0L
+    }
+
+    fun resolvedExpiresAtMillis(): Long = when (val raw = expiresAt) {
+        is Timestamp -> raw.toDate().time
+        is Number -> raw.toLong().coerceAtLeast(0L)
+        else -> 0L
+    }
+
+    fun isExpiredLiveReplay(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        VizmoSearchHelper.isLiveReplayExpired(
+            isLiveReplay = isLiveReplay,
+            expiresAtMillis = resolvedExpiresAtMillis(),
+            liveReplayExpired = liveReplayExpired,
+            nowMillis = nowMillis
+        )
+
+    fun isEffectivelyPublic(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        return visibility.equals("PUBLIC", ignoreCase = true) &&
+            isPublic &&
+            !isExpiredLiveReplay(nowMillis) &&
+            !status.equals("unlisted", ignoreCase = true) &&
+            !moderationStatus.equals("FLAGGED", ignoreCase = true) &&
+            !moderationStatus.equals("STRIKE_LOCKED", ignoreCase = true)
+    }
+
     @Suppress("UNCHECKED_CAST")
-    fun toCreateMap(): Map<String, Any> = mapOf<String, Any?>(
-        "userId" to userId,
-        "creatorId" to creatorId.take(128).ifBlank { userId },
-        "creatorName" to creatorName.take(80).ifBlank { "Vizmo Creator" },
-        "creatorHandle" to creatorHandle.take(60).ifBlank { "@vizmo" },
-        "creatorAvatarColorHex" to creatorAvatarColorHex,
-        "title" to title.take(200).ifBlank { "Untitled Vizmo Video" },
-        "description" to description.take(2000),
-        "videoUrl" to videoUrl.take(1000).ifBlank { fallbackStreamUrl },
-        "fallbackStreamUrl" to fallbackStreamUrl.take(1000),
-        "youtubeVideoId" to if (originalUpload == true) null else youtubeVideoId?.take(32)?.takeIf { it.isNotBlank() },
-        "thumbnailUrl" to thumbnailUrl?.take(1000)?.takeIf { it.isNotBlank() },
-        "formatType" to if (formatType == "SHORTS") "SHORTS" else "LONG_FORMAT",
-        "category" to category.take(40).ifBlank { "ALL" },
-        "visibility" to if (visibility == "PRIVATE") "PRIVATE" else "PUBLIC",
-        "viewCount" to viewCount.coerceAtLeast(0L),
-        "watchSeconds" to watchSeconds.coerceAtLeast(0L),
-        "baseLikesCount" to baseLikesCount.coerceAtLeast(0L),
-        "durationLabel" to durationLabel.take(24).ifBlank { "04:12" },
-        "liveStream" to liveStream,
-        "subtitleBadge" to subtitleBadge?.take(40)?.takeIf { it.isNotBlank() },
-        "location" to location?.trim()?.take(120)?.takeIf { it.isNotBlank() },
-        "uploadCategory" to uploadCategory?.trim()?.take(60)?.takeIf { it.isNotBlank() },
-        "originalFileName" to originalFileName?.trim()?.take(160)?.takeIf { it.isNotBlank() },
-        "originalUpload" to originalUpload,
-        "keywords" to keywords?.map { it.trim() }?.filter { it.isNotBlank() }?.distinct()?.take(25),
-        "paidPartnership" to paidPartnership,
-        "sponsorBrandName" to if (paidPartnership) sponsorBrandName?.trim()?.take(80)?.takeIf { it.isNotBlank() } else null,
-        "createdAt" to FieldValue.serverTimestamp(),
-        "updatedAt" to FieldValue.serverTimestamp()
-    ).filterValues { it != null } as Map<String, Any>
+    fun toCreateMap(): Map<String, Any> {
+        val cleanKeywords = keywords
+            ?.map { VizmoSearchHelper.normalizeUnicode(it).take(VizmoSearchHelper.MAX_KEYWORD_LENGTH) }
+            ?.filter { it.isNotBlank() }
+            ?.distinct()
+            ?.take(VizmoSearchHelper.MAX_FIRESTORE_KEYWORDS)
+        val cleanTags = tags
+            ?.map { VizmoSearchHelper.normalizeUnicode(it.removePrefix("#")).take(VizmoSearchHelper.MAX_KEYWORD_LENGTH) }
+            ?.filter { it.isNotBlank() }
+            ?.distinct()
+            ?.take(VizmoSearchHelper.MAX_FIRESTORE_KEYWORDS)
+        val safeTitle = title.take(200).ifBlank { "Untitled Vizmo Video" }
+        val resolvedTitleLowercase = titleLowercase
+            ?.let { VizmoSearchHelper.normalizeUnicode(it) }
+            ?.take(200)
+            ?.takeIf { it.isNotBlank() }
+            ?: VizmoSearchHelper.normalizeUnicode(safeTitle).take(200)
+        val resolvedSearchableText = searchableText
+            ?.let { VizmoSearchHelper.normalizeUnicode(it) }
+            ?.take(VizmoSearchHelper.MAX_SEARCHABLE_TEXT_LENGTH)
+            ?.takeIf { it.isNotBlank() }
+            ?: VizmoSearchHelper.buildKeywordsAndSearchableText(
+                rawTags = (cleanTags.orEmpty() + cleanKeywords.orEmpty()).distinct(),
+                title = safeTitle,
+                description = description,
+                categoryLabel = uploadCategory.orEmpty(),
+                feedCategoryLabel = category,
+                location = location,
+                isShorts = formatType == "SHORTS",
+                creatorName = creatorName,
+                creatorHandle = creatorHandle
+            ).searchableText.takeIf { it.isNotBlank() }
+        val normalizedVisibility = when (visibility.uppercase()) {
+            "PRIVATE" -> "PRIVATE"
+            "UNLISTED" -> "UNLISTED"
+            else -> "PUBLIC"
+        }
+        val normalizedStatus = if (normalizedVisibility == "UNLISTED" || status.equals("unlisted", ignoreCase = true)) {
+            "unlisted"
+        } else {
+            "public"
+        }
+        val normalizedIsPublic = normalizedVisibility == "PUBLIC" && normalizedStatus == "public" && isPublic
+        val normalizedModerationStatus = when (moderationStatus.uppercase()) {
+            "FLAGGED", "UNDER_REVIEW", "STRIKE_LOCKED" -> moderationStatus.uppercase()
+            else -> "CLEAN"
+        }
+
+        return mapOf<String, Any?>(
+            "userId" to userId,
+            "creatorId" to creatorId.take(128).ifBlank { userId },
+            "creatorName" to creatorName.take(80).ifBlank { "Vizmo Creator" },
+            "creatorHandle" to creatorHandle.take(60).ifBlank { "@vizmo" },
+            "creatorAvatarColorHex" to creatorAvatarColorHex,
+            "title" to safeTitle,
+            "titleLowercase" to resolvedTitleLowercase,
+            "description" to description.take(2000),
+            "videoUrl" to videoUrl.take(1000).ifBlank { fallbackStreamUrl },
+            "fallbackStreamUrl" to fallbackStreamUrl.take(1000),
+            "youtubeVideoId" to if (originalUpload == true) null else youtubeVideoId?.take(32)?.takeIf { it.isNotBlank() },
+            "thumbnailUrl" to thumbnailUrl?.take(1000)?.takeIf { it.isNotBlank() },
+            "formatType" to if (formatType == "SHORTS") "SHORTS" else "LONG_FORMAT",
+            "category" to category.take(40).ifBlank { "ALL" },
+            "visibility" to normalizedVisibility,
+            "status" to normalizedStatus,
+            "isPublic" to normalizedIsPublic,
+            "viewCount" to viewCount.coerceAtLeast(0L),
+            "watchSeconds" to watchSeconds.coerceAtLeast(0L),
+            "baseLikesCount" to baseLikesCount.coerceAtLeast(0L),
+            "durationLabel" to durationLabel.take(24).ifBlank { "04:12" },
+            "liveStream" to liveStream,
+            "subtitleBadge" to subtitleBadge?.take(40)?.takeIf { it.isNotBlank() },
+            "location" to location?.trim()?.take(120)?.takeIf { it.isNotBlank() },
+            "uploadCategory" to uploadCategory?.trim()?.take(60)?.takeIf { it.isNotBlank() },
+            "originalFileName" to originalFileName?.trim()?.take(160)?.takeIf { it.isNotBlank() },
+            "originalUpload" to originalUpload,
+            "keywords" to cleanKeywords,
+            "tags" to cleanTags,
+            "searchableText" to resolvedSearchableText,
+            "videoHash" to videoHash?.trim()?.take(128)?.takeIf { it.isNotBlank() },
+            "contentFingerprint" to contentFingerprint?.trim()?.take(256)?.takeIf { it.isNotBlank() },
+            "moderationStatus" to normalizedModerationStatus,
+            "moderationReason" to moderationReason?.trim()?.take(500)?.takeIf { it.isNotBlank() },
+            "violationCategory" to violationCategory?.trim()?.take(60)?.takeIf { it.isNotBlank() },
+            "correctionDeadlineAt" to correctionDeadlineAt.coerceAtLeast(0L),
+            "strikeLocked" to strikeLocked,
+            "appealNote" to appealNote?.trim()?.take(500)?.takeIf { it.isNotBlank() },
+            "audioMutedTrimmed" to audioMutedTrimmed,
+            "paidPartnership" to paidPartnership,
+            "sponsorBrandName" to if (paidPartnership) sponsorBrandName?.trim()?.take(80)?.takeIf { it.isNotBlank() } else null,
+            "isLiveReplay" to isLiveReplay,
+            "liveEndedAt" to liveEndedAt,
+            "expiresAt" to expiresAt,
+            "liveReplayExpired" to liveReplayExpired,
+            "storagePath" to storagePath?.trim()?.take(500)?.takeIf { it.isNotBlank() },
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        ).filterValues { it != null } as Map<String, Any>
+    }
 }
 
 @Keep
@@ -523,6 +643,8 @@ object VizmoFirestoreCollections {
     const val NOTIFICATIONS = "notifications"
     const val FLAGGED_COMMENTS = "flagged_comments"
     const val BRAND_COLLABS = "brand_collabs"
+    const val POSTS = "posts"
+    const val POST_COMMENTS_SUBCOLLECTION = "comments"
 }
 
 @Keep
@@ -1181,6 +1303,8 @@ data class FirestoreFlaggedComment(
     val severity: String = "HIGH",
     val reason: String = "",
     val status: String = "BLOCKED",
+    val warningExpiresAt: Long = 0L,
+    val userActionStatus: String = "WARNING_ISSUED",
     val reviewNotes: String? = null,
     val reviewedBy: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -1197,6 +1321,7 @@ data class FirestoreFlaggedComment(
             "HARASSMENT",
             "THREAT_VIOLENCE",
             "HATE_SPEECH",
+            "SPAM",
             "POLICY_VIOLATION"
         )
         val safeCategory = violationCategory.trim().uppercase()
@@ -1204,6 +1329,9 @@ data class FirestoreFlaggedComment(
         val allowedSeverities = setOf("LOW", "MEDIUM", "HIGH", "CRITICAL")
         val safeSeverity = severity.trim().uppercase()
             .takeIf { it in allowedSeverities } ?: "HIGH"
+        val allowedActions = setOf("WARNING_ISSUED", "EDITED_RESUBMITTED", "DISCARDED", "STRIKE_APPLIED")
+        val safeAction = userActionStatus.trim().uppercase()
+            .takeIf { it in allowedActions } ?: "WARNING_ISSUED"
         return mapOf(
             "flagId" to flagId.take(128),
             "videoId" to videoId.take(128).ifBlank { "unknown_video" },
@@ -1214,8 +1342,10 @@ data class FirestoreFlaggedComment(
             "violationCategory" to safeCategory,
             "severity" to safeSeverity,
             "reason" to reason.trim().take(400)
-                .ifBlank { "Blocked by Vizmo AI Safety Filter for abusive language or threats." },
+                .ifBlank { "Blocked by Vizmo AI Safety Filter for abusive language, spam, or threats." },
             "status" to "BLOCKED",
+            "warningExpiresAt" to warningExpiresAt.coerceAtLeast(0L),
+            "userActionStatus" to safeAction,
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
@@ -1253,6 +1383,126 @@ data class FirestoreBrandCollab(
         "campaignBrief" to campaignBrief.trim().take(1000),
         "offeredBudget" to offeredBudget.trim().take(80),
         "status" to "PENDING",
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
+}
+
+@Keep
+@IgnoreExtraProperties
+data class FirestorePhotoPost(
+    @DocumentId val id: String = "",
+    val postId: String = "",
+    val type: String = "photo",
+    val imageUrl: String = "",
+    val storagePath: String? = null,
+    val caption: String = "",
+    val keywords: List<String>? = null,
+    val searchableText: String? = null,
+    val linkedVideoId: String? = null,
+    val linkedVideoTitle: String? = null,
+    val linkedVideoThumbnailUrl: String? = null,
+    val linkedVideoDuration: String? = null,
+    val creatorId: String = "",
+    val userId: String = "",
+    val creatorName: String = "",
+    val creatorHandle: String = "",
+    val creatorAvatarColorHex: Long = 0xFFFF6B1A,
+    val creatorAvatarPhotoUri: String? = null,
+    val likesCount: Long = 0L,
+    val commentsCount: Long = 0L,
+    val status: String = "public",
+    val moderationStatus: String = "CLEAN",
+    val moderationReason: String? = null,
+    val violationCategory: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    @Suppress("UNCHECKED_CAST")
+    fun toCreateMap(): Map<String, Any> {
+        val cleanCaption = caption.trim().take(1500)
+        val cleanKeywords = keywords
+            ?.map { VizmoSearchHelper.normalizeUnicode(it.removePrefix("#")).take(VizmoSearchHelper.MAX_KEYWORD_LENGTH) }
+            ?.filter { it.isNotBlank() }
+            ?.distinct()
+            ?.take(VizmoSearchHelper.MAX_FIRESTORE_KEYWORDS)
+        val builtSearch = VizmoSearchHelper.buildKeywordsAndSearchableText(
+            rawTags = cleanKeywords.orEmpty(),
+            title = cleanCaption.take(200),
+            description = linkedVideoTitle.orEmpty(),
+            categoryLabel = "Photo Post",
+            feedCategoryLabel = "Community",
+            location = null,
+            isShorts = false,
+            creatorName = creatorName,
+            creatorHandle = creatorHandle
+        )
+        val resolvedSearchableText = searchableText
+            ?.let { VizmoSearchHelper.normalizeUnicode(it) }
+            ?.take(VizmoSearchHelper.MAX_SEARCHABLE_TEXT_LENGTH)
+            ?.takeIf { it.isNotBlank() }
+            ?: builtSearch.searchableText.takeIf { it.isNotBlank() }
+        val safeStatus = if (status.equals("unlisted", ignoreCase = true)) "unlisted" else "public"
+        val safeModerationStatus = when (moderationStatus.trim().uppercase()) {
+            "FLAGGED" -> "FLAGGED"
+            "UNDER_REVIEW" -> "UNDER_REVIEW"
+            else -> "CLEAN"
+        }
+        val cleanLinkedVideoId = linkedVideoId?.trim()?.take(128)?.takeIf { it.isNotBlank() }
+        return mapOf<String, Any?>(
+            "postId" to postId.trim().take(128),
+            "type" to "photo",
+            "imageUrl" to imageUrl.trim().take(1500),
+            "storagePath" to storagePath?.trim()?.take(500)?.takeIf { it.isNotBlank() },
+            "caption" to cleanCaption,
+            "keywords" to cleanKeywords?.takeIf { it.isNotEmpty() },
+            "searchableText" to resolvedSearchableText,
+            "linkedVideoId" to cleanLinkedVideoId,
+            "linkedVideoTitle" to if (cleanLinkedVideoId != null) linkedVideoTitle?.trim()?.take(200)?.takeIf { it.isNotBlank() } else null,
+            "linkedVideoThumbnailUrl" to if (cleanLinkedVideoId != null) linkedVideoThumbnailUrl?.trim()?.take(1000)?.takeIf { it.isNotBlank() } else null,
+            "linkedVideoDuration" to if (cleanLinkedVideoId != null) linkedVideoDuration?.trim()?.take(24)?.takeIf { it.isNotBlank() } else null,
+            "creatorId" to creatorId.trim().take(128),
+            "userId" to userId.trim().ifBlank { creatorId.trim() }.take(128),
+            "creatorName" to creatorName.trim().take(80).ifBlank { "Vizmo Creator" },
+            "creatorHandle" to creatorHandle.trim().take(60).ifBlank { "@vizmo_creator" },
+            "creatorAvatarColorHex" to creatorAvatarColorHex,
+            "creatorAvatarPhotoUri" to creatorAvatarPhotoUri?.trim()?.take(1000)?.takeIf { it.isNotBlank() },
+            "likesCount" to 0L,
+            "commentsCount" to 0L,
+            "status" to safeStatus,
+            "moderationStatus" to safeModerationStatus,
+            "moderationReason" to moderationReason?.trim()?.take(500)?.takeIf { it.isNotBlank() },
+            "violationCategory" to violationCategory?.trim()?.take(60)?.takeIf { it.isNotBlank() },
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        ).filterValues { it != null } as Map<String, Any>
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class FirestorePostComment(
+    @DocumentId val id: String = "",
+    val commentId: String = "",
+    val postId: String = "",
+    val userId: String = "",
+    val authorName: String = "",
+    val authorInitials: String = "",
+    val authorColorHex: Long = 0xFFFF6B1A,
+    val text: String = "",
+    val likesCount: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toCreateMap(): Map<String, Any> = mapOf(
+        "commentId" to commentId.trim().take(128),
+        "postId" to postId.trim().take(128),
+        "userId" to userId.trim().take(128),
+        "authorName" to authorName.trim().take(80).ifBlank { "Vizmo Viewer" },
+        "authorInitials" to authorInitials.trim().take(4).ifBlank { "VV" },
+        "authorColorHex" to authorColorHex,
+        "text" to text.trim().take(1000),
+        "likesCount" to 0L,
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp()
     )

@@ -33,6 +33,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -80,7 +82,9 @@ import com.example.ui.components.CreateChannelBottomSheet
 import com.example.ui.components.CreateContentBottomSheet
 import com.example.ui.components.EditProfileBottomSheet
 import com.example.ui.components.EditThumbnailBottomSheet
+import com.example.ui.components.EditVideoSeoBottomSheet
 import com.example.ui.components.ExploreBottomSheet
+import com.example.ui.components.FixFlaggedMediaBottomSheet
 import com.example.ui.components.LiveBroadcastOverlay
 import com.example.ui.components.LiveGiftPickerBottomSheet
 import com.example.ui.components.MonetizationSetupBottomSheet
@@ -99,7 +103,9 @@ import com.example.ui.screens.SubscriptionsScreen
 import com.example.ui.screens.VizmoSplashScreen
 import com.example.ui.screens.YouProfileScreen
 import com.example.ui.theme.VizmoBackground
+import com.example.ui.theme.VizmoDivider
 import com.example.ui.theme.VizmoLiveRed
+import com.example.ui.theme.VizmoOrange
 import com.example.ui.theme.VizmoSurfaceElevated
 import com.example.ui.theme.VizmoTextPrimary
 import com.example.ui.theme.VizmoTextSecondary
@@ -577,7 +583,10 @@ private fun VizmoAppContent(
                 },
                 activeMembership = uiState.activeMembershipsByCreatorId[selectedCreator.id],
                 onOpenMembershipSheet = { viewModel.openChannelMembershipSheet(selectedCreator.id) },
-                onOpenBrandCollabSheet = { viewModel.openBrandCollabSheet(selectedCreator.id) }
+                onOpenBrandCollabSheet = { viewModel.openBrandCollabSheet(selectedCreator.id) },
+                downloadingLiveReplayIds = uiState.downloadingLiveReplayIds,
+                downloadedLiveReplayIds = uiState.downloadedLiveReplayIds,
+                onDownloadLiveReplayClick = viewModel::downloadLiveReplay
             )
         } else {
             Row(modifier = Modifier.fillMaxSize()) {
@@ -672,7 +681,10 @@ private fun VizmoAppContent(
                                 onVideoImpression = { viewModel.recordThumbnailImpression(it.id) },
                                 currentUserId = uiState.userProfile.uid.ifBlank { "guest_creator" },
                                 onEditVideoThumbnailClick = viewModel::openEditThumbnailForVideo,
-                                onBoostVideoClick = viewModel::openBoostForVideo
+                                onBoostVideoClick = viewModel::openBoostForVideo,
+                                isLoadingMoreVideos = uiState.isLoadingMoreVideos,
+                                hasMoreVideos = uiState.hasMoreFeedVideos,
+                                onLoadMoreVideos = viewModel::loadNextFeedPage
                             )
                         }
 
@@ -763,7 +775,10 @@ private fun VizmoAppContent(
                                 onInitialShortConsumed = viewModel::consumeSelectedShort,
                                 currentUserId = uiState.userProfile.uid.ifBlank { "guest_creator" },
                                 onBoostShortClick = viewModel::openBoostForShort,
-                                onDeleteShortClick = viewModel::requestDeleteShort
+                                onDeleteShortClick = viewModel::requestDeleteShort,
+                                isLoadingMoreShorts = uiState.isLoadingMoreVideos,
+                                hasMoreShorts = uiState.hasMoreFeedVideos,
+                                onLoadMoreShorts = viewModel::loadNextFeedPage
                             )
                         }
 
@@ -821,6 +836,9 @@ private fun VizmoAppContent(
                                 onRequestPayout = viewModel::requestCreatorPayout,
                                 onSignOutClick = onSignOutClick,
                                 onEditThumbnailClick = viewModel::openEditThumbnail,
+                                onEditSeoClick = viewModel::openEditVideoSeoSheet,
+                                onFixFlaggedClick = viewModel::openFixFlaggedMediaSheet,
+                                flaggedOwnerMedia = uiState.flaggedOwnerMedia,
                                 onBoostClick = viewModel::openBoostForMedia,
                                 onDeleteClick = viewModel::requestDeleteMedia,
                                 onShareMyChannel = {
@@ -838,7 +856,11 @@ private fun VizmoAppContent(
                                 },
                                 onDeclineBrandCollab = { collabId ->
                                     viewModel.respondToBrandCollab(collabId = collabId, accept = false)
-                                }
+                                },
+                                activeOwnerLiveReplays = uiState.activeOwnerLiveReplays,
+                                downloadingLiveReplayIds = uiState.downloadingLiveReplayIds,
+                                downloadedLiveReplayIds = uiState.downloadedLiveReplayIds,
+                                onDownloadLiveReplayClick = viewModel::downloadLiveReplay
                             )
                         }
                     }
@@ -1036,7 +1058,14 @@ private fun VizmoAppContent(
                     viewModel.markNotificationRead(notification.id)
                     val targetVideoId = notification.videoId
                     val targetChannelId = notification.channelId
+                    val flaggedItem = if (!targetVideoId.isNullOrBlank()) {
+                        uiState.flaggedOwnerMedia.firstOrNull { it.rawMediaId == targetVideoId }
+                    } else null
                     when {
+                        flaggedItem != null -> {
+                            viewModel.closeNotificationsSheet()
+                            viewModel.openFixFlaggedMediaSheet(flaggedItem)
+                        }
                         !targetVideoId.isNullOrBlank() && uiState.shorts.any { it.id == targetVideoId } -> {
                             viewModel.closeNotificationsSheet()
                             viewModel.openShort(targetVideoId)
@@ -1068,7 +1097,17 @@ private fun VizmoAppContent(
                 onToggleWatchLater = { viewModel.toggleWatchLater(optionsVideo.id) },
                 onToggleSubscribe = { viewModel.toggleSubscribe(optionsVideo.channel.id) },
                 onShare = { shareContent(optionsVideo.title, optionsVideo.id, false, optionsVideo.channel.name) },
-                onDownload = { viewModel.showMessage("Queued \"${optionsVideo.title}\" for offline viewing") },
+                onDownload = {
+                    if (isOwnUpload && optionsVideo.isLiveReplay && !optionsVideo.isLive) {
+                        viewModel.downloadLiveReplay(optionsVideo)
+                    } else {
+                        viewModel.showMessage("Queued \"${optionsVideo.title}\" for offline viewing")
+                    }
+                },
+                onEditSeo = if (isOwnUpload) ({ viewModel.openEditVideoSeoSheet(optionsVideo) }) else null,
+                onFixFlagged = if (isOwnUpload && optionsVideo.isFlaggedForCorrection) {
+                    { viewModel.openFixFlaggedMediaSheet(optionsVideo.id, isShort = false) }
+                } else null,
                 onDelete = if (isOwnUpload) ({ viewModel.requestDeleteVideo(optionsVideo) }) else null,
                 onDismiss = viewModel::closeVideoOptions
             )
@@ -1095,6 +1134,52 @@ private fun VizmoAppContent(
                 target = editingThumbnailTarget,
                 onSaveThumbnail = viewModel::saveEditedThumbnail,
                 onDismiss = viewModel::closeEditThumbnail
+            )
+        }
+
+        val fixFlaggedTarget = uiState.fixFlaggedMediaTarget
+        if (fixFlaggedTarget != null) {
+            FixFlaggedMediaBottomSheet(
+                target = fixFlaggedTarget,
+                isSubmitting = uiState.isSubmittingMediaCorrection,
+                onDismiss = viewModel::dismissFixFlaggedMediaSheet,
+                onDeleteCleanly = {
+                    viewModel.deleteFlaggedMediaCleanly(
+                        mediaId = fixFlaggedTarget.mediaId,
+                        isShort = fixFlaggedTarget.isShort
+                    )
+                },
+                onSubmitCorrection = { title, desc, tags, replacementUri, replacementFileName, muteAudio, appealNote ->
+                    viewModel.submitFlaggedMediaCorrection(
+                        mediaId = fixFlaggedTarget.mediaId,
+                        isShort = fixFlaggedTarget.isShort,
+                        updatedTitle = title,
+                        updatedDescription = desc,
+                        updatedTags = tags,
+                        replacementVideoUri = replacementUri,
+                        replacementFileName = replacementFileName,
+                        muteOrTrimAudio = muteAudio,
+                        appealNote = appealNote
+                    )
+                }
+            )
+        }
+
+        val editSeoTarget = uiState.editVideoSeoTarget
+        if (editSeoTarget != null) {
+            EditVideoSeoBottomSheet(
+                target = editSeoTarget,
+                isSaving = uiState.isSavingVideoSeo,
+                onDismiss = viewModel::dismissEditVideoSeoSheet,
+                onSave = { title, desc, tags ->
+                    viewModel.saveVideoSeoKeywords(
+                        mediaId = editSeoTarget.mediaId,
+                        isShort = editSeoTarget.isShort,
+                        updatedTitle = title,
+                        updatedDescription = desc,
+                        updatedTags = tags
+                    )
+                }
             )
         }
 
@@ -1239,14 +1324,16 @@ private fun VizmoAppContent(
         val uploadAlert = uiState.uploadModerationAlert?.takeUnless { it.isServiceError }
         if (uploadAlert != null) {
             val alertTitle = when {
+                uploadAlert.isUnlistedForCorrection && !uploadAlert.strikeLocked ->
+                    "Video Unlisted · 48h Correction Window"
                 uploadAlert.accountSuspended && uploadAlert.isPostUploadTakedown ->
-                    "Video Removed · Account Suspended (3/3 Strikes)"
+                    "Video Unlisted · Account Suspended (3/3 Strikes)"
                 uploadAlert.accountSuspended ->
                     "Account Suspended (3/3 Strikes)"
                 uploadAlert.decisionCode == "copyright_violation" ->
-                    "Video Removed · Copyright Violation"
+                    "Copyright Warning · Video Unlisted"
                 uploadAlert.isPostUploadTakedown ->
-                    "Video Removed · Safety Policy Violation"
+                    "Safety Policy Warning · Video Unlisted"
                 else ->
                     "Upload Blocked · Safety Violation"
             }
@@ -1259,7 +1346,7 @@ private fun VizmoAppContent(
                     Text(
                         text = alertTitle,
                         fontWeight = FontWeight.Bold,
-                        color = VizmoLiveRed
+                        color = if (uploadAlert.isUnlistedForCorrection && !uploadAlert.strikeLocked) VizmoOrange else VizmoLiveRed
                     )
                 },
                 text = {
@@ -1268,7 +1355,7 @@ private fun VizmoAppContent(
                     ) {
                         if (!uploadAlert.removedMediaTitle.isNullOrBlank()) {
                             Text(
-                                text = "Removed Upload: \"${uploadAlert.removedMediaTitle.take(80)}\"",
+                                text = "Upload: \"${uploadAlert.removedMediaTitle.take(80)}\"",
                                 fontWeight = FontWeight.SemiBold,
                                 color = VizmoTextPrimary
                             )
@@ -1278,41 +1365,89 @@ private fun VizmoAppContent(
                             fontWeight = FontWeight.SemiBold,
                             color = VizmoTextPrimary
                         )
-                        Text(
-                            text = "Enforcement Code: ${uploadAlert.decisionCode}",
-                            color = VizmoLiveRed,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(text = uploadAlert.reason)
-                        Text(
-                            text = if (uploadAlert.accountSuspended || uploadAlert.monetizationDisabled) {
-                                "Policy Strikes: ${uploadAlert.strikeCount} / 3 · Your monetization has been disabled and your creator account is now suspended."
-                            } else {
-                                "Policy Strikes: ${uploadAlert.strikeCount} / 3 · Reaching 3 strikes will automatically disable monetization and suspend your account."
-                            },
-                            color = if (uploadAlert.accountSuspended) VizmoLiveRed else VizmoTextPrimary,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        if (uploadAlert.isUnlistedForCorrection && !uploadAlert.strikeLocked) {
+                            val remaining = com.example.data.VizmoSearchHelper.formatCorrectionTimeRemaining(
+                                uploadAlert.correctionDeadlineAtMillis
+                            )
+                            Text(
+                                text = "Time Remaining to Fix: $remaining",
+                                color = VizmoOrange,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(text = uploadAlert.reason)
+                            Text(
+                                text = "Your video is currently Unlisted (hidden from public feed & search) and NO permanent strike has been added yet. Fix, mute/replace, or delete it within 48 hours to restore public visibility with 0 strikes.",
+                                color = VizmoTextPrimary,
+                                fontWeight = FontWeight.Medium
+                            )
+                        } else {
+                            Text(
+                                text = "Enforcement Code: ${uploadAlert.decisionCode}",
+                                color = VizmoLiveRed,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(text = uploadAlert.reason)
+                            Text(
+                                text = if (uploadAlert.accountSuspended || uploadAlert.monetizationDisabled) {
+                                    "Policy Strikes: ${uploadAlert.strikeCount} / 3 · Your monetization has been disabled and your creator account is now suspended."
+                                } else {
+                                    "Policy Strikes: ${uploadAlert.strikeCount} / 3 · Reaching 3 strikes will automatically disable monetization and suspend your account."
+                                },
+                                color = if (uploadAlert.accountSuspended) VizmoLiveRed else VizmoTextPrimary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 },
                 confirmButton = {
-                    Button(
-                        onClick = viewModel::dismissUploadModerationAlert,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = VizmoLiveRed,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier.testTag("dismiss_upload_moderation_alert_button")
-                    ) {
-                        Text(text = "Understood", fontWeight = FontWeight.Bold)
+                    if (uploadAlert.isUnlistedForCorrection && uploadAlert.mediaId.isNotBlank()) {
+                        Button(
+                            onClick = {
+                                viewModel.openFixFlaggedMediaSheet(
+                                    mediaId = uploadAlert.mediaId,
+                                    isShort = uploadAlert.isShort
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = VizmoOrange,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.testTag("open_fix_from_moderation_alert_button")
+                        ) {
+                            Text(text = "Fix / সংশোধন করুন", fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        Button(
+                            onClick = viewModel::dismissUploadModerationAlert,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = VizmoLiveRed,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.testTag("dismiss_upload_moderation_alert_button")
+                        ) {
+                            Text(text = "Understood", fontWeight = FontWeight.Bold)
+                        }
                     }
                 },
+                dismissButton = if (uploadAlert.isUnlistedForCorrection && uploadAlert.mediaId.isNotBlank()) {
+                    {
+                        TextButton(
+                            onClick = viewModel::dismissUploadModerationAlert,
+                            modifier = Modifier.testTag("later_upload_moderation_alert_button")
+                        ) {
+                            Text(text = "Later", color = VizmoTextSecondary)
+                        }
+                    }
+                } else null,
                 modifier = Modifier.testTag("upload_moderation_alert_dialog")
             )
         }
 
         val commentWarning = uiState.commentSafetyWarning?.takeUnless { it.isServiceError }
         if (commentWarning != null) {
+            var editedCommentDraft by remember(commentWarning.flagId, commentWarning.originalCommentText) {
+                mutableStateOf(commentWarning.originalCommentText)
+            }
             AlertDialog(
                 onDismissRequest = viewModel::dismissCommentSafetyWarning,
                 containerColor = VizmoSurfaceElevated,
@@ -1320,9 +1455,9 @@ private fun VizmoAppContent(
                 textContentColor = VizmoTextSecondary,
                 title = {
                     Text(
-                        text = "Comment Blocked by AI Safety Filter",
+                        text = "Comment Policy Warning",
                         fontWeight = FontWeight.Bold,
-                        color = VizmoLiveRed
+                        color = VizmoOrange
                     )
                 },
                 text = {
@@ -1332,27 +1467,68 @@ private fun VizmoAppContent(
                         Text(
                             text = "Reason: ${commentWarning.categoryLabel}",
                             fontWeight = FontWeight.SemiBold,
-                            color = VizmoTextPrimary
+                            color = VizmoLiveRed
                         )
                         Text(text = commentWarning.reason)
-                        if (!commentWarning.isServiceError) {
-                            Text(
-                                text = "This comment was not posted publicly and has been logged for Vizmo safety review. Please keep comments respectful and free of abusive language or threats.",
-                                color = VizmoTextSecondary
+                        Text(
+                            text = "Your comment was blocked before posting publicly. Edit & resubmit a respectful comment or discard it within 24 hours so no strike affects your profile.",
+                            color = VizmoTextSecondary
+                        )
+                        if (commentWarning.mediaId.isNotBlank()) {
+                            OutlinedTextField(
+                                value = editedCommentDraft,
+                                onValueChange = { editedCommentDraft = it.take(1000) },
+                                label = { Text("Edit your comment") },
+                                minLines = 2,
+                                maxLines = 4,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = VizmoOrange,
+                                    unfocusedBorderColor = VizmoDivider,
+                                    focusedLabelColor = VizmoOrange,
+                                    unfocusedLabelColor = VizmoTextSecondary,
+                                    focusedTextColor = VizmoTextPrimary,
+                                    unfocusedTextColor = VizmoTextPrimary,
+                                    cursorColor = VizmoOrange
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("edit_blocked_comment_input")
                             )
                         }
                     }
                 },
                 confirmButton = {
-                    Button(
-                        onClick = viewModel::dismissCommentSafetyWarning,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = VizmoLiveRed,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier.testTag("dismiss_comment_safety_warning_button")
+                    if (commentWarning.mediaId.isNotBlank()) {
+                        Button(
+                            onClick = { viewModel.resubmitEditedCommentFromWarning(editedCommentDraft) },
+                            enabled = editedCommentDraft.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = VizmoOrange,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.testTag("resubmit_edited_comment_button")
+                        ) {
+                            Text(text = "Edit & Resubmit", fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        Button(
+                            onClick = viewModel::dismissCommentSafetyWarning,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = VizmoOrange,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.testTag("dismiss_comment_safety_warning_button")
+                        ) {
+                            Text(text = "OK", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = viewModel::discardBlockedCommentFromWarning,
+                        modifier = Modifier.testTag("discard_blocked_comment_button")
                     ) {
-                        Text(text = "OK", fontWeight = FontWeight.Bold)
+                        Text(text = "Discard (0 Strike)", color = VizmoLiveRed, fontWeight = FontWeight.SemiBold)
                     }
                 },
                 modifier = Modifier.testTag("comment_safety_warning_dialog")

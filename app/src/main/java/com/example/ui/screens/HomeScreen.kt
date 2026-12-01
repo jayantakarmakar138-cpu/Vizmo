@@ -23,8 +23,10 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -34,12 +36,17 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -94,6 +101,9 @@ fun HomeScreen(
     currentUserId: String = "",
     onEditVideoThumbnailClick: ((VideoItem) -> Unit)? = null,
     onBoostVideoClick: ((VideoItem) -> Unit)? = null,
+    isLoadingMoreVideos: Boolean = false,
+    hasMoreVideos: Boolean = false,
+    onLoadMoreVideos: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -240,7 +250,21 @@ fun HomeScreen(
                         maxWidth >= 900.dp -> 3
                         else -> 2
                     }
+                    val gridState = rememberLazyGridState()
+                    LaunchedEffect(gridState, videos.size, hasMoreVideos, isLoadingMoreVideos, isSearchActive) {
+                        snapshotFlow {
+                            val layoutInfo = gridState.layoutInfo
+                            val totalItems = layoutInfo.totalItemsCount
+                            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                            totalItems > 0 && lastVisible >= totalItems - 2
+                        }.distinctUntilChanged().collect { nearEnd ->
+                            if (nearEnd && !isSearchActive && hasMoreVideos && !isLoadingMoreVideos) {
+                                onLoadMoreVideos()
+                            }
+                        }
+                    }
                     LazyVerticalGrid(
+                        state = gridState,
                         columns = GridCells.Fixed(columns),
                         contentPadding = PaddingValues(
                             start = 16.dp,
@@ -348,9 +372,32 @@ fun HomeScreen(
                                 )
                             }
                         }
+                        if (!isSearchActive && (isLoadingMoreVideos || hasMoreVideos)) {
+                            item(span = { GridItemSpan(columns) }, key = "pagination_footer_wide") {
+                                FeedPaginationFooter(
+                                    isLoadingMore = isLoadingMoreVideos,
+                                    hasMore = hasMoreVideos,
+                                    onLoadMore = onLoadMoreVideos
+                                )
+                            }
+                        }
                     }
                 } else {
+                    val listState = rememberLazyListState()
+                    LaunchedEffect(listState, videos.size, hasMoreVideos, isLoadingMoreVideos, isSearchActive) {
+                        snapshotFlow {
+                            val layoutInfo = listState.layoutInfo
+                            val totalItems = layoutInfo.totalItemsCount
+                            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                            totalItems > 0 && lastVisible >= totalItems - 2
+                        }.distinctUntilChanged().collect { nearEnd ->
+                            if (nearEnd && !isSearchActive && hasMoreVideos && !isLoadingMoreVideos) {
+                                onLoadMoreVideos()
+                            }
+                        }
+                    }
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier
                             .fillMaxSize()
                             .testTag("home_video_feed"),
@@ -463,8 +510,66 @@ fun HomeScreen(
                                 )
                             }
                         }
+                        if (!isSearchActive && (isLoadingMoreVideos || hasMoreVideos)) {
+                            item(key = "pagination_footer_mobile") {
+                                Box(modifier = Modifier.widthIn(max = 600.dp)) {
+                                    FeedPaginationFooter(
+                                        isLoadingMore = isLoadingMoreVideos,
+                                        hasMore = hasMoreVideos,
+                                        onLoadMore = onLoadMoreVideos
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeedPaginationFooter(
+    isLoadingMore: Boolean,
+    hasMore: Boolean,
+    onLoadMore: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 16.dp, horizontal = 16.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        if (isLoadingMore) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.testTag("feed_pagination_loading")
+            ) {
+                CircularProgressIndicator(
+                    color = VizmoOrange,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = "Loading next 10 videos...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = VizmoTextSecondary
+                )
+            }
+        } else if (hasMore) {
+            OutlinedButton(
+                onClick = onLoadMore,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("load_more_videos_button")
+            ) {
+                Text(
+                    text = "Load more videos",
+                    color = VizmoOrange,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                )
             }
         }
     }

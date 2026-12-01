@@ -29,6 +29,7 @@ import com.example.data.FirestoreUserNotification
 import com.example.data.FirestoreVideoComment
 import com.example.data.FirestoreVideoEngagement
 import com.example.data.FirestoreVideoRecord
+import com.example.data.LiveReplayStorageAndDownloadManager
 import com.example.data.MonetizationEngine
 import com.example.data.MonetizationFormValidator
 import com.example.data.MonetizationSetupFormInput
@@ -40,7 +41,9 @@ import com.example.data.VizmoAdSurface
 import com.example.data.VizmoFirestoreRepository
 import com.example.data.VizmoPreferencesRepository
 import com.example.data.VizmoSampleCatalog
+import com.example.data.VizmoSearchHelper
 import com.example.data.YouTubeDynamicService
+import com.google.firebase.firestore.DocumentSnapshot
 import com.example.data.model.BoostPackageTier
 import com.example.data.model.BoostRequestRecord
 import com.example.data.model.BoostTargetMedia
@@ -98,6 +101,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.NumberFormat
 import java.util.Locale
 import java.util.UUID
@@ -115,6 +119,28 @@ data class DeleteMediaTarget(
     val isShort: Boolean
 )
 
+data class FixFlaggedMediaTarget(
+    val mediaId: String,
+    val isShort: Boolean,
+    val title: String,
+    val description: String,
+    val tags: List<String>,
+    val moderationReason: String,
+    val violationCategory: String,
+    val correctionDeadlineAtMillis: Long,
+    val strikeLocked: Boolean,
+    val audioMutedTrimmed: Boolean
+)
+
+data class EditVideoSeoTarget(
+    val mediaId: String,
+    val isShort: Boolean,
+    val title: String,
+    val description: String,
+    val tags: List<String>,
+    val uploadCategoryLabel: String?
+)
+
 data class UploadModerationAlert(
     val decisionCode: String,
     val violationCategoryLabel: String,
@@ -124,13 +150,23 @@ data class UploadModerationAlert(
     val monetizationDisabled: Boolean,
     val isServiceError: Boolean = false,
     val removedMediaTitle: String? = null,
-    val isPostUploadTakedown: Boolean = false
+    val isPostUploadTakedown: Boolean = false,
+    val mediaId: String = "",
+    val isShort: Boolean = false,
+    val isUnlistedForCorrection: Boolean = false,
+    val correctionDeadlineAtMillis: Long = 0L,
+    val strikeLocked: Boolean = false
 )
 
 data class CommentSafetyWarning(
     val categoryLabel: String,
     val reason: String,
-    val isServiceError: Boolean = false
+    val isServiceError: Boolean = false,
+    val flagId: String? = null,
+    val mediaId: String = "",
+    val isShort: Boolean = false,
+    val originalCommentText: String = "",
+    val warningExpiresAtMillis: Long = 0L
 )
 
 private data class FirestoreSnapshotBundle(
@@ -179,6 +215,8 @@ data class VizmoUiState(
     val searchQuery: String = "",
     val searchSuggestions: List<String> = emptyList(),
     val isHydratingRemoteFeed: Boolean = false,
+    val isLoadingMoreVideos: Boolean = false,
+    val hasMoreFeedVideos: Boolean = false,
     val firestoreErrorMessage: String? = null,
     val videos: List<VideoItem> = VizmoSampleCatalog.initialVideos,
     val shorts: List<ShortItem> = VizmoSampleCatalog.initialShorts,
@@ -230,6 +268,10 @@ data class VizmoUiState(
     val isRunningUploadSafetyCheck: Boolean = false,
     val uploadSafetyStatusMessage: String? = null,
     val uploadModerationAlert: UploadModerationAlert? = null,
+    val fixFlaggedMediaTarget: FixFlaggedMediaTarget? = null,
+    val isSubmittingMediaCorrection: Boolean = false,
+    val editVideoSeoTarget: EditVideoSeoTarget? = null,
+    val isSavingVideoSeo: Boolean = false,
     val isCheckingCommentSafety: Boolean = false,
     val commentSafetyWarning: CommentSafetyWarning? = null,
     val brandCollabTargetChannelId: String? = null,
@@ -237,6 +279,8 @@ data class VizmoUiState(
     val sentBrandCollabs: List<BrandCollabRequest> = emptyList(),
     val isSubmittingBrandCollab: Boolean = false,
     val updatingBrandCollabId: String? = null,
+    val downloadingLiveReplayIds: Set<String> = emptySet(),
+    val downloadedLiveReplayIds: Set<String> = emptySet(),
     val snackbarMessage: String? = null
 ) {
     val unreadNotificationsCount: Int
@@ -267,14 +311,21 @@ data class VizmoUiState(
 
     val selectedCreatorVideos: List<VideoItem>
         get() = selectedCreatorProfileId?.let { id ->
-            videos.filter { it.channel.id == id || it.ownerUid == id }
-                .sortedByDescending { it.createdAtMillis }
+            val isViewingOwnChannel = userProfile.uid.isNotBlank() && id == userProfile.uid
+            videos.filter { video ->
+                !video.isExpiredLiveReplay() &&
+                    (video.channel.id == id || video.ownerUid == id) &&
+                    (isViewingOwnChannel || video.isPubliclyDiscoverable)
+            }.sortedByDescending { it.createdAtMillis }
         } ?: emptyList()
 
     val selectedCreatorShorts: List<ShortItem>
         get() = selectedCreatorProfileId?.let { id ->
-            shorts.filter { it.creator.id == id || it.ownerUid == id }
-                .sortedByDescending { it.createdAtMillis }
+            val isViewingOwnChannel = userProfile.uid.isNotBlank() && id == userProfile.uid
+            shorts.filter { shortItem ->
+                (shortItem.creator.id == id || shortItem.ownerUid == id) &&
+                    (isViewingOwnChannel || shortItem.isPubliclyDiscoverable)
+            }.sortedByDescending { it.createdAtMillis }
         } ?: emptyList()
 
     val selectedCreatorTimeline: List<CreatorMediaItem>
@@ -289,30 +340,26 @@ data class VizmoUiState(
 
     val filteredHomeVideos: List<VideoItem>
         get() {
-            val tokens = searchQuery.trim().lowercase()
-                .removePrefix("#")
-                .removePrefix("@")
-                .split(Regex("[\\s,]+"))
-                .map { it.trim().removePrefix("#").removePrefix("@") }
-                .filter { it.isNotBlank() }
+            val tokens = VizmoSearchHelper.extractSearchTokens(searchQuery)
 
             val matched = videos.filter { video ->
+                if (!video.isPubliclyDiscoverable) return@filter false
                 val categoryMatches = selectedCategory.matchesVideo(video)
                 val queryMatches = if (tokens.isEmpty()) {
                     true
                 } else {
-                    val searchable = buildString {
-                        append(video.title.lowercase()).append(' ')
-                        append(video.channel.name.lowercase()).append(' ')
-                        append(video.channel.handle.lowercase()).append(' ')
-                        append(video.category.label.lowercase()).append(' ')
-                        append(video.uploadCategoryLabel?.lowercase().orEmpty()).append(' ')
-                        append(video.location?.lowercase().orEmpty()).append(' ')
-                        append(video.description.lowercase()).append(' ')
-                        append(video.keywords.joinToString(" ").lowercase()).append(' ')
-                        append(video.youtubeVideoId?.lowercase().orEmpty())
-                    }
-                    tokens.all { token -> searchable.contains(token) }
+                    VizmoSearchHelper.matchesQuery(
+                        rawQuery = searchQuery,
+                        title = video.title,
+                        description = video.description,
+                        keywords = (video.tags + video.keywords).distinct(),
+                        creatorName = video.channel.name,
+                        creatorHandle = video.channel.handle,
+                        categoryLabel = video.category.label,
+                        uploadCategoryLabel = video.uploadCategoryLabel,
+                        location = video.location,
+                        extraText = video.titleLowercase.ifBlank { video.youtubeVideoId }
+                    )
                 }
                 categoryMatches && queryMatches
             }
@@ -334,29 +381,26 @@ data class VizmoUiState(
 
     val filteredHomeShorts: List<ShortItem>
         get() {
-            val tokens = searchQuery.trim().lowercase()
-                .removePrefix("#")
-                .removePrefix("@")
-                .split(Regex("[\\s,]+"))
-                .map { it.trim().removePrefix("#").removePrefix("@") }
-                .filter { it.isNotBlank() }
+            val tokens = VizmoSearchHelper.extractSearchTokens(searchQuery)
 
             val matched = shorts.filter { shortItem ->
+                if (!shortItem.isPubliclyDiscoverable) return@filter false
                 val catMatches = selectedCategory.matchesShort(shortItem)
                 val queryMatches = if (tokens.isEmpty()) {
                     true
                 } else {
-                    val searchable = buildString {
-                        append(shortItem.title.lowercase()).append(' ')
-                        append(shortItem.caption.lowercase()).append(' ')
-                        append(shortItem.creator.name.lowercase()).append(' ')
-                        append(shortItem.creator.handle.lowercase()).append(' ')
-                        append(shortItem.musicTrackName.lowercase()).append(' ')
-                        append(shortItem.uploadCategoryLabel?.lowercase().orEmpty()).append(' ')
-                        append(shortItem.location?.lowercase().orEmpty()).append(' ')
-                        append(shortItem.keywords.joinToString(" ").lowercase())
-                    }
-                    tokens.all { token -> searchable.contains(token) }
+                    VizmoSearchHelper.matchesQuery(
+                        rawQuery = searchQuery,
+                        title = shortItem.title,
+                        description = shortItem.caption,
+                        keywords = (shortItem.tags + shortItem.keywords).distinct(),
+                        creatorName = shortItem.creator.name,
+                        creatorHandle = shortItem.creator.handle,
+                        categoryLabel = VideoCategory.SHORTS.label,
+                        uploadCategoryLabel = shortItem.uploadCategoryLabel,
+                        location = shortItem.location,
+                        extraText = shortItem.titleLowercase.ifBlank { shortItem.musicTrackName }
+                    )
                 }
                 catMatches && queryMatches
             }
@@ -368,15 +412,15 @@ data class VizmoUiState(
 
     val matchingSearchChannels: List<Channel>
         get() {
-            val query = searchQuery.trim().lowercase().removePrefix("@")
+            val query = VizmoSearchHelper.normalizeUnicode(searchQuery).removePrefix("@")
             if (query.isBlank()) return emptyList()
-            val tokens = query.split(Regex("[\\s,]+")).filter { it.isNotBlank() }
+            val tokens = VizmoSearchHelper.extractSearchTokens(query)
             if (tokens.isEmpty()) return emptyList()
             return channels.filter { channel ->
-                val searchable = "${channel.name.lowercase()} ${channel.handle.lowercase()} ${channel.bio.lowercase()}"
+                val searchable = VizmoSearchHelper.normalizeUnicode("${channel.name} ${channel.handle} ${channel.bio}")
                 tokens.all { token -> searchable.contains(token) }
             }.sortedWith(
-                compareByDescending<Channel> { it.name.lowercase().startsWith(query) }
+                compareByDescending<Channel> { VizmoSearchHelper.normalizeUnicode(it.name).startsWith(query) }
                     .thenByDescending { it.subscriberCount }
             ).take(8)
         }
@@ -407,20 +451,20 @@ data class VizmoUiState(
 
     val trendingVideos: List<VideoItem>
         get() = VideoRankingEngine.rankHomeOrCategoryFeed(
-            matchedVideos = videos,
+            matchedVideos = videos.filter { it.isPubliclyDiscoverable },
             selectedCategory = VideoCategory.TRENDING,
             userCategoryInterests = userCategoryInterests
         )
 
     val testingPoolVideos: List<VideoItem>
-        get() = videos.filter { it.distributionTier == DistributionTier.INITIAL_TESTING_POOL }
+        get() = videos.filter { it.isPubliclyDiscoverable && it.distributionTier == DistributionTier.INITIAL_TESTING_POOL }
 
     val subscribedChannels: List<Channel>
         get() = channels.filter { subscribedChannelIds.contains(it.id) }
 
     val subscriptionFeedVideos: List<VideoItem>
         get() {
-            val base = videos.filter { subscribedChannelIds.contains(it.channel.id) }
+            val base = videos.filter { it.isPubliclyDiscoverable && subscribedChannelIds.contains(it.channel.id) }
             val byChannel = if (selectedSubscriptionChannelId != null) {
                 base.filter { it.channel.id == selectedSubscriptionChannelId }
             } else {
@@ -436,17 +480,20 @@ data class VizmoUiState(
         }
 
     val historyVideos: List<VideoItem>
-        get() = historyVideoIds.mapNotNull { id -> videos.firstOrNull { it.id == id } }
+        get() = historyVideoIds.mapNotNull { id -> videos.firstOrNull { it.id == id && it.isPubliclyDiscoverable } }
 
     val watchLaterVideos: List<VideoItem>
-        get() = videos.filter { watchLaterIds.contains(it.id) }
+        get() = videos.filter { watchLaterIds.contains(it.id) && it.isPubliclyDiscoverable }
 
     val likedVideos: List<VideoItem>
-        get() = videos.filter { likedVideoIds.contains(it.id) }
+        get() = videos.filter { likedVideoIds.contains(it.id) && it.isPubliclyDiscoverable }
 
     val userUploadedVideos: List<VideoItem>
         get() = videos
-            .filter { it.isUserUploaded || (userProfile.uid.isNotBlank() && it.ownerUid == userProfile.uid) }
+            .filter {
+                !it.isExpiredLiveReplay() &&
+                    (it.isUserUploaded || (userProfile.uid.isNotBlank() && it.ownerUid == userProfile.uid))
+            }
             .sortedByDescending { it.createdAtMillis }
 
     val userUploadedShorts: List<ShortItem>
@@ -460,6 +507,12 @@ data class VizmoUiState(
             shorts = userUploadedShorts,
             formatViewsLabel = { views -> "${formatCompactCount(views.toInt())} views" }
         )
+
+    val flaggedOwnerMedia: List<CreatorMediaItem>
+        get() = userUploadedTimeline.filter { it.isFlaggedForCorrection }
+
+    val activeOwnerLiveReplays: List<CreatorMediaItem>
+        get() = userUploadedTimeline.filter { it.isLiveReplay && !it.isLive && !it.isExpiredLiveReplay() }
 }
 
 private data class TransientUiState(
@@ -472,6 +525,8 @@ private data class TransientUiState(
     val searchQuery: String = "",
     val searchSuggestions: List<String> = emptyList(),
     val isHydratingRemoteFeed: Boolean = false,
+    val isLoadingMoreVideos: Boolean = false,
+    val hasMoreFeedVideos: Boolean = false,
     val videos: List<VideoItem> = VizmoSampleCatalog.initialVideos,
     val shorts: List<ShortItem> = VizmoSampleCatalog.initialShorts,
     val channels: List<Channel> = VizmoSampleCatalog.channels,
@@ -509,6 +564,7 @@ private data class TransientUiState(
     val editingThumbnailTarget: ThumbnailEditTarget? = null,
     val pendingThumbnailByMediaId: Map<String, String> = emptyMap(),
     val endedLiveDurationByVideoId: Map<String, String> = emptyMap(),
+    val endedLiveExpiresAtByVideoId: Map<String, Long> = emptyMap(),
     val localCategoryInterestsOverride: Map<String, Int>? = null,
     val localLiveCheersByVideoId: Map<String, List<LiveCheerEvent>> = emptyMap(),
     val latestLiveCheerBanner: LiveCheerEvent? = null,
@@ -528,6 +584,10 @@ private data class TransientUiState(
     val isRunningUploadSafetyCheck: Boolean = false,
     val uploadSafetyStatusMessage: String? = null,
     val uploadModerationAlert: UploadModerationAlert? = null,
+    val fixFlaggedMediaTarget: FixFlaggedMediaTarget? = null,
+    val isSubmittingMediaCorrection: Boolean = false,
+    val editVideoSeoTarget: EditVideoSeoTarget? = null,
+    val isSavingVideoSeo: Boolean = false,
     val isCheckingCommentSafety: Boolean = false,
     val commentSafetyWarning: CommentSafetyWarning? = null,
     val localStrikeCountOverride: Int? = null,
@@ -540,6 +600,8 @@ private data class TransientUiState(
     val localBrandCollabStatusOverrides: Map<String, BrandCollabStatus> = emptyMap(),
     val isSubmittingBrandCollab: Boolean = false,
     val updatingBrandCollabId: String? = null,
+    val downloadingLiveReplayIds: Set<String> = emptySet(),
+    val downloadedLiveReplayIds: Set<String> = emptySet(),
     val snackbarMessage: String? = null
 )
 
@@ -556,6 +618,13 @@ class VizmoViewModel(
         VizmoSafetyModerationService(appContext)
     }
     private val transientState = MutableStateFlow(TransientUiState())
+    private val paginatedPublicVideosFlow = MutableStateFlow<Result<List<FirestoreVideoRecord>>>(Result.success(emptyList()))
+    @Volatile
+    private var lastPublicVideoCursor: DocumentSnapshot? = null
+    private val isFetchingFeedPage = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val processedExpiredStrikeIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val processedExpiredLiveReplayIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val isRunningLiveReplayCleanup = java.util.concurrent.atomic.AtomicBoolean(false)
     private var suggestionJob: Job? = null
     private var interestSyncJob: Job? = null
     private var cheerBannerDismissJob: Job? = null
@@ -616,9 +685,9 @@ class VizmoViewModel(
     private val realtimeSearchVideosFlow = transientState
         .map { Triple(it.isSearchActive, it.searchQuery.trim(), it.selectedCategory) }
         .distinctUntilChanged()
-        .debounce(120L)
+        .debounce(150L)
         .flatMapLatest { (searchActive, query, category) ->
-            if (currentUserId.isBlank() || !searchActive || query.isBlank()) {
+            if (currentUserId.isBlank() || query.isBlank()) {
                 flowOf(Result.success(emptyList()))
             } else {
                 firestoreRepository.searchVideosRealtime(query, category)
@@ -632,7 +701,7 @@ class VizmoViewModel(
             firestoreRepository.observeCurrentUser(currentUserId),
             firestoreRepository.observeUserLibrary(currentUserId),
             firestoreRepository.observePublicCreators(),
-            firestoreRepository.observePublicVideos(),
+            paginatedPublicVideosFlow,
             firestoreRepository.observeCreatorVideos(currentUserId)
         ) { userRes, libraryRes, creatorsRes, videosRes, creatorVideosRes ->
             FirestoreSnapshotBundle(
@@ -800,6 +869,7 @@ class VizmoViewModel(
                 likedCommentIds = transient.likedCommentIds,
                 pendingThumbnailByMediaId = transient.pendingThumbnailByMediaId,
                 endedLiveDurationByVideoId = transient.endedLiveDurationByVideoId,
+                endedLiveExpiresAtByVideoId = transient.endedLiveExpiresAtByVideoId,
                 deletedMediaIds = transient.deletedMediaIds
             ),
             extraImpressions = transient.impressionsByMediaId,
@@ -1172,6 +1242,8 @@ class VizmoViewModel(
             searchQuery = transient.searchQuery,
             searchSuggestions = transient.searchSuggestions,
             isHydratingRemoteFeed = transient.isHydratingRemoteFeed,
+            isLoadingMoreVideos = transient.isLoadingMoreVideos,
+            hasMoreFeedVideos = transient.hasMoreFeedVideos,
             firestoreErrorMessage = firstError,
             videos = enrichedVideos,
             shorts = enrichedShorts,
@@ -1223,6 +1295,10 @@ class VizmoViewModel(
             isRunningUploadSafetyCheck = transient.isRunningUploadSafetyCheck,
             uploadSafetyStatusMessage = transient.uploadSafetyStatusMessage,
             uploadModerationAlert = transient.uploadModerationAlert,
+            fixFlaggedMediaTarget = transient.fixFlaggedMediaTarget,
+            isSubmittingMediaCorrection = transient.isSubmittingMediaCorrection,
+            editVideoSeoTarget = transient.editVideoSeoTarget,
+            isSavingVideoSeo = transient.isSavingVideoSeo,
             isCheckingCommentSafety = transient.isCheckingCommentSafety,
             commentSafetyWarning = transient.commentSafetyWarning,
             brandCollabTargetChannelId = transient.brandCollabTargetChannelId,
@@ -1230,6 +1306,8 @@ class VizmoViewModel(
             sentBrandCollabs = mergedSentBrandCollabs,
             isSubmittingBrandCollab = transient.isSubmittingBrandCollab,
             updatingBrandCollabId = transient.updatingBrandCollabId,
+            downloadingLiveReplayIds = transient.downloadingLiveReplayIds,
+            downloadedLiveReplayIds = transient.downloadedLiveReplayIds,
             snackbarMessage = transient.snackbarMessage
         )
     }.catch { error ->
@@ -1258,9 +1336,97 @@ class VizmoViewModel(
     )
 
     init {
+        loadInitialPublicFeedPage()
         hydrateYouTubeMetadata()
         observeAutoPayoutThreshold()
         observePushTopicsAndRealTimeAlerts()
+        observeExpiredCorrectionWindows()
+        observeExpiredLiveReplays()
+        runLiveReplayAutoCleanup()
+    }
+
+    /**
+     * Loads ONLY the initial batch of 10 public videos/Shorts via Firestore `limit(10)`
+     * to conserve Firestore document reads and network bandwidth.
+     */
+    private fun loadInitialPublicFeedPage() {
+        if (currentUserId.isBlank()) return
+        runLiveReplayAutoCleanup()
+        if (!isFetchingFeedPage.compareAndSet(false, true)) return
+        transientState.update { it.copy(isHydratingRemoteFeed = true) }
+        viewModelScope.launch {
+            try {
+                val res = firestoreRepository.fetchPublicVideosPage(
+                    pageSize = VizmoSearchHelper.FEED_PAGE_SIZE,
+                    startAfterSnapshot = null
+                )
+                if (res.isSuccess) {
+                    val page = res.getOrThrow()
+                    lastPublicVideoCursor = page.lastVisibleSnapshot
+                    paginatedPublicVideosFlow.value = Result.success(page.items)
+                    transientState.update {
+                        it.copy(
+                            isHydratingRemoteFeed = false,
+                            hasMoreFeedVideos = page.hasMore
+                        )
+                    }
+                } else {
+                    paginatedPublicVideosFlow.value = Result.failure(
+                        res.exceptionOrNull() ?: IllegalStateException("Failed to load feed page")
+                    )
+                    transientState.update {
+                        it.copy(
+                            isHydratingRemoteFeed = false,
+                            hasMoreFeedVideos = false
+                        )
+                    }
+                }
+            } finally {
+                isFetchingFeedPage.set(false)
+            }
+        }
+    }
+
+    /**
+     * Loads the next batch of 10 videos/Shorts using Firestore `startAfter(lastPublicVideoCursor)` + `limit(10)`
+     * when the user scrolls to the bottom of Home or Shorts feeds.
+     */
+    fun loadNextFeedPage() {
+        if (currentUserId.isBlank()) return
+        runLiveReplayAutoCleanup()
+        val currentState = transientState.value
+        if (!currentState.hasMoreFeedVideos || currentState.isLoadingMoreVideos) return
+        val cursor = lastPublicVideoCursor ?: return
+        if (!isFetchingFeedPage.compareAndSet(false, true)) return
+
+        transientState.update { it.copy(isLoadingMoreVideos = true) }
+        viewModelScope.launch {
+            try {
+                val res = firestoreRepository.fetchPublicVideosPage(
+                    pageSize = VizmoSearchHelper.FEED_PAGE_SIZE,
+                    startAfterSnapshot = cursor
+                )
+                if (res.isSuccess) {
+                    val page = res.getOrThrow()
+                    if (page.lastVisibleSnapshot != null) {
+                        lastPublicVideoCursor = page.lastVisibleSnapshot
+                    }
+                    val existingItems = paginatedPublicVideosFlow.value.getOrNull().orEmpty()
+                    val combinedItems = (existingItems + page.items).distinctBy { it.id }
+                    paginatedPublicVideosFlow.value = Result.success(combinedItems)
+                    transientState.update {
+                        it.copy(
+                            isLoadingMoreVideos = false,
+                            hasMoreFeedVideos = page.hasMore && page.items.isNotEmpty()
+                        )
+                    }
+                } else {
+                    transientState.update { it.copy(isLoadingMoreVideos = false) }
+                }
+            } finally {
+                isFetchingFeedPage.set(false)
+            }
+        }
     }
 
     private fun observePushTopicsAndRealTimeAlerts() {
@@ -1416,6 +1582,9 @@ class VizmoViewModel(
                 isPlayerFullscreen = false
             )
         }
+        if (tab == VizmoTab.YOU || tab == VizmoTab.HOME) {
+            runLiveReplayAutoCleanup()
+        }
     }
 
     fun openShort(shortId: String) {
@@ -1445,6 +1614,7 @@ class VizmoViewModel(
                 isPlayerFullscreen = false
             )
         }
+        runLiveReplayAutoCleanup()
     }
 
     fun closeCreatorChannel() {
@@ -2680,11 +2850,498 @@ class VizmoViewModel(
         transientState.update { it.copy(commentSafetyWarning = null) }
     }
 
+    fun discardBlockedCommentFromWarning() {
+        val warning = transientState.value.commentSafetyWarning
+        transientState.update { it.copy(commentSafetyWarning = null) }
+        val flagId = warning?.flagId
+        if (!flagId.isNullOrBlank() && currentUserId.isNotBlank()) {
+            viewModelScope.launch {
+                runCatching {
+                    firestoreRepository.updateFlaggedCommentUserAction(
+                        flagId = flagId,
+                        userActionStatus = "DISCARDED"
+                    )
+                }
+            }
+        }
+        showMessage("Blocked comment discarded — no strike applied to your profile.")
+    }
+
+    fun resubmitEditedCommentFromWarning(editedCommentText: String) {
+        val warning = transientState.value.commentSafetyWarning ?: return
+        val trimmed = editedCommentText.trim().take(1000)
+        if (trimmed.isEmpty()) {
+            showMessage("Please write a respectful comment before resubmitting.")
+            return
+        }
+        transientState.update { it.copy(commentSafetyWarning = null) }
+        val flagId = warning.flagId
+        if (!flagId.isNullOrBlank() && currentUserId.isNotBlank()) {
+            viewModelScope.launch {
+                runCatching {
+                    firestoreRepository.updateFlaggedCommentUserAction(
+                        flagId = flagId,
+                        userActionStatus = "EDITED_RESUBMITTED"
+                    )
+                }
+            }
+        }
+        if (warning.isShort) {
+            addShortComment(warning.mediaId, trimmed)
+        } else {
+            addComment(warning.mediaId, trimmed)
+        }
+    }
+
+    fun openFixFlaggedMediaSheet(mediaId: String, isShort: Boolean) {
+        val snapshot = uiState.value
+        val target = if (isShort) {
+            val s = snapshot.shorts.firstOrNull { it.id == mediaId } ?: return
+            FixFlaggedMediaTarget(
+                mediaId = s.id,
+                isShort = true,
+                title = s.title,
+                description = s.caption,
+                tags = if (s.tags.isNotEmpty()) s.tags else s.keywords.filterNot { it.equals("vizmo", true) }.take(12),
+                moderationReason = s.moderationReason?.takeIf { it.isNotBlank() }
+                    ?: "Copyright or community safety flag detected during AI review.",
+                violationCategory = s.violationCategory?.takeIf { it.isNotBlank() } ?: "COPYRIGHT",
+                correctionDeadlineAtMillis = s.correctionDeadlineAtMillis,
+                strikeLocked = s.strikeLocked,
+                audioMutedTrimmed = s.audioMutedTrimmed
+            )
+        } else {
+            val v = snapshot.videos.firstOrNull { it.id == mediaId } ?: return
+            FixFlaggedMediaTarget(
+                mediaId = v.id,
+                isShort = false,
+                title = v.title,
+                description = v.description,
+                tags = if (v.tags.isNotEmpty()) v.tags else v.keywords.filterNot { it.equals("vizmo", true) }.take(12),
+                moderationReason = v.moderationReason?.takeIf { it.isNotBlank() }
+                    ?: "Copyright or community safety flag detected during AI review.",
+                violationCategory = v.violationCategory?.takeIf { it.isNotBlank() } ?: "COPYRIGHT",
+                correctionDeadlineAtMillis = v.correctionDeadlineAtMillis,
+                strikeLocked = v.strikeLocked,
+                audioMutedTrimmed = v.audioMutedTrimmed
+            )
+        }
+        transientState.update {
+            it.copy(
+                uploadModerationAlert = null,
+                fixFlaggedMediaTarget = target
+            )
+        }
+    }
+
+    fun openFixFlaggedMediaSheet(item: CreatorMediaItem) {
+        openFixFlaggedMediaSheet(mediaId = item.rawMediaId, isShort = item.isShort)
+    }
+
+    fun dismissFixFlaggedMediaSheet() {
+        transientState.update {
+            it.copy(
+                fixFlaggedMediaTarget = null,
+                isSubmittingMediaCorrection = false
+            )
+        }
+    }
+
+    fun deleteFlaggedMediaCleanly(mediaId: String, isShort: Boolean) {
+        transientState.update {
+            it.copy(
+                fixFlaggedMediaTarget = null,
+                uploadModerationAlert = null,
+                isSubmittingMediaCorrection = false
+            )
+        }
+        viewModelScope.launch {
+            if (currentUserId.isNotBlank() && mediaId.isNotBlank()) {
+                runCatching {
+                    firestoreRepository.deleteUserVideo(videoId = mediaId, ownerUid = currentUserId)
+                }
+            }
+            transientState.update { state ->
+                state.copy(
+                    deletedMediaIds = state.deletedMediaIds + mediaId,
+                    videos = state.videos.filterNot { it.id == mediaId },
+                    shorts = state.shorts.filterNot { it.id == mediaId },
+                    activeVideoId = if (state.activeVideoId == mediaId) null else state.activeVideoId,
+                    selectedShortId = if (state.selectedShortId == mediaId) null else state.selectedShortId
+                )
+            }
+            showMessage("Flagged video deleted cleanly within correction window — 0 strikes applied.")
+        }
+    }
+
+    fun submitFlaggedMediaCorrection(
+        mediaId: String,
+        isShort: Boolean,
+        updatedTitle: String,
+        updatedDescription: String,
+        updatedTags: List<String>,
+        replacementVideoUri: Uri?,
+        replacementFileName: String?,
+        muteOrTrimAudio: Boolean,
+        appealNote: String
+    ) {
+        val snapshot = uiState.value
+        val profile = snapshot.userProfile
+        val creatorId = currentUserId.ifBlank { "guest_creator" }
+        val cleanTitle = updatedTitle.trim().take(200).ifBlank { "Untitled Vizmo Video" }
+        val cleanDesc = updatedDescription.trim().take(2000)
+        val cleanAppeal = appealNote.trim().take(500).takeIf { it.isNotBlank() }
+        val cleanTags = updatedTags
+            .map { VizmoSearchHelper.normalizeUnicode(it.removePrefix("#")).take(VizmoSearchHelper.MAX_KEYWORD_LENGTH) }
+            .filter { it.isNotBlank() && !containsExternalLink(it) }
+            .distinct()
+            .take(VizmoSearchHelper.MAX_FIRESTORE_KEYWORDS)
+
+        transientState.update { it.copy(isSubmittingMediaCorrection = true) }
+
+        viewModelScope.launch {
+            val replacementUriStr = replacementVideoUri?.toString()
+            val fingerprint = if (!replacementUriStr.isNullOrBlank()) {
+                withContext(Dispatchers.IO) {
+                    VizmoSearchHelper.computeVideoFingerprint(
+                        context = appContext,
+                        videoUriString = replacementUriStr,
+                        displayName = replacementFileName
+                    )
+                }
+            } else {
+                VizmoSearchHelper.VideoFingerprintResult()
+            }
+
+            val otherCreatorCatalog = VizmoSearchHelper.collectOtherCreatorCatalogForCopyrightCheck(
+                uploadingCreatorUid = creatorId,
+                videos = snapshot.videos.filterNot { it.id == mediaId },
+                shorts = snapshot.shorts.filterNot { it.id == mediaId }
+            )
+            val remoteCrossMatch = if (currentUserId.isNotBlank() && !replacementUriStr.isNullOrBlank()) {
+                firestoreRepository.findCrossCreatorCopyrightMatch(
+                    uploaderUid = creatorId,
+                    videoHash = fingerprint.videoHash,
+                    contentFingerprint = fingerprint.contentFingerprint
+                )
+            } else null
+
+            val combinedOtherHashes = buildSet {
+                addAll(otherCreatorCatalog.videoHashes)
+                remoteCrossMatch?.videoHash?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }?.let { add(it) }
+            }
+            val combinedOtherFingerprints = buildSet {
+                addAll(otherCreatorCatalog.contentFingerprints)
+                remoteCrossMatch?.contentFingerprint?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }?.let { add(it) }
+            }
+
+            val existingVideo = snapshot.videos.firstOrNull { it.id == mediaId }
+            val existingShort = snapshot.shorts.firstOrNull { it.id == mediaId }
+            val categoryLabel = existingVideo?.uploadCategoryLabel ?: existingShort?.uploadCategoryLabel ?: "Original"
+            val feedCategoryLabel = existingVideo?.category?.label ?: VideoCategory.SHORTS.label
+            val existingLocation = existingVideo?.location ?: existingShort?.location
+            val existingThumb = existingVideo?.thumbnailUri ?: existingShort?.coverUri
+            val candidateFileName = replacementFileName?.trim()?.take(160)?.takeIf { it.isNotBlank() }
+                ?: if (muteOrTrimAudio) "cleaned_original_audio.mp4" else existingVideo?.originalFileName ?: existingShort?.originalFileName
+
+            val verifyRequest = UploadModerationRequest(
+                title = cleanTitle,
+                description = cleanDesc,
+                categoryLabel = categoryLabel,
+                tags = cleanTags,
+                originalFileName = candidateFileName,
+                isShort = isShort,
+                thumbnailUri = existingThumb,
+                uploaderUserId = creatorId,
+                videoHash = fingerprint.videoHash,
+                contentFingerprint = fingerprint.contentFingerprint,
+                mediaMetadataHints = fingerprint.metadataHints,
+                existingCatalogTitles = otherCreatorCatalog.titles,
+                existingFileNames = otherCreatorCatalog.fileNames,
+                existingOtherCreatorHashes = combinedOtherHashes,
+                existingOtherCreatorFingerprints = combinedOtherFingerprints,
+                audioMutedOrTrimmed = muteOrTrimAudio,
+                correctionAppealNote = cleanAppeal
+            )
+
+            val verdict = safetyModerationService.moderateUpload(verifyRequest)
+            when (verdict) {
+                is UploadModerationResult.Blocked -> {
+                    transientState.update { it.copy(isSubmittingMediaCorrection = false) }
+                    showMessage("Still flagged: ${verdict.reason}")
+                }
+                is UploadModerationResult.Approved, is UploadModerationResult.Error -> {
+                    val indexed = VizmoSearchHelper.buildKeywordsAndSearchableText(
+                        rawTags = cleanTags,
+                        title = cleanTitle,
+                        description = cleanDesc,
+                        categoryLabel = categoryLabel,
+                        feedCategoryLabel = feedCategoryLabel,
+                        location = existingLocation,
+                        isShorts = isShort,
+                        creatorName = profile.name,
+                        creatorHandle = profile.handle,
+                        isDisallowedUrl = ::containsExternalLink
+                    )
+                    val titleLower = VizmoSearchHelper.normalizeUnicode(cleanTitle).take(200)
+                    if (currentUserId.isNotBlank()) {
+                        firestoreRepository.restoreClearedVideoToPublic(
+                            videoId = mediaId,
+                            title = cleanTitle,
+                            description = cleanDesc,
+                            tags = cleanTags,
+                            keywords = indexed.keywords,
+                            searchableText = indexed.searchableText,
+                            titleLowercase = titleLower,
+                            replacementVideoUrl = replacementUriStr,
+                            replacementFileName = candidateFileName,
+                            replacementVideoHash = fingerprint.videoHash,
+                            replacementContentFingerprint = fingerprint.contentFingerprint,
+                            appealNote = cleanAppeal,
+                            audioMutedTrimmed = muteOrTrimAudio
+                        )
+                    }
+                    transientState.update { state ->
+                        state.copy(
+                            isSubmittingMediaCorrection = false,
+                            fixFlaggedMediaTarget = null,
+                            videos = state.videos.map { v ->
+                                if (v.id == mediaId) {
+                                    v.copy(
+                                        title = cleanTitle,
+                                        titleLowercase = titleLower,
+                                        description = cleanDesc,
+                                        tags = cleanTags,
+                                        keywords = indexed.keywords,
+                                        videoUrl = replacementUriStr ?: v.videoUrl,
+                                        fallbackStreamUrl = replacementUriStr ?: v.fallbackStreamUrl,
+                                        originalFileName = candidateFileName ?: v.originalFileName,
+                                        videoHash = fingerprint.videoHash ?: v.videoHash,
+                                        contentFingerprint = fingerprint.contentFingerprint ?: v.contentFingerprint,
+                                        status = "public",
+                                        isPublic = true,
+                                        moderationStatus = "CLEAN",
+                                        moderationReason = null,
+                                        violationCategory = null,
+                                        correctionDeadlineAtMillis = 0L,
+                                        strikeLocked = false,
+                                        appealNote = cleanAppeal,
+                                        audioMutedTrimmed = muteOrTrimAudio
+                                    )
+                                } else v
+                            },
+                            shorts = state.shorts.map { s ->
+                                if (s.id == mediaId) {
+                                    s.copy(
+                                        title = cleanTitle,
+                                        titleLowercase = titleLower,
+                                        caption = cleanDesc,
+                                        tags = cleanTags,
+                                        keywords = indexed.keywords,
+                                        videoUrl = replacementUriStr ?: s.videoUrl,
+                                        fallbackStreamUrl = replacementUriStr ?: s.fallbackStreamUrl,
+                                        originalFileName = candidateFileName ?: s.originalFileName,
+                                        videoHash = fingerprint.videoHash ?: s.videoHash,
+                                        contentFingerprint = fingerprint.contentFingerprint ?: s.contentFingerprint,
+                                        status = "public",
+                                        isPublic = true,
+                                        moderationStatus = "CLEAN",
+                                        moderationReason = null,
+                                        violationCategory = null,
+                                        correctionDeadlineAtMillis = 0L,
+                                        strikeLocked = false,
+                                        appealNote = cleanAppeal,
+                                        audioMutedTrimmed = muteOrTrimAudio
+                                    )
+                                } else s
+                            }
+                        )
+                    }
+                    showMessage("Verified clean! Your video is restored to public visibility with 0 strikes.")
+                }
+            }
+        }
+    }
+
+    fun openEditVideoSeoSheet(item: CreatorMediaItem) {
+        val currentTags = if (item.tags.isNotEmpty()) {
+            item.tags
+        } else {
+            item.keywords.filterNot { it.equals("vizmo", ignoreCase = true) }.take(15)
+        }
+        transientState.update {
+            it.copy(
+                editVideoSeoTarget = EditVideoSeoTarget(
+                    mediaId = item.rawMediaId,
+                    isShort = item.isShort,
+                    title = item.title,
+                    description = item.description,
+                    tags = currentTags,
+                    uploadCategoryLabel = item.uploadCategoryLabel
+                )
+            )
+        }
+    }
+
+    fun openEditVideoSeoSheet(video: VideoItem) {
+        openEditVideoSeoSheet(CreatorMediaItem.LongVideo(video))
+    }
+
+    fun dismissEditVideoSeoSheet() {
+        transientState.update {
+            it.copy(
+                editVideoSeoTarget = null,
+                isSavingVideoSeo = false
+            )
+        }
+    }
+
+    fun saveVideoSeoKeywords(
+        mediaId: String,
+        isShort: Boolean,
+        updatedTitle: String,
+        updatedDescription: String,
+        updatedTags: List<String>
+    ) {
+        val snapshot = uiState.value
+        val profile = snapshot.userProfile
+        val cleanTitle = updatedTitle.trim().take(200)
+        if (cleanTitle.isEmpty()) {
+            showMessage("Title cannot be empty.")
+            return
+        }
+        val cleanDesc = updatedDescription.trim().take(2000)
+        val cleanTags = updatedTags
+            .map { VizmoSearchHelper.normalizeUnicode(it.removePrefix("#")).take(VizmoSearchHelper.MAX_KEYWORD_LENGTH) }
+            .filter { it.isNotBlank() && !containsExternalLink(it) }
+            .distinct()
+            .take(VizmoSearchHelper.MAX_FIRESTORE_KEYWORDS)
+
+        val existingVideo = snapshot.videos.firstOrNull { it.id == mediaId }
+        val existingShort = snapshot.shorts.firstOrNull { it.id == mediaId }
+        val categoryLabel = existingVideo?.uploadCategoryLabel ?: existingShort?.uploadCategoryLabel ?: "Original"
+        val feedCategoryLabel = existingVideo?.category?.label ?: VideoCategory.SHORTS.label
+        val location = existingVideo?.location ?: existingShort?.location
+
+        val indexed = VizmoSearchHelper.buildKeywordsAndSearchableText(
+            rawTags = cleanTags,
+            title = cleanTitle,
+            description = cleanDesc,
+            categoryLabel = categoryLabel,
+            feedCategoryLabel = feedCategoryLabel,
+            location = location,
+            isShorts = isShort,
+            creatorName = profile.name,
+            creatorHandle = profile.handle,
+            isDisallowedUrl = ::containsExternalLink
+        )
+        val titleLower = VizmoSearchHelper.normalizeUnicode(cleanTitle).take(200)
+
+        transientState.update { it.copy(isSavingVideoSeo = true) }
+        viewModelScope.launch {
+            if (currentUserId.isNotBlank()) {
+                firestoreRepository.updateVideoSeoAndMetadata(
+                    videoId = mediaId,
+                    title = cleanTitle,
+                    description = cleanDesc,
+                    tags = cleanTags,
+                    keywords = indexed.keywords,
+                    searchableText = indexed.searchableText,
+                    titleLowercase = titleLower
+                )
+            }
+            transientState.update { state ->
+                state.copy(
+                    isSavingVideoSeo = false,
+                    editVideoSeoTarget = null,
+                    videos = state.videos.map { v ->
+                        if (v.id == mediaId) {
+                            v.copy(
+                                title = cleanTitle,
+                                titleLowercase = titleLower,
+                                description = cleanDesc,
+                                tags = cleanTags,
+                                keywords = indexed.keywords
+                            )
+                        } else v
+                    },
+                    shorts = state.shorts.map { s ->
+                        if (s.id == mediaId) {
+                            s.copy(
+                                title = cleanTitle,
+                                titleLowercase = titleLower,
+                                caption = cleanDesc,
+                                tags = cleanTags,
+                                keywords = indexed.keywords
+                            )
+                        } else s
+                    }
+                )
+            }
+            showMessage("Search keywords & SEO metadata saved! Ranking updated.")
+        }
+    }
+
+    private fun observeExpiredCorrectionWindows() {
+        viewModelScope.launch {
+            uiState
+                .map { it.flaggedOwnerMedia }
+                .distinctUntilChanged()
+                .collect { flaggedItems ->
+                    val now = System.currentTimeMillis()
+                    flaggedItems.forEach { item ->
+                        if (item.moderationStatus.equals("FLAGGED", ignoreCase = true) &&
+                            !item.strikeLocked &&
+                            item.correctionDeadlineAtMillis > 0L &&
+                            now > item.correctionDeadlineAtMillis &&
+                            processedExpiredStrikeIds.add(item.rawMediaId)
+                        ) {
+                            lockExpiredCorrectionWindowStrike(item)
+                        }
+                    }
+                }
+        }
+    }
+
+    private suspend fun lockExpiredCorrectionWindowStrike(item: CreatorMediaItem) {
+        val lockReason = "Correction window expired unfixed for \"${item.title.take(60)}\": ${item.moderationReason.orEmpty()}"
+        if (currentUserId.isNotBlank()) {
+            runCatching { firestoreRepository.lockExpiredVideoStrike(item.rawMediaId) }
+            val strikeRes = firestoreRepository.recordCreatorPolicyStrike(
+                uid = currentUserId,
+                violationCode = if (item.violationCategory.equals("COPYRIGHT", true)) "copyright_violation" else "blocked_policy_violation",
+                reason = lockReason
+            ).getOrNull()
+            if (strikeRes != null) {
+                transientState.update { st ->
+                    st.copy(
+                        localStrikeCountOverride = strikeRes.strikeCount,
+                        localAccountSuspendedOverride = strikeRes.accountSuspended,
+                        localMonetizationEnabledOverride = strikeRes.monetizationEnabled,
+                        localLastStrikeReason = lockReason.take(300),
+                        localSuspensionReason = strikeRes.suspensionReason ?: st.localSuspensionReason
+                    )
+                }
+            }
+        }
+        transientState.update { state ->
+            state.copy(
+                videos = state.videos.map { v ->
+                    if (v.id == item.rawMediaId) v.copy(moderationStatus = "STRIKE_LOCKED", strikeLocked = true, isPublic = false, status = "unlisted") else v
+                },
+                shorts = state.shorts.map { s ->
+                    if (s.id == item.rawMediaId) s.copy(moderationStatus = "STRIKE_LOCKED", strikeLocked = true, isPublic = false, status = "unlisted") else s
+                }
+            )
+        }
+    }
+
     private fun formatCommentViolationLabel(rawCategory: String): String = when (rawCategory.uppercase(Locale.US)) {
         "ABUSIVE_LANGUAGE" -> "Abusive / Vulgar Language"
         "HARASSMENT" -> "Harassment / Bullying"
         "THREAT_VIOLENCE" -> "Threat / Violence"
         "HATE_SPEECH" -> "Hate Speech"
+        "SPAM" -> "Spam / Scam Promotion"
         else -> "Community Safety Violation"
     }
 
@@ -2695,7 +3352,8 @@ class VizmoViewModel(
         commentText: String,
         blocked: CommentModerationResult.Blocked
     ) {
-        if (currentUserId.isNotBlank()) {
+        val warningExpiresAt = System.currentTimeMillis() + VizmoSearchHelper.COMMENT_WARNING_WINDOW_MILLIS
+        val loggedFlagId = if (currentUserId.isNotBlank()) {
             firestoreRepository.logFlaggedComment(
                 FirestoreFlaggedComment(
                     videoId = videoId,
@@ -2706,87 +3364,130 @@ class VizmoViewModel(
                     violationCategory = blocked.violationCategory,
                     severity = blocked.severity,
                     reason = blocked.reason,
-                    status = "BLOCKED"
+                    status = "BLOCKED",
+                    warningExpiresAt = warningExpiresAt,
+                    userActionStatus = "WARNING_ISSUED"
                 )
-            )
-        }
+            ).getOrNull()
+        } else null
+
         transientState.update {
             it.copy(
                 isCheckingCommentSafety = false,
                 commentSafetyWarning = CommentSafetyWarning(
                     categoryLabel = formatCommentViolationLabel(blocked.violationCategory),
                     reason = blocked.reason,
-                    isServiceError = false
+                    isServiceError = false,
+                    flagId = loggedFlagId,
+                    mediaId = videoId,
+                    isShort = mediaType == "SHORT",
+                    originalCommentText = commentText,
+                    warningExpiresAtMillis = warningExpiresAt
                 )
             )
         }
     }
 
+    /**
+     * Automatically unlists a flagged video (`visibility = "UNLISTED"`, `status = "unlisted"`, `isPublic = false`)
+     * and opens a fair 48-hour Creator Correction Window WITHOUT permanently damaging or incrementing
+     * the creator's 3-strike counter until the window expires unfixed.
+     */
     private suspend fun enforcePostUploadTakedownAndStrike(
         mediaId: String,
         mediaTitle: String,
         isShort: Boolean,
         blocked: UploadModerationResult.Blocked
     ) {
+        // Never interrupt or stop an active Go Live broadcast
+        if (transientState.value.activeLiveBroadcast?.videoId == mediaId) {
+            android.util.Log.d("VizmoSafety", "Skipping post-upload unlist for active live stream $mediaId")
+            return
+        }
+        val correctionDeadlineMillis = System.currentTimeMillis() + VizmoSearchHelper.CORRECTION_WINDOW_MILLIS
         if (currentUserId.isNotBlank() && mediaId.isNotBlank()) {
             runCatching {
-                firestoreRepository.deleteUserVideo(videoId = mediaId, ownerUid = currentUserId)
+                firestoreRepository.unlistFlaggedVideo(
+                    videoId = mediaId,
+                    reason = blocked.reason,
+                    violationCategory = blocked.violationCategory.name,
+                    correctionDeadlineAtMillis = correctionDeadlineMillis
+                )
+            }
+            runCatching {
+                firestoreRepository.createNotificationIfAbsent(
+                    recipientUid = currentUserId,
+                    notification = FirestoreUserNotification(
+                        notificationId = "warn_${mediaId}_${System.currentTimeMillis() / 1000L}",
+                        recipientUserId = currentUserId,
+                        actorUserId = currentUserId,
+                        actorName = "Vizmo Trust & Safety",
+                        actorColorHex = 0xFFFF6B1A,
+                        type = "POLICY_WARNING",
+                        title = "Action Required (48h Window): Video Unlisted",
+                        message = "\"${mediaTitle.take(60)}\" was unlisted (${blocked.violationCategory.displayLabel}). Fix or delete within 48h to avoid a strike.",
+                        videoId = mediaId,
+                        channelId = currentUserId,
+                        unread = true
+                    )
+                )
             }
         }
+
         val currentProfile = uiState.value.userProfile
-        val fallbackNextStrikes = (currentProfile.strikeCount + 1).coerceIn(1, 10)
-        val fallbackSuspended = fallbackNextStrikes >= 3
-        val strikeResult = if (currentUserId.isNotBlank()) {
-            firestoreRepository.recordCreatorPolicyStrike(
-                uid = currentUserId,
-                violationCode = blocked.decision.code,
-                reason = blocked.reason
-            ).getOrNull()
-        } else {
-            null
-        }
-        val finalStrikes = strikeResult?.strikeCount ?: fallbackNextStrikes
-        val finalSuspended = strikeResult?.accountSuspended ?: fallbackSuspended
-        val finalMonetizationEnabled = strikeResult?.monetizationEnabled ?: !finalSuspended
-        val finalSuspensionReason = strikeResult?.suspensionReason
-            ?: if (finalSuspended) {
-                "Account suspended and monetization disabled after reaching 3 policy/copyright strikes."
-            } else {
-                null
-            }
         transientState.update { state ->
             val closingActive = state.activeVideoId == mediaId
-            val closingLive = state.activeLiveBroadcast?.videoId == mediaId
             state.copy(
-                deletedMediaIds = if (mediaId.isNotBlank()) state.deletedMediaIds + mediaId else state.deletedMediaIds,
-                videos = if (mediaId.isNotBlank()) state.videos.filterNot { it.id == mediaId } else state.videos,
-                shorts = if (mediaId.isNotBlank()) state.shorts.filterNot { it.id == mediaId } else state.shorts,
+                videos = state.videos.map { v ->
+                    if (v.id == mediaId) {
+                        v.copy(
+                            status = "unlisted",
+                            isPublic = false,
+                            moderationStatus = "FLAGGED",
+                            moderationReason = blocked.reason,
+                            violationCategory = blocked.violationCategory.name,
+                            correctionDeadlineAtMillis = correctionDeadlineMillis,
+                            strikeLocked = false
+                        )
+                    } else v
+                },
+                shorts = state.shorts.map { s ->
+                    if (s.id == mediaId) {
+                        s.copy(
+                            status = "unlisted",
+                            isPublic = false,
+                            moderationStatus = "FLAGGED",
+                            moderationReason = blocked.reason,
+                            violationCategory = blocked.violationCategory.name,
+                            correctionDeadlineAtMillis = correctionDeadlineMillis,
+                            strikeLocked = false
+                        )
+                    } else s
+                },
                 activeVideoId = if (closingActive) null else state.activeVideoId,
                 isPlayerExpanded = if (closingActive) false else state.isPlayerExpanded,
                 isPlayerFullscreen = if (closingActive) false else state.isPlayerFullscreen,
-                activeLiveBroadcast = if (closingLive) null else state.activeLiveBroadcast,
                 inlinePlayingVideoId = if (state.inlinePlayingVideoId == mediaId) null else state.inlinePlayingVideoId,
                 optionsMenuVideoId = if (state.optionsMenuVideoId == mediaId) null else state.optionsMenuVideoId,
                 activeShortCommentsId = if (state.activeShortCommentsId == mediaId) null else state.activeShortCommentsId,
                 selectedShortId = if (state.selectedShortId == mediaId) null else state.selectedShortId,
                 isRunningUploadSafetyCheck = false,
                 uploadSafetyStatusMessage = null,
-                localStrikeCountOverride = finalStrikes,
-                localAccountSuspendedOverride = finalSuspended,
-                localMonetizationEnabledOverride = finalMonetizationEnabled,
-                localLastStrikeReason = "[${blocked.decision.code}] ${blocked.reason}".take(300),
-                localSuspensionReason = finalSuspensionReason ?: state.localSuspensionReason,
-                isCreateSheetOpen = if (finalSuspended) false else state.isCreateSheetOpen,
                 uploadModerationAlert = UploadModerationAlert(
                     decisionCode = blocked.decision.code,
                     violationCategoryLabel = blocked.violationCategory.displayLabel,
                     reason = blocked.reason,
-                    strikeCount = finalStrikes,
-                    accountSuspended = finalSuspended,
-                    monetizationDisabled = !finalMonetizationEnabled,
+                    strikeCount = currentProfile.strikeCount,
+                    accountSuspended = currentProfile.accountSuspended,
+                    monetizationDisabled = !currentProfile.monetizationEnabled,
                     isServiceError = false,
                     removedMediaTitle = mediaTitle,
-                    isPostUploadTakedown = true
+                    isPostUploadTakedown = true,
+                    mediaId = mediaId,
+                    isShort = isShort,
+                    isUnlistedForCorrection = true,
+                    correctionDeadlineAtMillis = correctionDeadlineMillis,
+                    strikeLocked = false
                 )
             )
         }
@@ -3840,20 +4541,26 @@ class VizmoViewModel(
         val resolvedThumbnailUrl = customThumbnailUri?.trim()?.take(1000)?.takeIf { it.isNotBlank() }
             ?: directUriString
 
-        val existingTitlesBeforeUpload = snapshot.videos.map { it.title } + snapshot.shorts.map { it.title }
-        val existingFilesBeforeUpload = snapshot.videos.mapNotNull { it.originalFileName } +
-            snapshot.shorts.mapNotNull { it.originalFileName }
+        // Cross-creator-only copyright comparison: NEVER compare against the uploading creator's own videos or Shorts
+        val otherCreatorCatalog = VizmoSearchHelper.collectOtherCreatorCatalogForCopyrightCheck(
+            uploadingCreatorUid = creatorId,
+            videos = snapshot.videos,
+            shorts = snapshot.shorts
+        )
 
-        val cleanKeywords = buildSearchKeywords(
+        val indexedSearch = VizmoSearchHelper.buildKeywordsAndSearchableText(
             rawTags = tags,
+            title = cleanTitle,
+            description = cleanDesc,
             categoryLabel = uploadCategory.displayLabel,
             feedCategoryLabel = uploadCategory.feedCategory.label,
             location = cleanLocation,
             isShorts = false,
-            title = cleanTitle,
             creatorName = profile.name,
-            creatorHandle = profile.handle
+            creatorHandle = profile.handle,
+            isDisallowedUrl = ::containsExternalLink
         )
+        val cleanKeywords = indexedSearch.keywords
 
         val creatorChannel = Channel(
             id = creatorId,
@@ -3882,6 +4589,13 @@ class VizmoViewModel(
             ?: "https://storage.googleapis.com/exoplayer-test-media-0/BigBuckBunny_320x180.mp4"
         val videoUrl = directUriString ?: fallbackUrl
         val resolvedCategory = if (isLive) VideoCategory.LIVE else uploadCategory.feedCategory
+
+        val cleanTags = tags
+            .map { VizmoSearchHelper.normalizeUnicode(it.removePrefix("#")).take(VizmoSearchHelper.MAX_KEYWORD_LENGTH) }
+            .filter { it.isNotBlank() && !containsExternalLink(it) }
+            .distinct()
+            .take(VizmoSearchHelper.MAX_FIRESTORE_KEYWORDS)
+        val titleLower = VizmoSearchHelper.normalizeUnicode(cleanTitle).take(200)
 
         val newVideo = VideoItem(
             id = docId,
@@ -3913,7 +4627,12 @@ class VizmoViewModel(
             ownerUid = creatorId,
             createdAtMillis = nowMillis,
             isPaidPartnership = isPaidPartnership,
-            sponsorBrandName = if (isPaidPartnership) BrandCollabValidator.sanitizeSponsorBrandName(sponsorBrandName) else null
+            sponsorBrandName = if (isPaidPartnership) BrandCollabValidator.sanitizeSponsorBrandName(sponsorBrandName) else null,
+            tags = cleanTags,
+            titleLowercase = titleLower,
+            status = "public",
+            isPublic = true,
+            moderationStatus = "CLEAN"
         )
 
         val liveSession = if (isLive) {
@@ -3957,19 +4676,71 @@ class VizmoViewModel(
             )
         }
 
-        val postUploadModerationRequest = UploadModerationRequest(
-            title = cleanTitle,
-            description = cleanDesc,
-            categoryLabel = uploadCategory.displayLabel,
-            tags = tags,
-            originalFileName = fileLabel,
-            isShort = false,
-            thumbnailUri = customThumbnailUri?.trim()?.takeIf { it.isNotBlank() },
-            existingCatalogTitles = existingTitlesBeforeUpload,
-            existingFileNames = existingFilesBeforeUpload
-        )
-
         viewModelScope.launch {
+            val fingerprint = if (!isLive && !directUriString.isNullOrBlank()) {
+                withContext(Dispatchers.IO) {
+                    VizmoSearchHelper.computeVideoFingerprint(
+                        context = appContext,
+                        videoUriString = directUriString,
+                        displayName = fileLabel,
+                        durationLabel = resolvedDuration
+                    )
+                }
+            } else {
+                VizmoSearchHelper.VideoFingerprintResult()
+            }
+
+            if (fingerprint.videoHash != null || fingerprint.contentFingerprint != null) {
+                transientState.update { st ->
+                    st.copy(
+                        videos = st.videos.map { v ->
+                            if (v.id == docId) {
+                                v.copy(
+                                    videoHash = fingerprint.videoHash,
+                                    contentFingerprint = fingerprint.contentFingerprint
+                                )
+                            } else v
+                        }
+                    )
+                }
+            }
+
+            // Cross-creator-only lookup against Firestore BEFORE saving (never matches uploader's own videos)
+            val remoteCrossCreatorMatch = if (!isLive && currentUserId.isNotBlank()) {
+                firestoreRepository.findCrossCreatorCopyrightMatch(
+                    uploaderUid = currentUserId,
+                    videoHash = fingerprint.videoHash,
+                    contentFingerprint = fingerprint.contentFingerprint
+                )
+            } else null
+
+            val combinedOtherHashes = buildSet {
+                addAll(otherCreatorCatalog.videoHashes)
+                remoteCrossCreatorMatch?.videoHash?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }?.let { add(it) }
+            }
+            val combinedOtherFingerprints = buildSet {
+                addAll(otherCreatorCatalog.contentFingerprints)
+                remoteCrossCreatorMatch?.contentFingerprint?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }?.let { add(it) }
+            }
+
+            val postUploadModerationRequest = UploadModerationRequest(
+                title = cleanTitle,
+                description = cleanDesc,
+                categoryLabel = uploadCategory.displayLabel,
+                tags = cleanTags,
+                originalFileName = fileLabel,
+                isShort = false,
+                thumbnailUri = customThumbnailUri?.trim()?.takeIf { it.isNotBlank() },
+                uploaderUserId = creatorId,
+                videoHash = fingerprint.videoHash,
+                contentFingerprint = fingerprint.contentFingerprint,
+                mediaMetadataHints = fingerprint.metadataHints,
+                existingCatalogTitles = otherCreatorCatalog.titles,
+                existingFileNames = otherCreatorCatalog.fileNames,
+                existingOtherCreatorHashes = combinedOtherHashes,
+                existingOtherCreatorFingerprints = combinedOtherFingerprints
+            )
+
             if (currentUserId.isNotBlank()) {
                 val record = FirestoreVideoRecord(
                     userId = currentUserId,
@@ -3978,6 +4749,7 @@ class VizmoViewModel(
                     creatorHandle = profile.handle,
                     creatorAvatarColorHex = 0xFFFF6600,
                     title = cleanTitle,
+                    titleLowercase = titleLower,
                     description = cleanDesc,
                     videoUrl = videoUrl,
                     fallbackStreamUrl = fallbackUrl,
@@ -3986,6 +4758,8 @@ class VizmoViewModel(
                     formatType = VideoFormatType.LONG_FORMAT.name,
                     category = resolvedCategory.name,
                     visibility = "PUBLIC",
+                    status = "public",
+                    isPublic = true,
                     viewCount = 1L,
                     watchSeconds = 60L,
                     baseLikesCount = 1L,
@@ -3997,6 +4771,11 @@ class VizmoViewModel(
                     originalFileName = fileLabel,
                     originalUpload = true,
                     keywords = cleanKeywords,
+                    tags = cleanTags,
+                    searchableText = indexedSearch.searchableText,
+                    videoHash = fingerprint.videoHash,
+                    contentFingerprint = fingerprint.contentFingerprint,
+                    moderationStatus = "CLEAN",
                     paidPartnership = isPaidPartnership,
                     sponsorBrandName = if (isPaidPartnership) BrandCollabValidator.sanitizeSponsorBrandName(sponsorBrandName) else null
                 )
@@ -4050,13 +4829,16 @@ class VizmoViewModel(
                 }
             }
 
-            // Run automated safety & copyright check AFTER upload submission; directly removes video & issues strike only on violation
-            launchPostUploadSafetyAndCopyrightCheck(
-                mediaId = docId,
-                mediaTitle = cleanTitle,
-                isShort = false,
-                request = postUploadModerationRequest
-            )
+            // Do NOT run copyright/post-upload takedown checks during live camera broadcasts (Go Live)
+            // so live sessions stream smoothly without false 2-3s copyright popups or interruptions.
+            if (!isLive) {
+                launchPostUploadSafetyAndCopyrightCheck(
+                    mediaId = docId,
+                    mediaTitle = cleanTitle,
+                    isShort = false,
+                    request = postUploadModerationRequest
+                )
+            }
         }
     }
 
@@ -4065,15 +4847,22 @@ class VizmoViewModel(
         val elapsedLabel = formatPreviewMillis(elapsedSeconds.coerceAtLeast(1L) * 1000L)
         val videoId = activeSession.videoId
         val creatorId = currentUserId.ifBlank { "guest_creator" }
+        val endedAtMillis = System.currentTimeMillis()
+        val expiresAtMillis = VizmoSearchHelper.computeLiveReplayExpiresAtMillis(endedAtMillis)
 
         transientState.update { state ->
             state.copy(
                 activeLiveBroadcast = null,
                 endedLiveDurationByVideoId = state.endedLiveDurationByVideoId + (videoId to elapsedLabel),
+                endedLiveExpiresAtByVideoId = state.endedLiveExpiresAtByVideoId + (videoId to expiresAtMillis),
                 videos = state.videos.map { video ->
                     if (video.id == videoId) {
                         video.copy(
                             isLive = false,
+                            isLiveReplay = true,
+                            liveEndedAtMillis = endedAtMillis,
+                            expiresAtMillis = expiresAtMillis,
+                            liveReplayExpired = false,
                             durationLabel = elapsedLabel,
                             subtitleBadge = "LIVE REPLAY",
                             timeAgoLabel = "Streamed just now",
@@ -4084,15 +4873,189 @@ class VizmoViewModel(
                 channels = state.channels.map { ch ->
                     if (ch.id == creatorId) ch.copy(isLiveNow = false) else ch
                 },
-                snackbarMessage = "Live broadcast ended ($elapsedLabel) · Saved to your channel"
+                snackbarMessage = "Live broadcast ended ($elapsedLabel) · Replay saved for 7 days. Download to keep or re-post permanently."
             )
         }
 
         if (currentUserId.isNotBlank()) {
             viewModelScope.launch {
-                val res = firestoreRepository.endLiveBroadcast(videoId, elapsedLabel)
+                val res = firestoreRepository.endLiveBroadcast(
+                    videoId = videoId,
+                    elapsedDurationLabel = elapsedLabel,
+                    endedAtMillis = endedAtMillis,
+                    expiresAtMillis = expiresAtMillis
+                )
                 if (res.isFailure) {
                     showMessage("Broadcast ended locally — cloud status update failed: ${res.exceptionOrNull()?.localizedMessage ?: "Network issue"}")
+                }
+            }
+        }
+    }
+
+    /**
+     * Automatically removes expired live replays (>= 7 days after stream end) from both
+     * Firebase Storage and Firestore whenever the app loads, feeds are fetched, or a profile/studio is opened.
+     * NEVER touches creator financial records, live gift earnings, or payout history.
+     */
+    fun runLiveReplayAutoCleanup() {
+        val nowMillis = System.currentTimeMillis()
+        // 1. Immediately prune any expired live replays from local in-memory state so they disappear instantly.
+        val locallyExpiredIds = transientState.value.videos
+            .filter { it.isExpiredLiveReplay(nowMillis) }
+            .map { it.id }
+            .toSet()
+        if (locallyExpiredIds.isNotEmpty()) {
+            transientState.update { state ->
+                state.copy(
+                    deletedMediaIds = state.deletedMediaIds + locallyExpiredIds,
+                    videos = state.videos.filterNot { locallyExpiredIds.contains(it.id) },
+                    activeVideoId = state.activeVideoId?.takeUnless { locallyExpiredIds.contains(it) },
+                    isPlayerExpanded = if (state.activeVideoId != null && locallyExpiredIds.contains(state.activeVideoId)) false else state.isPlayerExpanded
+                )
+            }
+        }
+
+        if (currentUserId.isBlank()) return
+        if (!isRunningLiveReplayCleanup.compareAndSet(false, true)) return
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val cleanupRes = firestoreRepository.cleanupExpiredLiveReplaysForOwner(
+                    ownerUid = currentUserId,
+                    nowMillis = nowMillis
+                )
+                val cleanedIds = cleanupRes.getOrNull().orEmpty()
+                if (cleanedIds.isNotEmpty()) {
+                    processedExpiredLiveReplayIds.addAll(cleanedIds)
+                    transientState.update { state ->
+                        state.copy(
+                            deletedMediaIds = state.deletedMediaIds + cleanedIds,
+                            videos = state.videos.filterNot { cleanedIds.contains(it.id) },
+                            activeVideoId = state.activeVideoId?.takeUnless { cleanedIds.contains(it) },
+                            isPlayerExpanded = if (state.activeVideoId != null && cleanedIds.contains(state.activeVideoId)) false else state.isPlayerExpanded
+                        )
+                    }
+                    android.util.Log.d(
+                        "VizmoViewModel",
+                        "Auto-deleted ${cleanedIds.size} expired 7-day live replay(s); financial/gift/payout records preserved."
+                    )
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                android.util.Log.d("VizmoViewModel", "Live replay cleanup skipped safely: ${t.message}")
+            } finally {
+                isRunningLiveReplayCleanup.set(false)
+            }
+        }
+    }
+
+    /**
+     * Continuously watches live replay records owned by the current creator and triggers automatic
+     * cleanup the moment any replay reaches its 7-day expiration timestamp.
+     */
+    private fun observeExpiredLiveReplays() {
+        if (currentUserId.isBlank()) return
+        viewModelScope.launch {
+            try {
+                firestoreRepository.observeCreatorVideos(currentUserId).collect { result ->
+                    val records = result.getOrNull().orEmpty()
+                    val nowMillis = System.currentTimeMillis()
+                    val expiredOwnerReplays = records.filter { rec ->
+                        rec.isExpiredLiveReplay(nowMillis) &&
+                            rec.id.isNotBlank() &&
+                            processedExpiredLiveReplayIds.add(rec.id)
+                    }
+                    expiredOwnerReplays.forEach { rec ->
+                        launch(Dispatchers.IO) {
+                            runCatching {
+                                firestoreRepository.cleanupExpiredLiveReplayDocument(
+                                    videoId = rec.id,
+                                    ownerUid = currentUserId,
+                                    videoUrl = rec.videoUrl,
+                                    storagePath = rec.storagePath
+                                )
+                            }
+                            transientState.update { state ->
+                                state.copy(
+                                    deletedMediaIds = state.deletedMediaIds + rec.id,
+                                    videos = state.videos.filterNot { it.id == rec.id },
+                                    activeVideoId = state.activeVideoId?.takeUnless { it == rec.id }
+                                )
+                            }
+                        }
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                android.util.Log.d("VizmoViewModel", "Live replay expiry observer stopped safely: ${t.message}")
+            }
+        }
+    }
+
+    fun downloadLiveReplay(item: CreatorMediaItem) {
+        when (item) {
+            is CreatorMediaItem.LongVideo -> downloadLiveReplay(item.video)
+            is CreatorMediaItem.ShortClip -> showMessage("Shorts are stored permanently and do not expire.")
+        }
+    }
+
+    /**
+     * Downloads the creator's own live replay video directly to device storage (Movies/Vizmo Live Replays)
+     * within the 7-day retention window so they can edit and re-post permanently with zero copyright flags.
+     */
+    fun downloadLiveReplay(video: VideoItem) {
+        val context = appContext
+        if (context == null) {
+            showMessage("Unable to access device storage on this screen.")
+            return
+        }
+        val isOwnReplay = video.isUserUploaded ||
+            (currentUserId.isNotBlank() && (video.ownerUid == currentUserId || video.channel.id == currentUserId))
+        if (!isOwnReplay) {
+            showMessage("Only the creator who hosted this live stream can download the live replay.")
+            return
+        }
+        if (video.isExpiredLiveReplay()) {
+            runLiveReplayAutoCleanup()
+            showMessage("This live replay has passed its 7-day retention window and has been removed.")
+            return
+        }
+        if (transientState.value.downloadingLiveReplayIds.contains(video.id)) {
+            showMessage("Download already in progress…")
+            return
+        }
+
+        transientState.update { state ->
+            state.copy(
+                downloadingLiveReplayIds = state.downloadingLiveReplayIds + video.id,
+                snackbarMessage = "Downloading live replay to device storage…"
+            )
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = LiveReplayStorageAndDownloadManager.downloadLiveReplayToDevice(
+                context = context,
+                videoId = video.id,
+                title = video.title,
+                videoUrl = video.videoUrl,
+                fallbackStreamUrl = video.fallbackStreamUrl
+            )
+            transientState.update { state ->
+                val remainingDownloading = state.downloadingLiveReplayIds - video.id
+                if (result.isSuccess) {
+                    val saved = result.getOrThrow()
+                    state.copy(
+                        downloadingLiveReplayIds = remainingDownloading,
+                        downloadedLiveReplayIds = state.downloadedLiveReplayIds + video.id,
+                        snackbarMessage = "Saved ${saved.displayName} to ${saved.savedFolderLabel} · Edit & re-post anytime with 0 copyright flags."
+                    )
+                } else {
+                    state.copy(
+                        downloadingLiveReplayIds = remainingDownloading,
+                        snackbarMessage = "Download failed: ${result.exceptionOrNull()?.localizedMessage ?: "Please check your connection and retry."}"
+                    )
                 }
             }
         }
@@ -4798,20 +5761,26 @@ class VizmoViewModel(
         val resolvedThumbnailUrl = customThumbnailUri?.trim()?.take(1000)?.takeIf { it.isNotBlank() }
             ?: directUriString
 
-        val existingTitlesBeforeUpload = snapshot.videos.map { it.title } + snapshot.shorts.map { it.title }
-        val existingFilesBeforeUpload = snapshot.videos.mapNotNull { it.originalFileName } +
-            snapshot.shorts.mapNotNull { it.originalFileName }
+        // Cross-creator-only copyright comparison: NEVER compare against the uploading creator's own videos or Shorts
+        val otherCreatorCatalog = VizmoSearchHelper.collectOtherCreatorCatalogForCopyrightCheck(
+            uploadingCreatorUid = creatorId,
+            videos = snapshot.videos,
+            shorts = snapshot.shorts
+        )
 
-        val cleanKeywords = buildSearchKeywords(
+        val indexedSearch = VizmoSearchHelper.buildKeywordsAndSearchableText(
             rawTags = tags,
+            title = cleanTitle,
+            description = cleanCaption,
             categoryLabel = uploadCategory.displayLabel,
             feedCategoryLabel = uploadCategory.feedCategory.label,
             location = cleanLocation,
             isShorts = true,
-            title = cleanTitle,
             creatorName = profile.name,
-            creatorHandle = profile.handle
+            creatorHandle = profile.handle,
+            isDisallowedUrl = ::containsExternalLink
         )
+        val cleanKeywords = indexedSearch.keywords
 
         val creatorChannel = Channel(
             id = creatorId,
@@ -4832,6 +5801,13 @@ class VizmoViewModel(
         val nowMillis = System.currentTimeMillis()
         val docId = "short_user_$nowMillis"
         val resolvedDuration = durationLabel?.trim()?.take(24)?.takeIf { it.isNotBlank() } ?: "0:45"
+
+        val cleanTags = tags
+            .map { VizmoSearchHelper.normalizeUnicode(it.removePrefix("#")).take(VizmoSearchHelper.MAX_KEYWORD_LENGTH) }
+            .filter { it.isNotBlank() && !containsExternalLink(it) }
+            .distinct()
+            .take(VizmoSearchHelper.MAX_FIRESTORE_KEYWORDS)
+        val titleLower = VizmoSearchHelper.normalizeUnicode(cleanTitle).take(200)
 
         val newShort = ShortItem(
             id = docId,
@@ -4858,7 +5834,12 @@ class VizmoViewModel(
             ownerUid = creatorId,
             createdAtMillis = nowMillis,
             isPaidPartnership = isPaidPartnership,
-            sponsorBrandName = if (isPaidPartnership) BrandCollabValidator.sanitizeSponsorBrandName(sponsorBrandName) else null
+            sponsorBrandName = if (isPaidPartnership) BrandCollabValidator.sanitizeSponsorBrandName(sponsorBrandName) else null,
+            tags = cleanTags,
+            titleLowercase = titleLower,
+            status = "public",
+            isPublic = true,
+            moderationStatus = "CLEAN"
         )
         transientState.update { state ->
             val updatedChannels = if (state.channels.any { it.id == creatorChannel.id }) {
@@ -4883,19 +5864,67 @@ class VizmoViewModel(
             )
         }
 
-        val postUploadModerationRequest = UploadModerationRequest(
-            title = cleanTitle,
-            description = cleanCaption,
-            categoryLabel = uploadCategory.displayLabel,
-            tags = tags,
-            originalFileName = fileLabel,
-            isShort = true,
-            thumbnailUri = customThumbnailUri?.trim()?.takeIf { it.isNotBlank() },
-            existingCatalogTitles = existingTitlesBeforeUpload,
-            existingFileNames = existingFilesBeforeUpload
-        )
-
         viewModelScope.launch {
+            val fingerprint = withContext(Dispatchers.IO) {
+                VizmoSearchHelper.computeVideoFingerprint(
+                    context = appContext,
+                    videoUriString = directUriString,
+                    displayName = fileLabel,
+                    durationLabel = resolvedDuration
+                )
+            }
+
+            if (fingerprint.videoHash != null || fingerprint.contentFingerprint != null) {
+                transientState.update { st ->
+                    st.copy(
+                        shorts = st.shorts.map { s ->
+                            if (s.id == docId) {
+                                s.copy(
+                                    videoHash = fingerprint.videoHash,
+                                    contentFingerprint = fingerprint.contentFingerprint
+                                )
+                            } else s
+                        }
+                    )
+                }
+            }
+
+            // Cross-creator-only lookup against Firestore BEFORE saving (never matches uploader's own Shorts)
+            val remoteCrossCreatorMatch = if (currentUserId.isNotBlank()) {
+                firestoreRepository.findCrossCreatorCopyrightMatch(
+                    uploaderUid = currentUserId,
+                    videoHash = fingerprint.videoHash,
+                    contentFingerprint = fingerprint.contentFingerprint
+                )
+            } else null
+
+            val combinedOtherHashes = buildSet {
+                addAll(otherCreatorCatalog.videoHashes)
+                remoteCrossCreatorMatch?.videoHash?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }?.let { add(it) }
+            }
+            val combinedOtherFingerprints = buildSet {
+                addAll(otherCreatorCatalog.contentFingerprints)
+                remoteCrossCreatorMatch?.contentFingerprint?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }?.let { add(it) }
+            }
+
+            val postUploadModerationRequest = UploadModerationRequest(
+                title = cleanTitle,
+                description = cleanCaption,
+                categoryLabel = uploadCategory.displayLabel,
+                tags = cleanTags,
+                originalFileName = fileLabel,
+                isShort = true,
+                thumbnailUri = customThumbnailUri?.trim()?.takeIf { it.isNotBlank() },
+                uploaderUserId = creatorId,
+                videoHash = fingerprint.videoHash,
+                contentFingerprint = fingerprint.contentFingerprint,
+                mediaMetadataHints = fingerprint.metadataHints,
+                existingCatalogTitles = otherCreatorCatalog.titles,
+                existingFileNames = otherCreatorCatalog.fileNames,
+                existingOtherCreatorHashes = combinedOtherHashes,
+                existingOtherCreatorFingerprints = combinedOtherFingerprints
+            )
+
             if (currentUserId.isNotBlank()) {
                 val record = FirestoreVideoRecord(
                     userId = currentUserId,
@@ -4904,6 +5933,7 @@ class VizmoViewModel(
                     creatorHandle = profile.handle,
                     creatorAvatarColorHex = 0xFFFF6600,
                     title = cleanTitle,
+                    titleLowercase = titleLower,
                     description = cleanCaption,
                     videoUrl = directUriString,
                     fallbackStreamUrl = directUriString,
@@ -4912,6 +5942,8 @@ class VizmoViewModel(
                     formatType = VideoFormatType.SHORTS.name,
                     category = uploadCategory.feedCategory.name,
                     visibility = "PUBLIC",
+                    status = "public",
+                    isPublic = true,
                     viewCount = 1L,
                     watchSeconds = 15L,
                     baseLikesCount = 1L,
@@ -4923,6 +5955,11 @@ class VizmoViewModel(
                     originalFileName = fileLabel,
                     originalUpload = true,
                     keywords = cleanKeywords,
+                    tags = cleanTags,
+                    searchableText = indexedSearch.searchableText,
+                    videoHash = fingerprint.videoHash,
+                    contentFingerprint = fingerprint.contentFingerprint,
+                    moderationStatus = "CLEAN",
                     paidPartnership = isPaidPartnership,
                     sponsorBrandName = if (isPaidPartnership) BrandCollabValidator.sanitizeSponsorBrandName(sponsorBrandName) else null
                 )
@@ -4956,7 +5993,7 @@ class VizmoViewModel(
                 }
             }
 
-            // Run automated safety & copyright check AFTER upload submission; directly removes Short & issues strike only on violation
+            // Run automated safety & copyright check AFTER upload submission; unlists with 48h correction window on violation
             launchPostUploadSafetyAndCopyrightCheck(
                 mediaId = docId,
                 mediaTitle = cleanTitle,
@@ -4983,36 +6020,21 @@ class VizmoViewModel(
         location: String?,
         isShorts: Boolean,
         title: String = "",
+        description: String = "",
         creatorName: String = "",
         creatorHandle: String = ""
-    ): List<String> {
-        val out = LinkedHashSet<String>()
-        rawTags.forEach { tag ->
-            val cleaned = tag.trim().removePrefix("#").lowercase()
-            if (cleaned.isNotBlank() && !containsExternalLink(cleaned)) {
-                out.add(cleaned.take(40))
-            }
-        }
-        out.add(categoryLabel.lowercase())
-        if (!feedCategoryLabel.equals("All", ignoreCase = true)) {
-            out.add(feedCategoryLabel.lowercase())
-        }
-        if (isShorts) out.add("shorts")
-        title.lowercase().split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }.forEach { word ->
-            out.add(word.take(40))
-        }
-        creatorName.lowercase().split(Regex("[^a-z0-9]+")).filter { it.length >= 2 }.forEach { word ->
-            out.add(word.take(40))
-        }
-        creatorHandle.trim().removePrefix("@").lowercase().takeIf { it.length >= 2 }?.let {
-            out.add(it.take(40))
-        }
-        location?.split(",")?.firstOrNull()?.trim()?.takeIf { it.isNotBlank() }?.let {
-            out.add(it.lowercase().take(40))
-        }
-        out.add("vizmo")
-        return out.take(25)
-    }
+    ): List<String> = VizmoSearchHelper.buildKeywordsAndSearchableText(
+        rawTags = rawTags,
+        title = title,
+        description = description,
+        categoryLabel = categoryLabel,
+        feedCategoryLabel = feedCategoryLabel,
+        location = location,
+        isShorts = isShorts,
+        creatorName = creatorName,
+        creatorHandle = creatorHandle,
+        isDisallowedUrl = ::containsExternalLink
+    ).keywords
 
     fun showMessage(message: String) {
         transientState.update { it.copy(snackbarMessage = message) }
@@ -5068,6 +6090,7 @@ class VizmoViewModel(
         likedCommentIds: Set<String>,
         pendingThumbnailByMediaId: Map<String, String> = emptyMap(),
         endedLiveDurationByVideoId: Map<String, String> = emptyMap(),
+        endedLiveExpiresAtByVideoId: Map<String, Long> = emptyMap(),
         deletedMediaIds: Set<String> = emptySet()
     ): List<VideoItem> {
         val channelMap = channels.associateBy { it.id }
@@ -5119,9 +6142,13 @@ class VizmoViewModel(
             val remoteCommentsTotal = maxOf(eng?.commentsCount?.toInt() ?: 0, mergedComments.size)
             val overriddenThumb = pendingThumbnailByMediaId[video.id] ?: video.thumbnailUri
             val endedDuration = endedLiveDurationByVideoId[video.id]
+            val endedExpiresAt = endedLiveExpiresAtByVideoId[video.id]
             return video.copy(
                 thumbnailUri = overriddenThumb,
                 isLive = if (endedDuration != null) false else video.isLive,
+                isLiveReplay = if (endedExpiresAt != null || endedDuration != null) true else video.isLiveReplay,
+                expiresAtMillis = endedExpiresAt ?: video.expiresAtMillis,
+                liveReplayExpired = if (endedExpiresAt != null) false else video.liveReplayExpired,
                 durationLabel = endedDuration ?: video.durationLabel,
                 subtitleBadge = if (endedDuration != null) "LIVE REPLAY" else video.subtitleBadge,
                 liveViewersLabel = if (endedDuration != null) null else video.liveViewersLabel,
@@ -5132,9 +6159,11 @@ class VizmoViewModel(
             )
         }
 
+        val nowMillis = System.currentTimeMillis()
         remoteRecords.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }.forEach { record ->
             val id = record.id.ifBlank { return@forEach }
             if (deletedMediaIds.contains(id)) return@forEach
+            if (record.isExpiredLiveReplay(nowMillis)) return@forEach
             if (seenIds.add(id)) {
                 val channel = channelMap[record.creatorId] ?: Channel(
                     id = record.creatorId.ifBlank { record.userId },
@@ -5149,6 +6178,7 @@ class VizmoViewModel(
 
         baseVideos.forEach { local ->
             if (deletedMediaIds.contains(local.id)) return@forEach
+            if (local.isExpiredLiveReplay(nowMillis)) return@forEach
             if (seenIds.add(local.id)) {
                 val refreshedChannel = channelMap[local.channel.id] ?: local.channel
                 result.add(applyEngagement(local.copy(channel = refreshedChannel)))
@@ -5399,7 +6429,25 @@ private fun FirestoreVideoRecord.toVideoItem(channel: Channel): VideoItem {
         boostExpiresAtMillis = resolvedBoostExpiresAtMillis(),
         boostPackageId = boostPackageId,
         isPaidPartnership = paidPartnership,
-        sponsorBrandName = sponsorBrandName?.takeIf { it.isNotBlank() }
+        sponsorBrandName = sponsorBrandName?.takeIf { it.isNotBlank() },
+        tags = tags ?: emptyList(),
+        titleLowercase = titleLowercase?.takeIf { it.isNotBlank() } ?: VizmoSearchHelper.normalizeUnicode(title),
+        videoHash = videoHash?.takeIf { it.isNotBlank() },
+        contentFingerprint = contentFingerprint?.takeIf { it.isNotBlank() },
+        status = if (visibility.equals("UNLISTED", ignoreCase = true) || status.equals("unlisted", ignoreCase = true)) "unlisted" else "public",
+        isPublic = isEffectivelyPublic(),
+        moderationStatus = moderationStatus.ifBlank { "CLEAN" },
+        moderationReason = moderationReason?.takeIf { it.isNotBlank() },
+        violationCategory = violationCategory?.takeIf { it.isNotBlank() },
+        correctionDeadlineAtMillis = correctionDeadlineAt.coerceAtLeast(0L),
+        strikeLocked = strikeLocked,
+        appealNote = appealNote?.takeIf { it.isNotBlank() },
+        audioMutedTrimmed = audioMutedTrimmed,
+        isLiveReplay = isLiveReplay || (!liveStream && subtitleBadge.equals("LIVE REPLAY", ignoreCase = true)),
+        liveEndedAtMillis = resolvedLiveEndedAtMillis(),
+        expiresAtMillis = resolvedExpiresAtMillis(),
+        liveReplayExpired = liveReplayExpired,
+        storagePath = storagePath?.takeIf { it.isNotBlank() }
     )
 }
 
@@ -5432,7 +6480,20 @@ private fun FirestoreVideoRecord.toShortItem(channel: Channel): ShortItem {
         boostExpiresAtMillis = resolvedBoostExpiresAtMillis(),
         boostPackageId = boostPackageId,
         isPaidPartnership = paidPartnership,
-        sponsorBrandName = sponsorBrandName?.takeIf { it.isNotBlank() }
+        sponsorBrandName = sponsorBrandName?.takeIf { it.isNotBlank() },
+        tags = tags ?: emptyList(),
+        titleLowercase = titleLowercase?.takeIf { it.isNotBlank() } ?: VizmoSearchHelper.normalizeUnicode(title),
+        videoHash = videoHash?.takeIf { it.isNotBlank() },
+        contentFingerprint = contentFingerprint?.takeIf { it.isNotBlank() },
+        status = if (visibility.equals("UNLISTED", ignoreCase = true) || status.equals("unlisted", ignoreCase = true)) "unlisted" else "public",
+        isPublic = isEffectivelyPublic(),
+        moderationStatus = moderationStatus.ifBlank { "CLEAN" },
+        moderationReason = moderationReason?.takeIf { it.isNotBlank() },
+        violationCategory = violationCategory?.takeIf { it.isNotBlank() },
+        correctionDeadlineAtMillis = correctionDeadlineAt.coerceAtLeast(0L),
+        strikeLocked = strikeLocked,
+        appealNote = appealNote?.takeIf { it.isNotBlank() },
+        audioMutedTrimmed = audioMutedTrimmed
     )
 }
 

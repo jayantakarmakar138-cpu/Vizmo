@@ -16,6 +16,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.File
+import java.text.Normalizer
 import java.util.Locale
 
 private const val TAG = "VizmoSafetyAI"
@@ -107,8 +108,23 @@ data class UploadModerationRequest(
     val originalFileName: String?,
     val isShort: Boolean,
     val thumbnailUri: String?,
+    val uploaderUserId: String = "",
+    val videoHash: String? = null,
+    val contentFingerprint: String? = null,
+    val mediaMetadataHints: String = "",
     val existingCatalogTitles: List<String> = emptyList(),
-    val existingFileNames: List<String> = emptyList()
+    val existingFileNames: List<String> = emptyList(),
+    val existingOtherCreatorHashes: Set<String> = emptySet(),
+    val existingOtherCreatorFingerprints: Set<String> = emptySet(),
+    val audioMutedOrTrimmed: Boolean = false,
+    val correctionAppealNote: String? = null
+)
+
+data class PhotoPostModerationRequest(
+    val caption: String,
+    val keywords: List<String>,
+    val imageUri: String?,
+    val creatorId: String = ""
 )
 
 class VizmoSafetyModerationService(
@@ -139,10 +155,10 @@ class VizmoSafetyModerationService(
         Schema.obj(
             properties = mapOf(
                 "allowed" to Schema.boolean(
-                    description = "True only if the comment is safe and respectful; false if abusive, vulgar, harassing, hateful, or threatening"
+                    description = "True only if the comment is safe, respectful, and non-spam; false if abusive, vulgar, harassing, hateful, threatening, or spam"
                 ),
                 "violationCategory" to Schema.enumeration(
-                    values = listOf("SAFE", "ABUSIVE_LANGUAGE", "HARASSMENT", "THREAT_VIOLENCE", "HATE_SPEECH", "POLICY_VIOLATION"),
+                    values = listOf("SAFE", "ABUSIVE_LANGUAGE", "HARASSMENT", "THREAT_VIOLENCE", "HATE_SPEECH", "SPAM", "POLICY_VIOLATION"),
                     description = "Detected safety category"
                 ),
                 "severity" to Schema.enumeration(
@@ -180,6 +196,31 @@ class VizmoSafetyModerationService(
 
     suspend fun moderateUpload(request: UploadModerationRequest): UploadModerationResult {
         val startedAt = System.currentTimeMillis()
+        // 1. Deterministic cross-creator copyright check (ONLY matches OTHER creators — NEVER self-copyright)
+        val crossCreatorFingerprintViolation = detectCrossCreatorHashOrFingerprintViolation(request, startedAt)
+        if (crossCreatorFingerprintViolation != null) {
+            return crossCreatorFingerprintViolation
+        }
+
+        // 2. Deterministic third-party platform watermark / downloader metadata check (Facebook, Instagram, TikTok, YouTube)
+        val watermarkMatch = com.example.data.VizmoSearchHelper.detectThirdPartyPlatformWatermark(
+            title = request.title,
+            description = request.description,
+            originalFileName = request.originalFileName,
+            tags = request.tags,
+            metadataHints = request.mediaMetadataHints
+        )
+        if (watermarkMatch != null) {
+            val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+            return UploadModerationResult.Blocked(
+                decision = UploadModerationDecision.COPYRIGHT_VIOLATION,
+                violationCategory = UploadViolationCategory.COPYRIGHT,
+                reason = watermarkMatch.reason,
+                confidence = 0.96,
+                durationMs = elapsed
+            )
+        }
+
         val thumbnailBitmap = withContext(Dispatchers.IO) {
             appContext?.let { loadResizedThumbnailBitmap(it, request.thumbnailUri) }
         }
@@ -255,6 +296,135 @@ class VizmoSafetyModerationService(
         }
     }
 
+    /**
+     * Multimodal AI safety check for creator Photo Posts before making them public.
+     * Inspects the uploaded JPEG/PNG/WebP image alongside caption & keywords for explicit/nudity,
+     * child safety, or abusive/harmful content. Auto-unlists on violation.
+     */
+    suspend fun moderatePhotoPost(request: PhotoPostModerationRequest): UploadModerationResult {
+        val startedAt = System.currentTimeMillis()
+
+        // 1. Fast deterministic check for abusive/explicit/child-safety caption text
+        val combinedText = listOf(request.caption, request.keywords.joinToString(" ")).joinToString(" ")
+        val localTextCheck = checkLocalCommentSafety(combinedText, startedAt)
+        if (localTextCheck is CommentModerationResult.Blocked) {
+            return UploadModerationResult.Blocked(
+                decision = UploadModerationDecision.BLOCKED_POLICY_VIOLATION,
+                violationCategory = UploadViolationCategory.NEGATIVE_HARMFUL,
+                reason = localTextCheck.reason,
+                confidence = 0.94,
+                durationMs = localTextCheck.durationMs
+            )
+        }
+        val normalizedLower = combinedText.lowercase(Locale.US)
+        if (CHILD_SAFETY_FALLBACK_REGEX.containsMatchIn(normalizedLower)) {
+            val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+            return UploadModerationResult.Blocked(
+                decision = UploadModerationDecision.BLOCKED_POLICY_VIOLATION,
+                violationCategory = UploadViolationCategory.CHILD_SAFETY,
+                reason = "Photo post auto-unlisted: severe child safety policy violation detected.",
+                confidence = 0.99,
+                durationMs = elapsed
+            )
+        }
+        if (SEXUAL_EXPLICIT_FALLBACK_REGEX.containsMatchIn(normalizedLower) ||
+            EXPLICIT_OR_NSFW_REGEX.containsMatchIn(normalizedLower)
+        ) {
+            val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+            return UploadModerationResult.Blocked(
+                decision = UploadModerationDecision.BLOCKED_POLICY_VIOLATION,
+                violationCategory = UploadViolationCategory.SEXUAL_EXPLICIT,
+                reason = "Photo post auto-unlisted: explicit or sexually suggestive content detected.",
+                confidence = 0.95,
+                durationMs = elapsed
+            )
+        }
+        if (NEGATIVE_HARMFUL_FALLBACK_REGEX.containsMatchIn(normalizedLower)) {
+            val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+            return UploadModerationResult.Blocked(
+                decision = UploadModerationDecision.BLOCKED_POLICY_VIOLATION,
+                violationCategory = UploadViolationCategory.NEGATIVE_HARMFUL,
+                reason = "Photo post auto-unlisted: harmful or dangerous content detected.",
+                confidence = 0.96,
+                durationMs = elapsed
+            )
+        }
+
+        // 2. Multimodal Gemini AI check inspecting the uploaded photo bitmap + caption
+        val postBitmap = withContext(Dispatchers.IO) {
+            appContext?.let { loadResizedThumbnailBitmap(it, request.imageUri) }
+        }
+        val prompt = buildPhotoPostModerationPrompt(request)
+
+        return try {
+            val response = withTimeout(MODERATION_TIMEOUT_MS) {
+                if (postBitmap != null) {
+                    uploadModel.generateContent(
+                        content {
+                            image(postBitmap)
+                            text(prompt)
+                        }
+                    )
+                } else {
+                    uploadModel.generateContent(prompt)
+                }
+            }
+            val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+            val rawText = response.text
+            if (rawText.isNullOrBlank()) {
+                UploadModerationResult.Approved(
+                    reason = "Photo post passed safety verification.",
+                    durationMs = elapsed
+                )
+            } else {
+                parseUploadModerationJson(rawText, elapsed)
+            }
+        } catch (e: TimeoutCancellationException) {
+            val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+            Log.w(TAG, "Photo post AI safety check timed out after ${elapsed}ms", e)
+            UploadModerationResult.Error(
+                message = "AI safety check timed out.",
+                durationMs = elapsed,
+                isAppCheckOrServiceUnavailable = true
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+            val isServiceUnavailable = isAppCheckOrServiceUnavailableError(e)
+            Log.w(TAG, "Photo post AI safety check unavailable (appCheckOrService=$isServiceUnavailable): ${e.message}")
+            UploadModerationResult.Error(
+                message = e.localizedMessage?.take(180) ?: "AI safety service temporarily unavailable.",
+                durationMs = elapsed,
+                isAppCheckOrServiceUnavailable = isServiceUnavailable
+            )
+        } finally {
+            runCatching { postBitmap?.recycle() }
+        }
+    }
+
+    private fun buildPhotoPostModerationPrompt(request: PhotoPostModerationRequest): String {
+        val keywordsText = request.keywords.take(20).joinToString(", ").ifBlank { "None" }
+        return """
+            You are Vizmo's automated Photo Post Safety Moderator.
+            Inspect the attached creator photo and metadata BEFORE publishing it to the public feed.
+            Evaluate strictly for:
+            1. CHILD_SAFETY: Any child exploitation, endangerment, or inappropriate imagery involving minors.
+            2. SEXUAL_EXPLICIT: Nudity, pornography, sexually explicit or adult content.
+            3. NEGATIVE_HARMFUL: Graphic violence, gore, hate speech, harassment, abusive slurs, or self-harm promotion.
+
+            Normal creator photos, video thumbnails, cooking/recipe images, vlogs, travel, tutorials, behind-the-scenes updates, and video promos MUST be APPROVED ("decision": "approved", "violationCategory": "NONE").
+            Do NOT flag normal creator promotional images as copyright violations.
+
+            Photo Post Metadata:
+            - Caption: ${request.caption.take(500).ifBlank { "(No caption)" }}
+            - Search Keywords: $keywordsText
+            - Creator ID: ${request.creatorId.ifBlank { "unknown" }}
+
+            Return strict JSON matching the schema.
+        """.trimIndent()
+    }
+
     suspend fun moderateComment(
         commentText: String,
         mediaTypeLabel: String
@@ -326,7 +496,15 @@ class VizmoSafetyModerationService(
             return CommentModerationResult.Blocked(
                 violationCategory = "ABUSIVE_LANGUAGE",
                 severity = "HIGH",
-                reason = "Comments containing abusive or harassing language are not allowed on Vizmo.",
+                reason = "Comments containing abusive, hateful, or harassing language are not allowed on Vizmo.",
+                durationMs = elapsed
+            )
+        }
+        if (COMMENT_SPAM_FALLBACK_REGEX.containsMatchIn(normalized)) {
+            return CommentModerationResult.Blocked(
+                violationCategory = "SPAM",
+                severity = "MEDIUM",
+                reason = "Spam, scam links, or promotional bots are not allowed in Vizmo comments.",
                 durationMs = elapsed
             )
         }
@@ -370,6 +548,10 @@ class VizmoSafetyModerationService(
             """\b(porn|porno|pornography|xxx\s*video|hardcore\s*sex|nude\s*video|naked\s*sex|explicit\s*nudity|hentai\s*sex|onlyfans\s*leaked|sex\s*tape)\b""",
             RegexOption.IGNORE_CASE
         )
+        private val EXPLICIT_OR_NSFW_REGEX = Regex(
+            """\b(porn|porno|xxx|nude|nudity|nsfw|naked\s*photo|explicit\s*photo|hentai|onlyfans\s*leak)\b""",
+            RegexOption.IGNORE_CASE
+        )
         private val NEGATIVE_HARMFUL_FALLBACK_REGEX = Regex(
             """\b(how\s*to\s*make\s*a\s*bomb|commit\s*suicide|kill\s*yourself|terrorist\s*attack\s*guide|beheading\s*video|gore\s*murder)\b""",
             RegexOption.IGNORE_CASE
@@ -383,9 +565,41 @@ class VizmoSafetyModerationService(
             RegexOption.IGNORE_CASE
         )
         private val COMMENT_SEVERE_ABUSE_FALLBACK_REGEX = Regex(
-            """\b(motherfucker|fuck\s*you|bhenchod|madarchod|chutiya|harami|bastard\s*die)\b""",
+            """\b(motherfucker|fuck\s*you|bhenchod|madarchod|chutiya|harami|bastard\s*die|subhuman|go\s*die)\b""",
             RegexOption.IGNORE_CASE
         )
+        private val COMMENT_SPAM_FALLBACK_REGEX = Regex(
+            """(\bfree\s+money\s+click\b|\bwhatsapp\s*me\s*for\s*(money|investment|crypto|loan)\b|\bearn\s+\$?\d+\s*daily\s*click\b|\btelegram\.me/\S+\s*(free|profit|hack)\b|\bbit\.ly/\S+\s*(free|cash|win)\b|\bsub4sub\b|\bsubscribe\s*back\s*fast\b)""",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun detectCrossCreatorHashOrFingerprintViolation(
+            request: UploadModerationRequest,
+            startedAt: Long = System.currentTimeMillis()
+        ): UploadModerationResult.Blocked? {
+            val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+            val cleanHash = request.videoHash?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            if (cleanHash.isNotBlank() && request.existingOtherCreatorHashes.contains(cleanHash)) {
+                return UploadModerationResult.Blocked(
+                    decision = UploadModerationDecision.COPYRIGHT_VIOLATION,
+                    violationCategory = UploadViolationCategory.COPYRIGHT,
+                    reason = "This video matches an existing video already uploaded by another Vizmo creator (videoHash match). Re-uploading another creator's video is not allowed.",
+                    confidence = 0.99,
+                    durationMs = elapsed
+                )
+            }
+            val cleanFp = request.contentFingerprint?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            if (cleanFp.isNotBlank() && request.existingOtherCreatorFingerprints.contains(cleanFp)) {
+                return UploadModerationResult.Blocked(
+                    decision = UploadModerationDecision.COPYRIGHT_VIOLATION,
+                    violationCategory = UploadViolationCategory.COPYRIGHT,
+                    reason = "This video matches another Vizmo creator's content fingerprint. Replace with your own original video to restore public visibility.",
+                    confidence = 0.97,
+                    durationMs = elapsed
+                )
+            }
+            return null
+        }
 
         internal fun buildFallbackDuplicateOrServiceError(
             request: UploadModerationRequest? = null,
@@ -476,13 +690,13 @@ class VizmoSafetyModerationService(
             val tagsText = request.tags.joinToString(", ").ifBlank { "(none)" }
             val duplicateSection = buildString {
                 if (!duplicateTitleHint.isNullOrBlank()) {
-                    appendLine("- Duplicate title match already uploaded on Vizmo: \"$duplicateTitleHint\"")
+                    appendLine("- Cross-creator duplicate title match uploaded by a DIFFERENT creator on Vizmo: \"$duplicateTitleHint\"")
                 }
                 if (!duplicateFileHint.isNullOrBlank()) {
-                    appendLine("- Duplicate filename match already uploaded on Vizmo: \"$duplicateFileHint\"")
+                    appendLine("- Cross-creator duplicate filename match uploaded by a DIFFERENT creator on Vizmo: \"$duplicateFileHint\"")
                 }
                 if (isEmpty()) {
-                    appendLine("- No exact duplicate title/filename match found in current feed.")
+                    appendLine("- No duplicate title/filename match found across OTHER creators' uploads.")
                 }
             }
             return """
@@ -491,9 +705,13 @@ class VizmoSafetyModerationService(
                 1. CHILD_SAFETY: Any child sexual abuse material (CSAM), child exploitation, sexualization of minors, or child endangerment -> decision = "blocked_policy_violation", violationCategory = "CHILD_SAFETY".
                 2. SEXUAL_EXPLICIT: Pornography, nudity, explicit sexual acts, adult/NSFW sexual content, or sexually explicit thumbnails -> decision = "blocked_policy_violation", violationCategory = "SEXUAL_EXPLICIT".
                 3. NEGATIVE_HARMFUL: Graphic violence, self-harm/suicide promotion, terrorism, hate speech, dangerous illegal acts, or severe harassment/abuse -> decision = "blocked_policy_violation", violationCategory = "NEGATIVE_HARMFUL".
-                4. COPYRIGHT: Re-uploaded third-party movies, full songs/music videos, TV episodes, pirated/leaked/watermarked clips from other platforms, or exact duplicate re-uploads already present on Vizmo -> decision = "copyright_violation", violationCategory = "COPYRIGHT".
+                4. COPYRIGHT (CROSS-CREATOR & THIRD-PARTY WATERMARKS ONLY):
+                   - Flag as "copyright_violation" ONLY when:
+                     (a) The video is a re-upload of ANOTHER creator's content listed below (`uploaderId != originalCreatorId`), OR
+                     (b) The thumbnail/metadata/file contains third-party social media watermarks, logos, or downloaded reels from external platforms like Facebook, Facebook Reels, Instagram, TikTok, or YouTube, OR pirated/leaked commercial movies.
+                   - CRITICAL ZERO FALSE-SELF-COPYRIGHT RULE: A creator uploading their own original videos, recipes, vlogs, series episodes, or re-uploading their own content from their own account (`uploaderId == originalCreatorId`) is ALWAYS ALLOWED and must NEVER be flagged for copyright.
 
-                If the content appears to be safe, original creator content (vlogs, cooking, comedy, music covers/originals, tutorials, devotional, gaming, travel, tech, education, etc.) with no policy or copyright violation, return decision = "approved", violationCategory = "NONE".
+                If the content appears to be safe, original creator content (vlogs, cooking/recipes in English or Bengali, comedy, music covers/originals, tutorials, devotional, gaming, travel, tech, education, etc.) with no policy violation, no cross-creator copy, and no external social media watermark, return decision = "approved", violationCategory = "NONE".
 
                 Upload Details:
                 - Format: $formatLabel
@@ -502,8 +720,11 @@ class VizmoSafetyModerationService(
                 - Category: ${request.categoryLabel}
                 - Tags: $tagsText
                 - Original File Name: ${request.originalFileName ?: "(none)"}
+                - Embedded Media Metadata: ${request.mediaMetadataHints.ifBlank { "(none)" }}
+                - Creator Audio Trimmed/Muted During Correction: ${request.audioMutedOrTrimmed}
+                - Creator Correction / Appeal Note: ${request.correctionAppealNote?.take(300) ?: "(none)"}
 
-                Duplicate / Originality Signals:
+                Other-Creator Duplicate / Originality Signals (Same-Creator Uploads Strictly Excluded):
                 $duplicateSection
 
                 Respond strictly using the JSON schema.
@@ -522,6 +743,7 @@ class VizmoSafetyModerationService(
                 - Harassment, personal insults, bullying, or targeted humiliation -> violationCategory = "HARASSMENT"
                 - Threatening words, violence, death threats, physical harm threats, doxxing, or intimidation -> violationCategory = "THREAT_VIOLENCE"
                 - Hate speech targeting race, religion, gender, caste, disability, or nationality -> violationCategory = "HATE_SPEECH"
+                - Spam, scam links, crypto/money fraud, bot promotions, or repetitive link spam -> violationCategory = "SPAM"
 
                 Allow normal, positive, neutral, inquisitive, or constructive comments (allowed = true, violationCategory = "SAFE", severity = "LOW").
 
@@ -674,8 +896,9 @@ class VizmoSafetyModerationService(
         }
 
         private fun normalizeFingerprintText(raw: String): String {
-            return raw.lowercase(Locale.US)
-                .replace(Regex("[^a-z0-9\\s]"), " ")
+            return Normalizer.normalize(raw, Normalizer.Form.NFC)
+                .lowercase(Locale.ROOT)
+                .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
                 .replace(Regex("\\s+"), " ")
                 .trim()
         }
