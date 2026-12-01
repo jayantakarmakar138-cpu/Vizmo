@@ -184,7 +184,8 @@ jobs:
         with:
           name: vizmo-play-store-aab
           path: dist-aab/Vizmo-com.aistudio.vizmo.qxrktm-release.aab
-          retention-days: 14
+          retention-days: 30
+          overwrite: true
           if-no-files-found: error
 
       - name: Publish / Update Direct Download AAB in GitHub Releases (latest-aab)
@@ -203,6 +204,9 @@ jobs:
           Signing mode: \`${{ steps.keystore.outputs.signing_mode }}\`.
           Built from commit \`${GITHUB_SHA}\`.
 
+          ### Direct 1-Click AAB Download
+          - **Download AAB**: https://github.com/${{ github.repository }}/releases/download/latest-aab/Vizmo-com.aistudio.vizmo.qxrktm-release.aab
+
           ### AAB Upload Key Certificate Fingerprints
           - **SHA-1**: \`${AAB_SHA1}\`
           - **SHA-256**: \`${AAB_SHA256}\`
@@ -210,11 +214,19 @@ jobs:
           )
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$ASSET" --clobber
-            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --draft=false
           else
             gh release create "$TAG" "$ASSET" \
+              --target "${GITHUB_SHA}" \
               --title "$TITLE" \
               --notes "$NOTES"
+          fi
+
+      - name: Verify at least one AAB download option succeeded
+        run: |
+          if [ "${{ steps.upload_artifact.outcome }}" != "success" ] && [ "${{ steps.publish_release.outcome }}" != "success" ]; then
+            echo "::error::Both GitHub Actions Artifact upload and GitHub Release upload failed. Check Actions storage quota or enable Settings -> Actions -> General -> Workflow permissions -> Read and write permissions."
+            exit 1
           fi
 
       - name: Clean up temporary keystore from workspace
@@ -232,7 +244,8 @@ jobs:
             echo "- **Package / Application ID**: \`com.aistudio.vizmo.qxrktm\`"
             echo "- **Firebase Project**: \`vizmo-fa12f\`"
             echo "- **Signing Mode**: \`${{ steps.keystore.outputs.signing_mode }}\`"
-            echo "- **Direct Download (GitHub Releases)**: https://github.com/${{ github.repository }}/releases/tag/latest-aab"
+            echo "- **Direct 1-Click AAB Download**: https://github.com/${{ github.repository }}/releases/download/latest-aab/Vizmo-com.aistudio.vizmo.qxrktm-release.aab"
+            echo "- **GitHub Releases Page**: https://github.com/${{ github.repository }}/releases/tag/latest-aab"
             echo ""
             echo "### AAB Signing Certificate Fingerprints"
             echo "| Fingerprint | Value |"
@@ -241,9 +254,9 @@ jobs:
             echo "| **SHA-256** | \`${AAB_SHA256}\` |"
             echo ""
             if [ "${{ steps.upload_artifact.outcome }}" != "success" ]; then
-              echo "- **Artifact Upload**: Skipped (e.g., storage quota full) — use the **\`latest-aab\`** Release download link above."
+              echo "- **Artifact Upload**: Skipped (e.g., storage quota full) — use the **Direct 1-Click AAB Download** link above."
             else
-              echo "- **Actions Artifact**: \`vizmo-play-store-aab\`"
+              echo "- **Actions Artifact**: \`vizmo-play-store-aab\` (scroll down to **Artifacts** on this workflow run)"
             fi
             if [ "${{ steps.publish_release.outcome }}" != "success" ]; then
               echo "- **Release Publish Note**: Enable **Settings → Actions → General → Workflow permissions → Read and write permissions** if you also want automatic Releases upload."

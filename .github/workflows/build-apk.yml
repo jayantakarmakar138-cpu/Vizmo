@@ -171,7 +171,8 @@ jobs:
         with:
           name: vizmo-android-apk
           path: dist-apk/Vizmo-com.aistudio.vizmo.qxrktm-debug.apk
-          retention-days: 14
+          retention-days: 30
+          overwrite: true
           if-no-files-found: error
 
       - name: Publish / Update Direct Download APK in GitHub Releases (latest-apk)
@@ -189,6 +190,9 @@ jobs:
           Direct installable Android APK for **Vizmo** (\`com.aistudio.vizmo.qxrktm\`, Firebase \`vizmo-fa12f\`).
           Built from commit \`${GITHUB_SHA}\`.
 
+          ### Direct 1-Click APK Download
+          - **Download APK**: https://github.com/${{ github.repository }}/releases/download/latest-apk/Vizmo-com.aistudio.vizmo.qxrktm-debug.apk
+
           ### APK Signing Certificate Fingerprints (for Firebase Google Sign-In)
           - **SHA-1**: \`${APK_SHA1}\`
           - **SHA-256**: \`${APK_SHA256}\`
@@ -198,11 +202,19 @@ jobs:
           )
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$ASSET" --clobber
-            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --draft=false
           else
             gh release create "$TAG" "$ASSET" \
+              --target "${GITHUB_SHA}" \
               --title "$TITLE" \
               --notes "$NOTES"
+          fi
+
+      - name: Verify at least one APK download option succeeded
+        run: |
+          if [ "${{ steps.upload_artifact.outcome }}" != "success" ] && [ "${{ steps.publish_release.outcome }}" != "success" ]; then
+            echo "::error::Both GitHub Actions Artifact upload and GitHub Release upload failed. Check Actions storage quota or enable Settings -> Actions -> General -> Workflow permissions -> Read and write permissions."
+            exit 1
           fi
 
       - name: Publish Build Summary
@@ -216,7 +228,8 @@ jobs:
             echo "- **Package / Application ID**: \`com.aistudio.vizmo.qxrktm\`"
             echo "- **Firebase Project**: \`vizmo-fa12f\`"
             echo "- **Signing Keystore**: \`vizmo-main.keystore\` (Dedicated unique certificate for \`com.aistudio.vizmo.qxrktm\`)"
-            echo "- **Direct Download (GitHub Releases)**: https://github.com/${{ github.repository }}/releases/tag/latest-apk"
+            echo "- **Direct 1-Click APK Download**: https://github.com/${{ github.repository }}/releases/download/latest-apk/Vizmo-com.aistudio.vizmo.qxrktm-debug.apk"
+            echo "- **GitHub Releases Page**: https://github.com/${{ github.repository }}/releases/tag/latest-apk"
             echo ""
             echo "### Unique APK Signing Certificate Fingerprints (Required for Google Sign-In)"
             echo "| Fingerprint | Value |"
@@ -227,9 +240,9 @@ jobs:
             echo "> **Firebase Setup**: Open **Firebase Console → Project settings → Your apps → \`com.aistudio.vizmo.qxrktm\` → Add fingerprint**, paste the **SHA-1** above, save, and update \`app/google-services.json\` (or the \`GOOGLE_SERVICES_JSON\` GitHub secret)."
             echo ""
             if [ "${{ steps.upload_artifact.outcome }}" != "success" ]; then
-              echo "- **Artifact Upload**: Skipped (e.g., storage quota full) — use the **\`latest-apk\`** Release download link above."
+              echo "- **Artifact Upload**: Skipped (e.g., storage quota full) — use the **Direct 1-Click APK Download** link above."
             else
-              echo "- **Actions Artifact**: \`vizmo-android-apk\`"
+              echo "- **Actions Artifact**: \`vizmo-android-apk\` (scroll down to **Artifacts** on this workflow run)"
             fi
             if [ "${{ steps.publish_release.outcome }}" != "success" ]; then
               echo "- **Release Publish Note**: Enable **Settings → Actions → General → Workflow permissions → Read and write permissions** if you also want automatic Releases upload."

@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.util.Log
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageMetadata
@@ -176,7 +177,15 @@ object PhotoPostStorageUploader {
         val dir = File(context.filesDir, "photo_posts").apply { if (!exists()) mkdirs() }
         val formatAndExt = when (rawMime?.lowercase()) {
             "image/png" -> Bitmap.CompressFormat.PNG to "png"
-            "image/webp" -> Bitmap.CompressFormat.WEBP_LOSSY to "webp"
+            "image/webp" -> {
+                val webpFormat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Bitmap.CompressFormat.WEBP_LOSSY
+                } else {
+                    @Suppress("DEPRECATION")
+                    Bitmap.CompressFormat.WEBP
+                }
+                webpFormat to "webp"
+            }
             else -> Bitmap.CompressFormat.JPEG to "jpg"
         }
         val safeName = postId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "post_${System.currentTimeMillis()}" }

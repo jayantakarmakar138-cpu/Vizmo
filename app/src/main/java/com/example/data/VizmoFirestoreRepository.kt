@@ -3345,7 +3345,7 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                 .await()
             runCatching {
                 PhotoPostStorageUploader.deletePhotoPostStorageAssetIfPresent(
-                    appContext = appContext,
+                    context = appContext,
                     imageUrl = imageUrl,
                     storagePath = storagePath
                 )
