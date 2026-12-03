@@ -721,9 +721,11 @@
       "properties": {
         "postId": { "type": "string" },
         "type": { "type": "string", "enum": ["photo", "text"] },
+        "text": { "type": "string", "description": "Community post text or caption (max 2000 chars)" },
         "imageUrl": { "type": "string", "description": "Firebase Storage download URL or verified image URI" },
-        "storagePath": { "type": "string", "description": "Firebase Storage object path (posts/{userId}/{postId})" },
-        "caption": { "type": "string", "description": "Creator caption or update text (max 2000 chars)" },
+        "storagePath": { "type": "string", "description": "Firebase Storage object path (community_posts/{userId}/{postId}.jpg)" },
+        "imageAspectRatio": { "type": "number", "description": "Uploaded image natural aspect ratio (width/height) for clean feed rendering" },
+        "caption": { "type": "string", "description": "Creator caption or update text mirroring text (max 2000 chars)" },
         "keywords": { "type": "array", "description": "Normalized Unicode search keywords/tags (max 40)" },
         "searchableText": { "type": "string", "description": "Normalized searchable text for English & Bengali search" },
         "linkedVideoId": { "type": "string", "description": "Optional Vizmo video ID promoted below the photo post" },
@@ -734,8 +736,11 @@
         "userId": { "type": "string", "description": "Owner Firebase Auth UID matching creatorId" },
         "creatorName": { "type": "string" },
         "creatorHandle": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorHandle": { "type": "string" },
         "creatorAvatarColorHex": { "type": "integer" },
         "creatorAvatarPhotoUri": { "type": "string" },
+        "authorAvatarPhotoUri": { "type": "string" },
         "likesCount": { "type": "integer" },
         "commentsCount": { "type": "integer" },
         "status": { "type": "string", "enum": ["public", "unlisted"] },
@@ -746,8 +751,8 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
-        "postId", "type", "imageUrl", "caption", "creatorId", "userId",
-        "creatorName", "creatorHandle", "creatorAvatarColorHex",
+        "postId", "type", "text", "imageUrl", "caption", "creatorId", "userId",
+        "creatorName", "creatorHandle", "authorName", "authorHandle", "creatorAvatarColorHex",
         "likesCount", "commentsCount", "status", "createdAt", "updatedAt"
       ]
     },
@@ -893,6 +898,14 @@
     "/posts/{postId}/comments/{commentId}": {
       "schema": { "$ref": "#/entities/PostComment" },
       "description": "Real-time comment thread for a creator Photo Post"
+    },
+    "/community_posts/{postId}": {
+      "schema": { "$ref": "#/entities/PhotoPost" },
+      "description": "Community photo and text posts displayed in the Vizmo Community / Posts feed and Creator Channel Posts tab"
+    },
+    "/community_posts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/PostComment" },
+      "description": "Real-time comment thread for a Vizmo community post"
     }
   }
 }

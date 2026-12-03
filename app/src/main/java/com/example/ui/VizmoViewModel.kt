@@ -22,6 +22,8 @@ import com.example.data.FirestoreLiveCheer
 import com.example.data.FirestoreMonetizationApplication
 import com.example.data.FirestorePayoutRequest
 import com.example.data.FirestorePayoutSettings
+import com.example.data.FirestorePhotoPost
+import com.example.data.FirestorePostComment
 import com.example.data.FirestoreRevenueLedgerEntry
 import com.example.data.FirestoreUserCreator
 import com.example.data.FirestoreUserLibrary
@@ -34,6 +36,7 @@ import com.example.data.MonetizationEngine
 import com.example.data.MonetizationFormValidator
 import com.example.data.MonetizationSetupFormInput
 import com.example.data.PersistedUserState
+import com.example.data.PhotoPostStorageUploader
 import com.example.data.RevenueBeneficiary
 import com.example.data.VideoRankingEngine
 import com.example.data.VizmoAdFormat
@@ -110,6 +113,7 @@ enum class CreateMode {
     MENU,
     UPLOAD_VIDEO,
     CREATE_SHORT,
+    CREATE_POST,
     GO_LIVE
 }
 
@@ -193,7 +197,10 @@ private data class FirestoreSnapshotBundle(
     val platformFundingBankResult: Result<PlatformFundingBankConfig> = Result.success(PlatformFundingBankConfig()),
     val userBoostRequestsResult: Result<List<FirestoreBoostRequest>> = Result.success(emptyList()),
     val incomingBrandCollabsResult: Result<List<FirestoreBrandCollab>> = Result.success(emptyList()),
-    val sentBrandCollabsResult: Result<List<FirestoreBrandCollab>> = Result.success(emptyList())
+    val sentBrandCollabsResult: Result<List<FirestoreBrandCollab>> = Result.success(emptyList()),
+    val publicPostsResult: Result<List<FirestorePhotoPost>> = Result.success(emptyList()),
+    val creatorPostsResult: Result<List<FirestorePhotoPost>> = Result.success(emptyList()),
+    val activePostCommentsResult: Result<List<FirestorePostComment>> = Result.success(emptyList())
 )
 
 private data class CreatorSupportSnapshot(
@@ -202,7 +209,10 @@ private data class CreatorSupportSnapshot(
     val platformFundingBankResult: Result<PlatformFundingBankConfig>,
     val userBoostRequestsResult: Result<List<FirestoreBoostRequest>>,
     val incomingBrandCollabsResult: Result<List<FirestoreBrandCollab>>,
-    val sentBrandCollabsResult: Result<List<FirestoreBrandCollab>>
+    val sentBrandCollabsResult: Result<List<FirestoreBrandCollab>>,
+    val publicPostsResult: Result<List<FirestorePhotoPost>> = Result.success(emptyList()),
+    val creatorPostsResult: Result<List<FirestorePhotoPost>> = Result.success(emptyList()),
+    val activePostCommentsResult: Result<List<FirestorePostComment>> = Result.success(emptyList())
 )
 
 data class VizmoUiState(
@@ -281,6 +291,13 @@ data class VizmoUiState(
     val updatingBrandCollabId: String? = null,
     val downloadingLiveReplayIds: Set<String> = emptySet(),
     val downloadedLiveReplayIds: Set<String> = emptySet(),
+    val communityPosts: List<CreatorPost> = emptyList(),
+    val likedPostIds: Set<String> = emptySet(),
+    val activePostCommentsId: String? = null,
+    val activePostComments: List<VideoComment> = emptyList(),
+    val isPublishingPost: Boolean = false,
+    val postUploadProgress: Float = 0f,
+    val postUploadStatusMessage: String? = null,
     val snackbarMessage: String? = null
 ) {
     val unreadNotificationsCount: Int
@@ -335,8 +352,43 @@ data class VizmoUiState(
             formatViewsLabel = { views -> "${formatCompactCount(views.toInt())} views" }
         )
 
+    val activePostForComments: CreatorPost?
+        get() = activePostCommentsId?.let { id -> communityPosts.firstOrNull { it.id == id } }
+
+    val filteredCommunityPosts: List<CreatorPost>
+        get() {
+            val tokens = VizmoSearchHelper.extractSearchTokens(searchQuery)
+            return communityPosts.filter { post ->
+                if (!post.isPubliclyDiscoverable) return@filter false
+                if (tokens.isEmpty()) {
+                    true
+                } else {
+                    VizmoSearchHelper.matchesQuery(
+                        rawQuery = searchQuery,
+                        title = post.text,
+                        description = post.badgeLabel.orEmpty(),
+                        keywords = post.keywords,
+                        creatorName = post.creatorName,
+                        creatorHandle = post.creatorHandle,
+                        categoryLabel = "Community",
+                        uploadCategoryLabel = if (post.isPhotoPost) "Photo Post" else "Community Post"
+                    )
+                }
+            }.sortedByDescending { it.createdAtMillis }
+        }
+
     val selectedCreatorPosts: List<CreatorPost>
-        get() = selectedCreatorChannel?.posts ?: emptyList()
+        get() {
+            val creatorId = selectedCreatorProfileId ?: return emptyList()
+            val isViewingOwnChannel = userProfile.uid.isNotBlank() && creatorId == userProfile.uid
+            val fromFeed = communityPosts.filter { post ->
+                post.creatorId == creatorId && (isViewingOwnChannel || post.isPubliclyDiscoverable)
+            }
+            val fromChannel = selectedCreatorChannel?.posts.orEmpty()
+            return (fromFeed + fromChannel)
+                .distinctBy { it.id }
+                .sortedByDescending { it.createdAtMillis }
+        }
 
     val filteredHomeVideos: List<VideoItem>
         get() {
@@ -565,6 +617,8 @@ private data class TransientUiState(
     val pendingThumbnailByMediaId: Map<String, String> = emptyMap(),
     val endedLiveDurationByVideoId: Map<String, String> = emptyMap(),
     val endedLiveExpiresAtByVideoId: Map<String, Long> = emptyMap(),
+    val endedLiveVideoUrlByVideoId: Map<String, String> = emptyMap(),
+    val endedLiveStoragePathByVideoId: Map<String, String> = emptyMap(),
     val localCategoryInterestsOverride: Map<String, Int>? = null,
     val localLiveCheersByVideoId: Map<String, List<LiveCheerEvent>> = emptyMap(),
     val latestLiveCheerBanner: LiveCheerEvent? = null,
@@ -602,6 +656,15 @@ private data class TransientUiState(
     val updatingBrandCollabId: String? = null,
     val downloadingLiveReplayIds: Set<String> = emptySet(),
     val downloadedLiveReplayIds: Set<String> = emptySet(),
+    val localCommunityPosts: List<CreatorPost> = emptyList(),
+    val deletedPostIds: Set<String> = emptySet(),
+    val likedPostIds: Set<String> = emptySet(),
+    val pendingLikesDeltaByPost: Map<String, Int> = emptyMap(),
+    val activePostCommentsId: String? = null,
+    val localPostCommentsByPostId: Map<String, List<VideoComment>> = emptyMap(),
+    val isPublishingPost: Boolean = false,
+    val postUploadProgress: Float = 0f,
+    val postUploadStatusMessage: String? = null,
     val snackbarMessage: String? = null
 )
 
@@ -670,11 +733,23 @@ class VizmoViewModel(
         }
 
     @OptIn(ExperimentalCoroutinesApi::class)
+    private val activePostCommentsFlow = transientState
+        .map { it.activePostCommentsId }
+        .distinctUntilChanged()
+        .flatMapLatest { postId ->
+            if (postId.isNullOrBlank() || currentUserId.isBlank()) {
+                flowOf(Result.success(emptyList()))
+            } else {
+                firestoreRepository.observePostComments(postId)
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     private val categoryVideosFlow = transientState
         .map { it.selectedCategory }
         .distinctUntilChanged()
         .flatMapLatest { category ->
-            if (currentUserId.isBlank() || category == VideoCategory.ALL || category == VideoCategory.TRENDING) {
+            if (currentUserId.isBlank() || category == VideoCategory.ALL || category == VideoCategory.TRENDING || category == VideoCategory.COMMUNITY) {
                 flowOf(Result.success(emptyList()))
             } else {
                 firestoreRepository.observeVideosByCategory(category)
@@ -743,20 +818,38 @@ class VizmoViewModel(
         ) { incomingRes, sentRes ->
             incomingRes to sentRes
         }
+        val communityPostsTripleFlow = combine(
+            firestoreRepository.observePublicPosts(limitCount = 40L),
+            firestoreRepository.observeCreatorPosts(currentUserId),
+            activePostCommentsFlow
+        ) { publicPostsRes, creatorPostsRes, postCommentsRes ->
+            Triple(publicPostsRes, creatorPostsRes, postCommentsRes)
+        }
+        val brandAndCommunityFlow = combine(
+            brandCollabsPairFlow,
+            communityPostsTripleFlow
+        ) { brandCollabsPair, postsTriple ->
+            brandCollabsPair to postsTriple
+        }
         val creatorSupportFlow = combine(
             activeLiveCheersFlow,
             firestoreRepository.observeUserChannelMemberships(currentUserId),
             firestoreRepository.observePlatformFundingBankConfig(),
             firestoreRepository.observeUserBoostRequests(currentUserId),
-            brandCollabsPairFlow
-        ) { cheersRes, membershipsRes, fundingBankRes, boostReqsRes, brandCollabsPair ->
+            brandAndCommunityFlow
+        ) { cheersRes, membershipsRes, fundingBankRes, boostReqsRes, brandAndPosts ->
+            val brandCollabsPair = brandAndPosts.first
+            val postsTriple = brandAndPosts.second
             CreatorSupportSnapshot(
                 activeLiveCheersResult = cheersRes,
                 userMembershipsResult = membershipsRes,
                 platformFundingBankResult = fundingBankRes,
                 userBoostRequestsResult = boostReqsRes,
                 incomingBrandCollabsResult = brandCollabsPair.first,
-                sentBrandCollabsResult = brandCollabsPair.second
+                sentBrandCollabsResult = brandCollabsPair.second,
+                publicPostsResult = postsTriple.first,
+                creatorPostsResult = postsTriple.second,
+                activePostCommentsResult = postsTriple.third
             )
         }
         val commentsPairFlow = combine(
@@ -802,7 +895,10 @@ class VizmoViewModel(
                 platformFundingBankResult = supportSnap.platformFundingBankResult,
                 userBoostRequestsResult = supportSnap.userBoostRequestsResult,
                 incomingBrandCollabsResult = supportSnap.incomingBrandCollabsResult,
-                sentBrandCollabsResult = supportSnap.sentBrandCollabsResult
+                sentBrandCollabsResult = supportSnap.sentBrandCollabsResult,
+                publicPostsResult = supportSnap.publicPostsResult,
+                creatorPostsResult = supportSnap.creatorPostsResult,
+                activePostCommentsResult = supportSnap.activePostCommentsResult
             )
         }
     }
@@ -870,6 +966,8 @@ class VizmoViewModel(
                 pendingThumbnailByMediaId = transient.pendingThumbnailByMediaId,
                 endedLiveDurationByVideoId = transient.endedLiveDurationByVideoId,
                 endedLiveExpiresAtByVideoId = transient.endedLiveExpiresAtByVideoId,
+                endedLiveVideoUrlByVideoId = transient.endedLiveVideoUrlByVideoId,
+                endedLiveStoragePathByVideoId = transient.endedLiveStoragePathByVideoId,
                 deletedMediaIds = transient.deletedMediaIds
             ),
             extraImpressions = transient.impressionsByMediaId,
@@ -1232,6 +1330,52 @@ class VizmoViewModel(
             .sortedByDescending { it.createdAtMillis }
             .take(50)
 
+        val remoteCommunityPosts = (
+            remote.creatorPostsResult.getOrNull().orEmpty() +
+                remote.publicPostsResult.getOrNull().orEmpty()
+            )
+            .distinctBy { it.postId.ifBlank { it.id } }
+            .map { it.toCreatorPost(channelLookup) }
+        val sampleChannelPosts = mergedChannels.flatMap { ch ->
+            ch.posts.map { post ->
+                if (post.creatorName.isBlank()) {
+                    post.copy(
+                        creatorName = ch.name,
+                        creatorHandle = ch.handle,
+                        creatorAvatarColorHex = ch.avatarColorHex,
+                        creatorAvatarPhotoUri = ch.avatarPhotoUri
+                    )
+                } else {
+                    post
+                }
+            }
+        }
+        val mergedCommunityPosts = (
+            transient.localCommunityPosts +
+                remoteCommunityPosts +
+                sampleChannelPosts
+            )
+            .filterNot { transient.deletedPostIds.contains(it.id) }
+            .distinctBy { it.id }
+            .map { post ->
+                val likeDelta = transient.pendingLikesDeltaByPost[post.id] ?: 0
+                val localCommentsCount = transient.localPostCommentsByPostId[post.id]?.size ?: 0
+                post.copy(
+                    likesCount = (post.likesCount + likeDelta).coerceAtLeast(0),
+                    commentsCount = maxOf(post.commentsCount, localCommentsCount)
+                )
+            }
+            .sortedByDescending { it.createdAtMillis }
+
+        val activePostId = transient.activePostCommentsId
+        val remotePostComments = remote.activePostCommentsResult.getOrNull().orEmpty()
+            .filter { activePostId == null || it.postId.isBlank() || it.postId == activePostId }
+            .map { it.toVideoComment(likedCommentIds = transient.likedCommentIds) }
+        val localPostComments = activePostId?.let { transient.localPostCommentsByPostId[it] }.orEmpty()
+        val mergedActivePostComments = (localPostComments + remotePostComments)
+            .distinctBy { it.id }
+            .sortedByDescending { it.createdAtMillis }
+
         VizmoUiState(
             activeTab = transient.activeTab,
             selectedCategory = transient.selectedCategory,
@@ -1308,6 +1452,13 @@ class VizmoViewModel(
             updatingBrandCollabId = transient.updatingBrandCollabId,
             downloadingLiveReplayIds = transient.downloadingLiveReplayIds,
             downloadedLiveReplayIds = transient.downloadedLiveReplayIds,
+            communityPosts = mergedCommunityPosts,
+            likedPostIds = transient.likedPostIds,
+            activePostCommentsId = transient.activePostCommentsId,
+            activePostComments = mergedActivePostComments,
+            isPublishingPost = transient.isPublishingPost,
+            postUploadProgress = transient.postUploadProgress,
+            postUploadStatusMessage = transient.postUploadStatusMessage,
             snackbarMessage = transient.snackbarMessage
         )
     }.catch { error ->
@@ -3886,7 +4037,7 @@ class VizmoViewModel(
             }
             return
         }
-        if (mode != CreateMode.MENU && !profile.isCreatorChannelCreated) {
+        if (mode != CreateMode.MENU && mode != CreateMode.CREATE_POST && !profile.isCreatorChannelCreated) {
             transientState.update {
                 it.copy(
                     isCreateSheetOpen = false,
@@ -4238,7 +4389,7 @@ class VizmoViewModel(
     }
 
     fun setCreateMode(mode: CreateMode) {
-        if (mode != CreateMode.MENU && !uiState.value.userProfile.isCreatorChannelCreated) {
+        if (mode != CreateMode.MENU && mode != CreateMode.CREATE_POST && !uiState.value.userProfile.isCreatorChannelCreated) {
             transientState.update {
                 it.copy(
                     isCreateSheetOpen = false,
@@ -4253,7 +4404,313 @@ class VizmoViewModel(
     }
 
     fun closeCreateSheet() {
-        transientState.update { it.copy(isCreateSheetOpen = false, createMode = CreateMode.MENU) }
+        transientState.update {
+            it.copy(
+                isCreateSheetOpen = false,
+                createMode = CreateMode.MENU,
+                isPublishingPost = false,
+                postUploadProgress = 0f,
+                postUploadStatusMessage = null
+            )
+        }
+    }
+
+    fun publishCommunityPost(
+        text: String,
+        imageUri: Uri?,
+        tags: List<String> = emptyList()
+    ) {
+        val cleanText = text.trim().take(2000)
+        if (cleanText.isBlank() && imageUri == null) {
+            showMessage("Add post text or pick a photo from your gallery before publishing.")
+            return
+        }
+        val uid = currentUserId.trim()
+        if (uid.isBlank()) {
+            showMessage("Please sign in with Google to publish a community post.")
+            return
+        }
+        val context = appContext
+        if (imageUri != null && context == null) {
+            showMessage("Unable to access device storage to prepare this photo.")
+            return
+        }
+        if (transientState.value.isPublishingPost) return
+
+        val profile = uiState.value.userProfile
+        val postId = "cpost_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val cleanTags = tags
+            .map { it.trim().removePrefix("#").take(60) }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(40)
+
+        transientState.update {
+            it.copy(
+                isPublishingPost = true,
+                postUploadProgress = 0.08f,
+                postUploadStatusMessage = if (imageUri != null) {
+                    "Compressing & uploading photo..."
+                } else {
+                    "Publishing community post..."
+                }
+            )
+        }
+
+        viewModelScope.launch {
+            val uploadedAsset = if (imageUri != null && context != null) {
+                val uploadRes = PhotoPostStorageUploader.uploadPhotoPostImage(
+                    context = context,
+                    userId = uid,
+                    postId = postId,
+                    sourceUri = imageUri,
+                    onProgress = { progress ->
+                        transientState.update {
+                            it.copy(
+                                postUploadProgress = progress.coerceIn(0.08f, 0.95f),
+                                postUploadStatusMessage = when {
+                                    progress < 0.35f -> "Compressing photo for fast feed loading..."
+                                    progress < 0.95f -> "Uploading photo to Firebase Storage..."
+                                    else -> "Saving community post..."
+                                }
+                            )
+                        }
+                    }
+                )
+                if (uploadRes.isFailure) {
+                    val errMsg = uploadRes.exceptionOrNull()?.localizedMessage
+                        ?: "Could not prepare or upload the selected photo."
+                    transientState.update {
+                        it.copy(
+                            isPublishingPost = false,
+                            postUploadProgress = 0f,
+                            postUploadStatusMessage = null,
+                            snackbarMessage = errMsg
+                        )
+                    }
+                    return@launch
+                }
+                uploadRes.getOrNull()
+            } else {
+                null
+            }
+
+            transientState.update {
+                it.copy(
+                    postUploadProgress = 0.96f,
+                    postUploadStatusMessage = "Saving to Community feed..."
+                )
+            }
+
+            val authorName = profile.name.trim().ifBlank { "Vizmo Creator" }.take(80)
+            val authorHandle = profile.handle.trim().ifBlank { "@vizmo_creator" }.take(60)
+            val avatarPhoto = profile.avatarPhotoUri?.trim()?.take(1000)?.takeIf { it.isNotBlank() }
+            val imageUrl = uploadedAsset?.imageUrl.orEmpty()
+            val storagePath = uploadedAsset?.storagePath
+            val aspectRatio = uploadedAsset?.imageAspectRatio
+            val postType = if (imageUrl.isNotBlank()) "photo" else "text"
+
+            val authorColorHex = uiState.value.channels.firstOrNull { it.id == uid }?.avatarColorHex ?: 0xFFFF6B1A
+
+            val record = FirestorePhotoPost(
+                postId = postId,
+                type = postType,
+                text = cleanText,
+                caption = cleanText,
+                imageUrl = imageUrl,
+                storagePath = storagePath,
+                imageAspectRatio = aspectRatio?.toDouble(),
+                keywords = cleanTags.takeIf { it.isNotEmpty() },
+                creatorId = uid,
+                userId = uid,
+                creatorName = authorName,
+                creatorHandle = authorHandle,
+                authorName = authorName,
+                authorHandle = authorHandle,
+                creatorAvatarColorHex = authorColorHex,
+                creatorAvatarPhotoUri = avatarPhoto,
+                authorAvatarPhotoUri = avatarPhoto,
+                likesCount = 0L,
+                commentsCount = 0L,
+                status = "public",
+                moderationStatus = "CLEAN"
+            )
+
+            val createRes = firestoreRepository.createPhotoPost(postId, record)
+            if (createRes.isFailure) {
+                val errMsg = createRes.exceptionOrNull()?.localizedMessage
+                    ?: "Failed to save post to Firestore. Please retry."
+                transientState.update {
+                    it.copy(
+                        isPublishingPost = false,
+                        postUploadProgress = 0f,
+                        postUploadStatusMessage = null,
+                        snackbarMessage = errMsg
+                    )
+                }
+                return@launch
+            }
+
+            val optimisticPost = CreatorPost(
+                id = postId,
+                creatorId = uid,
+                text = cleanText,
+                timeAgo = "Just now",
+                likesCount = 0,
+                commentsCount = 0,
+                badgeLabel = if (postType == "photo") "Photo Post" else "Community",
+                type = postType,
+                imageUrl = imageUrl.takeIf { it.isNotBlank() },
+                storagePath = storagePath,
+                imageAspectRatio = aspectRatio,
+                keywords = cleanTags,
+                status = "public",
+                moderationStatus = "CLEAN",
+                creatorName = authorName,
+                creatorHandle = authorHandle,
+                creatorAvatarColorHex = authorColorHex,
+                creatorAvatarPhotoUri = avatarPhoto,
+                createdAtMillis = System.currentTimeMillis()
+            )
+
+            val successMsg = when {
+                uploadedAsset != null && uploadedAsset.uploadedToFirebaseStorage ->
+                    "Community photo post published!"
+                uploadedAsset != null ->
+                    "Community photo post published (saved with local photo preview)."
+                else ->
+                    "Community post published!"
+            }
+
+            transientState.update { state ->
+                val stayOnOwnChannel = state.selectedCreatorProfileId == uid
+                state.copy(
+                    localCommunityPosts = listOf(optimisticPost) + state.localCommunityPosts.filterNot { it.id == postId },
+                    isCreateSheetOpen = false,
+                    createMode = CreateMode.MENU,
+                    isPublishingPost = false,
+                    postUploadProgress = 0f,
+                    postUploadStatusMessage = null,
+                    activeTab = if (stayOnOwnChannel) state.activeTab else VizmoTab.HOME,
+                    selectedCategory = if (stayOnOwnChannel) state.selectedCategory else VideoCategory.COMMUNITY,
+                    snackbarMessage = successMsg
+                )
+            }
+        }
+    }
+
+    fun toggleLikeCommunityPost(postId: String) {
+        val cleanId = postId.trim()
+        if (cleanId.isBlank()) return
+        val currentlyLiked = transientState.value.likedPostIds.contains(cleanId)
+        val nextLiked = !currentlyLiked
+        transientState.update { state ->
+            val nextSet = if (nextLiked) state.likedPostIds + cleanId else state.likedPostIds - cleanId
+            val currentDelta = state.pendingLikesDeltaByPost[cleanId] ?: 0
+            val nextDelta = currentDelta + if (nextLiked) 1 else -1
+            state.copy(
+                likedPostIds = nextSet,
+                pendingLikesDeltaByPost = state.pendingLikesDeltaByPost + (cleanId to nextDelta)
+            )
+        }
+        if (currentUserId.isNotBlank()) {
+            viewModelScope.launch {
+                val res = firestoreRepository.togglePhotoPostLike(cleanId, liked = nextLiked)
+                if (res.isSuccess) {
+                    transientState.update { state ->
+                        state.copy(pendingLikesDeltaByPost = state.pendingLikesDeltaByPost - cleanId)
+                    }
+                }
+            }
+        }
+    }
+
+    fun openPostComments(postId: String) {
+        transientState.update { it.copy(activePostCommentsId = postId) }
+    }
+
+    fun closePostComments() {
+        transientState.update { it.copy(activePostCommentsId = null) }
+    }
+
+    fun addCommunityPostComment(postId: String, rawText: String) {
+        val cleanText = rawText.trim().take(1000)
+        if (cleanText.isBlank()) return
+        val uid = currentUserId.trim()
+        if (uid.isBlank()) {
+            showMessage("Please sign in with Google to comment on posts.")
+            return
+        }
+        val profile = uiState.value.userProfile
+        val authorName = profile.name.trim().ifBlank { "Vizmo Viewer" }.take(80)
+        val initials = profile.avatarInitials.trim().ifBlank { "VV" }.take(4)
+        val authorColorHex = uiState.value.channels.firstOrNull { it.id == uid }?.avatarColorHex ?: 0xFFFF6B1A
+        val commentId = "pcmt_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val optimistic = VideoComment(
+            id = commentId,
+            authorName = authorName,
+            authorInitials = initials,
+            authorColorHex = authorColorHex,
+            text = cleanText,
+            timeAgo = "Just now",
+            likesCount = 0,
+            isLiked = false,
+            userId = uid,
+            createdAtMillis = System.currentTimeMillis()
+        )
+        transientState.update { state ->
+            val existing = state.localPostCommentsByPostId[postId].orEmpty()
+            state.copy(
+                localPostCommentsByPostId = state.localPostCommentsByPostId +
+                    (postId to (listOf(optimistic) + existing))
+            )
+        }
+        viewModelScope.launch {
+            val res = firestoreRepository.addPostComment(
+                postId = postId,
+                comment = FirestorePostComment(
+                    commentId = commentId,
+                    postId = postId,
+                    userId = uid,
+                    authorName = authorName,
+                    authorInitials = initials,
+                    authorColorHex = authorColorHex,
+                    text = cleanText,
+                    likesCount = 0L
+                )
+            )
+            if (res.isFailure) {
+                showMessage("Could not sync comment right now. Please try again.")
+            }
+        }
+    }
+
+    fun deleteCommunityPost(post: CreatorPost) {
+        val uid = currentUserId.trim()
+        if (uid.isBlank() || post.creatorId != uid) {
+            showMessage("You can only delete your own community posts.")
+            return
+        }
+        transientState.update { state ->
+            state.copy(
+                deletedPostIds = state.deletedPostIds + post.id,
+                localCommunityPosts = state.localCommunityPosts.filterNot { it.id == post.id },
+                activePostCommentsId = if (state.activePostCommentsId == post.id) null else state.activePostCommentsId
+            )
+        }
+        viewModelScope.launch {
+            val res = firestoreRepository.deletePhotoPost(
+                postId = post.id,
+                imageUrl = post.imageUrl,
+                storagePath = post.storagePath
+            )
+            if (res.isSuccess) {
+                showMessage("Community post deleted.")
+            } else {
+                transientState.update { it.copy(deletedPostIds = it.deletedPostIds - post.id) }
+                showMessage("Failed to delete post. Please check your connection.")
+            }
+        }
     }
 
     fun openExploreSheet() {
@@ -4585,8 +5042,12 @@ class VizmoViewModel(
             !durationLabel.isNullOrBlank() -> durationLabel.trim().take(24)
             else -> "ORIGINAL"
         }
-        val fallbackUrl = directUriString
-            ?: "https://storage.googleapis.com/exoplayer-test-media-0/BigBuckBunny_320x180.mp4"
+        val livePlaceholderUrl = "vizmo://live-stream/$docId"
+        val fallbackUrl = when {
+            !directUriString.isNullOrBlank() -> directUriString
+            isLive -> livePlaceholderUrl
+            else -> "https://storage.googleapis.com/exoplayer-test-media-0/BigBuckBunny_320x180.mp4"
+        }
         val videoUrl = directUriString ?: fallbackUrl
         val resolvedCategory = if (isLive) VideoCategory.LIVE else uploadCategory.feedCategory
 
@@ -4842,22 +5303,41 @@ class VizmoViewModel(
         }
     }
 
-    fun endLiveBroadcast(elapsedSeconds: Long) {
+    fun endLiveBroadcast(
+        elapsedSeconds: Long,
+        recordedVideoFilePath: String? = null,
+        recordedThumbnailFilePath: String? = null
+    ) {
         val activeSession = transientState.value.activeLiveBroadcast ?: return
         val elapsedLabel = formatPreviewMillis(elapsedSeconds.coerceAtLeast(1L) * 1000L)
         val videoId = activeSession.videoId
         val creatorId = currentUserId.ifBlank { "guest_creator" }
         val endedAtMillis = System.currentTimeMillis()
         val expiresAtMillis = VizmoSearchHelper.computeLiveReplayExpiresAtMillis(endedAtMillis)
+        val recordedVideoFile = recordedVideoFilePath?.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
+            ?.takeIf { it.exists() && it.length() > 0L }
+        val recordedThumbFile = recordedThumbnailFilePath?.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
+            ?.takeIf { it.exists() && it.length() > 0L }
+        val localVideoUri = recordedVideoFile?.let { android.net.Uri.fromFile(it).toString() }
+        val localThumbUri = recordedThumbFile?.let { android.net.Uri.fromFile(it).toString() }
 
         transientState.update { state ->
             state.copy(
                 activeLiveBroadcast = null,
                 endedLiveDurationByVideoId = state.endedLiveDurationByVideoId + (videoId to elapsedLabel),
                 endedLiveExpiresAtByVideoId = state.endedLiveExpiresAtByVideoId + (videoId to expiresAtMillis),
+                endedLiveVideoUrlByVideoId = if (localVideoUri != null) {
+                    state.endedLiveVideoUrlByVideoId + (videoId to localVideoUri)
+                } else state.endedLiveVideoUrlByVideoId,
+                pendingThumbnailByMediaId = if (localThumbUri != null) {
+                    state.pendingThumbnailByMediaId + (videoId to localThumbUri)
+                } else state.pendingThumbnailByMediaId,
                 videos = state.videos.map { video ->
                     if (video.id == videoId) {
                         video.copy(
+                            videoUrl = localVideoUri ?: video.videoUrl,
+                            fallbackStreamUrl = localVideoUri ?: video.fallbackStreamUrl,
+                            thumbnailUri = localThumbUri ?: video.thumbnailUri,
                             isLive = false,
                             isLiveReplay = true,
                             liveEndedAtMillis = endedAtMillis,
@@ -4873,19 +5353,84 @@ class VizmoViewModel(
                 channels = state.channels.map { ch ->
                     if (ch.id == creatorId) ch.copy(isLiveNow = false) else ch
                 },
-                snackbarMessage = "Live broadcast ended ($elapsedLabel) · Replay saved for 7 days. Download to keep or re-post permanently."
+                snackbarMessage = if (recordedVideoFile != null) {
+                    "Live ended ($elapsedLabel) · Uploading replay to Firebase Storage (7-day retention)…"
+                } else {
+                    "Live broadcast ended ($elapsedLabel) · Replay saved for 7 days."
+                }
             )
         }
 
-        if (currentUserId.isNotBlank()) {
-            viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
+            var finalVideoUrl: String? = localVideoUri
+            var finalThumbnailUrl: String? = localThumbUri
+            var finalStoragePath: String? = null
+            var uploadedToStorage = false
+
+            val ctx = appContext
+            if (ctx != null && recordedVideoFile != null) {
+                val uploadRes = LiveReplayStorageAndDownloadManager.uploadLiveReplayRecording(
+                    context = ctx,
+                    userId = creatorId,
+                    liveId = videoId,
+                    recordedVideoFile = recordedVideoFile,
+                    recordedThumbnailFile = recordedThumbFile
+                )
+                uploadRes.getOrNull()?.let { uploaded ->
+                    finalVideoUrl = uploaded.videoUrl
+                    finalThumbnailUrl = uploaded.thumbnailUrl ?: localThumbUri
+                    finalStoragePath = uploaded.storagePath
+                    uploadedToStorage = uploaded.uploadedToFirebaseStorage
+                }
+            }
+
+            if (finalVideoUrl != null || finalThumbnailUrl != null || finalStoragePath != null) {
+                transientState.update { state ->
+                    state.copy(
+                        endedLiveVideoUrlByVideoId = if (finalVideoUrl != null) {
+                            state.endedLiveVideoUrlByVideoId + (videoId to finalVideoUrl!!)
+                        } else state.endedLiveVideoUrlByVideoId,
+                        endedLiveStoragePathByVideoId = if (finalStoragePath != null) {
+                            state.endedLiveStoragePathByVideoId + (videoId to finalStoragePath!!)
+                        } else state.endedLiveStoragePathByVideoId,
+                        pendingThumbnailByMediaId = if (finalThumbnailUrl != null) {
+                            state.pendingThumbnailByMediaId + (videoId to finalThumbnailUrl!!)
+                        } else state.pendingThumbnailByMediaId,
+                        videos = state.videos.map { video ->
+                            if (video.id == videoId) {
+                                video.copy(
+                                    videoUrl = finalVideoUrl ?: video.videoUrl,
+                                    fallbackStreamUrl = finalVideoUrl ?: video.fallbackStreamUrl,
+                                    thumbnailUri = finalThumbnailUrl ?: video.thumbnailUri,
+                                    storagePath = finalStoragePath ?: video.storagePath
+                                )
+                            } else video
+                        }
+                    )
+                }
+            }
+
+            if (currentUserId.isNotBlank()) {
                 val res = firestoreRepository.endLiveBroadcast(
                     videoId = videoId,
                     elapsedDurationLabel = elapsedLabel,
                     endedAtMillis = endedAtMillis,
-                    expiresAtMillis = expiresAtMillis
+                    expiresAtMillis = expiresAtMillis,
+                    videoUrl = finalVideoUrl,
+                    thumbnailUrl = finalThumbnailUrl,
+                    storagePath = finalStoragePath
                 )
-                if (res.isFailure) {
+                if (res.isSuccess) {
+                    if (recordedVideoFile != null) {
+                        showMessage(
+                            if (uploadedToStorage) {
+                                "Live replay uploaded ($elapsedLabel) · Available to play & download for 7 days."
+                            } else {
+                                "Live replay saved ($elapsedLabel) · Ready to play & download for 7 days."
+                            }
+                        )
+                    }
+                } else {
                     showMessage("Broadcast ended locally — cloud status update failed: ${res.exceptionOrNull()?.localizedMessage ?: "Network issue"}")
                 }
             }
@@ -4964,6 +5509,10 @@ class VizmoViewModel(
                     val expiredOwnerReplays = records.filter { rec ->
                         rec.isExpiredLiveReplay(nowMillis) &&
                             rec.id.isNotBlank() &&
+                            !(rec.liveReplayExpired &&
+                                rec.storagePath.isNullOrBlank() &&
+                                !LiveReplayStorageAndDownloadManager.isFirebaseStorageUrl(rec.videoUrl) &&
+                                !LiveReplayStorageAndDownloadManager.isFirebaseStorageUrl(rec.thumbnailUrl)) &&
                             processedExpiredLiveReplayIds.add(rec.id)
                     }
                     expiredOwnerReplays.forEach { rec ->
@@ -4973,7 +5522,8 @@ class VizmoViewModel(
                                     videoId = rec.id,
                                     ownerUid = currentUserId,
                                     videoUrl = rec.videoUrl,
-                                    storagePath = rec.storagePath
+                                    storagePath = rec.storagePath,
+                                    thumbnailUrl = rec.thumbnailUrl
                                 )
                             }
                             transientState.update { state ->
@@ -6091,6 +6641,8 @@ class VizmoViewModel(
         pendingThumbnailByMediaId: Map<String, String> = emptyMap(),
         endedLiveDurationByVideoId: Map<String, String> = emptyMap(),
         endedLiveExpiresAtByVideoId: Map<String, Long> = emptyMap(),
+        endedLiveVideoUrlByVideoId: Map<String, String> = emptyMap(),
+        endedLiveStoragePathByVideoId: Map<String, String> = emptyMap(),
         deletedMediaIds: Set<String> = emptySet()
     ): List<VideoItem> {
         val channelMap = channels.associateBy { it.id }
@@ -6143,8 +6695,25 @@ class VizmoViewModel(
             val overriddenThumb = pendingThumbnailByMediaId[video.id] ?: video.thumbnailUri
             val endedDuration = endedLiveDurationByVideoId[video.id]
             val endedExpiresAt = endedLiveExpiresAtByVideoId[video.id]
+            val endedVideoUrl = endedLiveVideoUrlByVideoId[video.id]
+            val endedStoragePath = endedLiveStoragePathByVideoId[video.id]
+            val resolvedVideoUrl = when {
+                !endedVideoUrl.isNullOrBlank() &&
+                    (!LiveReplayStorageAndDownloadManager.isPlayableLiveReplayUrl(video.videoUrl) ||
+                        LiveReplayStorageAndDownloadManager.isFirebaseStorageUrl(endedVideoUrl)) -> endedVideoUrl
+                else -> video.videoUrl
+            }
+            val resolvedFallbackUrl = when {
+                !endedVideoUrl.isNullOrBlank() &&
+                    (!LiveReplayStorageAndDownloadManager.isPlayableLiveReplayUrl(video.fallbackStreamUrl) ||
+                        LiveReplayStorageAndDownloadManager.isFirebaseStorageUrl(endedVideoUrl)) -> endedVideoUrl
+                else -> video.fallbackStreamUrl
+            }
             return video.copy(
                 thumbnailUri = overriddenThumb,
+                videoUrl = resolvedVideoUrl,
+                fallbackStreamUrl = resolvedFallbackUrl,
+                storagePath = endedStoragePath ?: video.storagePath,
                 isLive = if (endedDuration != null) false else video.isLive,
                 isLiveReplay = if (endedExpiresAt != null || endedDuration != null) true else video.isLiveReplay,
                 expiresAtMillis = endedExpiresAt ?: video.expiresAtMillis,
@@ -6603,6 +7172,60 @@ private fun FirestoreBrandCollab.toBrandCollabRequest(): BrandCollabRequest {
         status = BrandCollabStatus.fromFirestoreValue(status),
         creatorResponseNote = creatorResponseNote?.takeIf { it.isNotBlank() },
         createdAtLabel = formatRelativeUploadTime(createdMillis),
+        createdAtMillis = createdMillis
+    )
+}
+
+private fun FirestorePhotoPost.toCreatorPost(channelLookup: Map<String, Channel>): CreatorPost {
+    val createdMillis = createdAt?.toDate()?.time ?: System.currentTimeMillis()
+    val resolvedId = postId.ifBlank { id }
+    val resolvedCreatorId = creatorId.ifBlank { userId }
+    val matchedChannel = channelLookup[resolvedCreatorId]
+    val resolvedImageUrl = imageUrl.trim().takeIf { it.isNotBlank() }
+    val resolvedType = if (!resolvedImageUrl.isNullOrBlank()) "photo" else type.ifBlank { "text" }
+    val resolvedAspect = imageAspectRatio?.toFloat()?.takeIf { it in 0.25f..4.0f }
+    return CreatorPost(
+        id = resolvedId,
+        creatorId = resolvedCreatorId,
+        text = resolvedText(),
+        timeAgo = formatRelativeUploadTime(createdMillis),
+        likesCount = likesCount.toInt().coerceAtLeast(0),
+        commentsCount = commentsCount.toInt().coerceAtLeast(0),
+        badgeLabel = if (resolvedType.equals("photo", ignoreCase = true)) "Photo Post" else "Community",
+        type = resolvedType,
+        imageUrl = resolvedImageUrl,
+        storagePath = storagePath?.takeIf { it.isNotBlank() },
+        imageAspectRatio = resolvedAspect,
+        keywords = keywords ?: emptyList(),
+        linkedVideoId = linkedVideoId?.takeIf { it.isNotBlank() },
+        linkedVideoTitle = linkedVideoTitle?.takeIf { it.isNotBlank() },
+        linkedVideoThumbnailUrl = linkedVideoThumbnailUrl?.takeIf { it.isNotBlank() },
+        linkedVideoDuration = linkedVideoDuration?.takeIf { it.isNotBlank() },
+        status = status.ifBlank { "public" },
+        moderationStatus = moderationStatus.ifBlank { "CLEAN" },
+        moderationReason = moderationReason?.takeIf { it.isNotBlank() },
+        violationCategory = violationCategory?.takeIf { it.isNotBlank() },
+        creatorName = matchedChannel?.name?.takeIf { it.isNotBlank() } ?: resolvedAuthorName(),
+        creatorHandle = matchedChannel?.handle?.takeIf { it.isNotBlank() } ?: resolvedAuthorHandle(),
+        creatorAvatarColorHex = matchedChannel?.avatarColorHex ?: creatorAvatarColorHex,
+        creatorAvatarPhotoUri = matchedChannel?.avatarPhotoUri ?: resolvedAvatarPhotoUri(),
+        createdAtMillis = createdMillis
+    )
+}
+
+private fun FirestorePostComment.toVideoComment(likedCommentIds: Set<String>): VideoComment {
+    val resolvedId = commentId.ifBlank { id }
+    val createdMillis = createdAt?.toDate()?.time ?: System.currentTimeMillis()
+    return VideoComment(
+        id = resolvedId,
+        authorName = authorName.ifBlank { "Vizmo Viewer" },
+        authorInitials = authorInitials.ifBlank { "VV" },
+        authorColorHex = authorColorHex,
+        text = text,
+        timeAgo = formatRelativeUploadTime(createdMillis),
+        likesCount = likesCount.toInt().coerceAtLeast(0),
+        isLiked = likedCommentIds.contains(resolvedId),
+        userId = userId,
         createdAtMillis = createdMillis
     )
 }

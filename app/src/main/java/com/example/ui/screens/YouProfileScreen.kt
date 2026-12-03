@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Handshake
 import androidx.compose.material.icons.outlined.AccountBalance
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.DownloadForOffline
@@ -87,7 +90,6 @@ import com.example.data.model.UserProfile
 import com.example.data.model.VideoItem
 import com.example.ui.components.ChannelAvatar
 import com.example.ui.components.CreatorBrandCollabsStudioCard
-import com.example.ui.components.CreatorLiveReplayRetentionCard
 import com.example.ui.components.CreatorMediaListRow
 import com.example.ui.components.CreatorModerationActionCard
 import com.example.ui.components.MonetizationOnBadge
@@ -137,6 +139,7 @@ fun YouProfileScreen(
     onOptionsClick: (VideoItem) -> Unit,
     onCreateClick: () -> Unit,
     onCreateShortClick: () -> Unit,
+    onCreatePostClick: () -> Unit = {},
     onShowMessage: (String) -> Unit,
     onOpenMyChannel: () -> Unit = {},
     onCreateChannelClick: () -> Unit = {},
@@ -195,8 +198,13 @@ fun YouProfileScreen(
                 modifier = Modifier
                     .widthIn(max = 860.dp)
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .padding(vertical = 10.dp)
             ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                ) {
                 if (!userProfile.coverPhotoUri.isNullOrBlank()) {
                     Box(
                         modifier = Modifier
@@ -313,68 +321,67 @@ fun YouProfileScreen(
                     )
                 }
 
+                }
+
                 Spacer(modifier = Modifier.height(14.dp))
 
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    item {
-                        QuickProfilePill(
-                            icon = Icons.Outlined.Edit,
-                            label = "Edit profile",
-                            onClick = onEditProfileClick,
-                            modifier = Modifier.testTag("edit_profile_button")
-                        )
-                    }
+                    QuickProfilePill(
+                        icon = Icons.Outlined.Edit,
+                        label = "Edit profile",
+                        onClick = onEditProfileClick,
+                        modifier = Modifier.testTag("edit_profile_button")
+                    )
+                    QuickProfilePill(
+                        icon = Icons.Outlined.AddPhotoAlternate,
+                        label = "Create post",
+                        onClick = onCreatePostClick,
+                        modifier = Modifier.testTag("you_pill_create_post")
+                    )
                     if (userProfile.isCreatorChannelCreated) {
-                        item {
-                            QuickProfilePill(
-                                icon = Icons.Outlined.VideoCall,
-                                label = "Upload video",
-                                onClick = onCreateClick
-                            )
-                        }
-                        item {
-                            QuickProfilePill(
-                                icon = Icons.Outlined.SwitchAccount,
-                                label = "Open channel",
-                                onClick = onOpenMyChannel
-                            )
-                        }
-                        item {
-                            QuickProfilePill(
-                                icon = Icons.Outlined.Share,
-                                label = "Share channel",
-                                onClick = onShareMyChannel,
-                                modifier = Modifier.testTag("you_pill_share_channel")
-                            )
-                        }
+                        QuickProfilePill(
+                            icon = Icons.Outlined.VideoCall,
+                            label = "Upload video",
+                            onClick = onCreateClick
+                        )
+                        QuickProfilePill(
+                            icon = Icons.Outlined.SwitchAccount,
+                            label = "Open channel",
+                            onClick = onOpenMyChannel
+                        )
+                        QuickProfilePill(
+                            icon = Icons.Outlined.Share,
+                            label = "Share channel",
+                            onClick = onShareMyChannel,
+                            modifier = Modifier.testTag("you_pill_share_channel")
+                        )
                     } else {
-                        item {
-                            QuickProfilePill(
-                                icon = Icons.Outlined.VideoCall,
-                                label = "Create channel",
-                                onClick = onCreateChannelClick,
-                                modifier = Modifier.testTag("you_pill_create_channel")
-                            )
-                        }
-                    }
-                    item {
                         QuickProfilePill(
-                            icon = Icons.Outlined.Settings,
-                            label = "Playback settings",
-                            onClick = { onShowMessage("Auto-play HD 1080p enabled") }
+                            icon = Icons.Outlined.VideoCall,
+                            label = "Create channel",
+                            onClick = onCreateChannelClick,
+                            modifier = Modifier.testTag("you_pill_create_channel")
                         )
                     }
-                    item {
-                        val isGuest = userProfile.uid.isBlank() || userProfile.uid == "guest_creator"
-                        QuickProfilePill(
-                            icon = Icons.AutoMirrored.Outlined.Logout,
-                            label = if (isGuest) "Sign in" else "Sign out",
-                            onClick = onSignOutClick,
-                            modifier = Modifier.testTag("sign_out_button")
-                        )
-                    }
+                    QuickProfilePill(
+                        icon = Icons.Outlined.Settings,
+                        label = "Playback settings",
+                        onClick = { onShowMessage("Auto-play HD 1080p enabled") }
+                    )
+                    val isGuest = userProfile.uid.isBlank() || userProfile.uid == "guest_creator"
+                    QuickProfilePill(
+                        icon = Icons.AutoMirrored.Outlined.Logout,
+                        label = if (isGuest) "Sign in" else "Sign out",
+                        onClick = onSignOutClick,
+                        modifier = Modifier.testTag("sign_out_button")
+                    )
                 }
             }
         }
@@ -652,20 +659,6 @@ fun YouProfileScreen(
                 }
             }
 
-            if (activeOwnerLiveReplays.isNotEmpty()) {
-                item(key = "creator_live_replay_retention_section") {
-                    Box(modifier = Modifier.widthIn(max = 860.dp)) {
-                        CreatorLiveReplayRetentionCard(
-                            liveReplays = activeOwnerLiveReplays,
-                            downloadingIds = downloadingLiveReplayIds,
-                            downloadedIds = downloadedLiveReplayIds,
-                            onDownloadClick = onDownloadLiveReplayClick,
-                            onRepostClick = onCreateClick
-                        )
-                    }
-                }
-            }
-
         // Creator Videos & Shorts Chronological Feed (YouTube Channel Layout)
         if (userProfile.isCreatorChannelCreated || userUploadedTimeline.isNotEmpty()) {
             item(key = "user_uploads_header") {
@@ -750,7 +743,10 @@ fun YouProfileScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = VizmoTextSecondary
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             QuickProfilePill(
                                 icon = Icons.Outlined.VideoCall,
                                 label = "Upload Video",
@@ -780,6 +776,7 @@ fun YouProfileScreen(
                             onFixFlaggedClick = onFixFlaggedClick,
                             onBoostClick = onBoostClick,
                             onDeleteClick = onDeleteClick,
+                            onRepostClick = { onCreateClick() },
                             isDownloadingLiveReplay = downloadingLiveReplayIds.contains(mediaItem.rawMediaId),
                             isLiveReplayDownloaded = downloadedLiveReplayIds.contains(mediaItem.rawMediaId),
                             onDownloadLiveReplayClick = onDownloadLiveReplayClick
@@ -1096,7 +1093,9 @@ private fun QuickProfilePill(
             style = MaterialTheme.typography.labelLarge.copy(
                 color = VizmoTextPrimary,
                 fontSize = 12.5.sp
-            )
+            ),
+            maxLines = 1,
+            softWrap = false
         )
     }
 }

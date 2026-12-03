@@ -180,7 +180,11 @@ fun CreateContentBottomSheet(
         sponsorBrandName: String?
     ) -> Unit,
     isRunningSafetyCheck: Boolean = false,
-    safetyCheckStatus: String? = null
+    safetyCheckStatus: String? = null,
+    onPublishPost: (text: String, imageUri: Uri?, tags: List<String>) -> Unit = { _, _, _ -> },
+    isPublishingPost: Boolean = false,
+    postUploadProgress: Float = 0f,
+    postUploadStatusMessage: String? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -285,7 +289,7 @@ fun CreateContentBottomSheet(
     )
 
     ModalBottomSheet(
-        onDismissRequest = { if (!isRunningSafetyCheck) onDismiss() },
+        onDismissRequest = { if (!isRunningSafetyCheck && !isPublishingPost) onDismiss() },
         sheetState = sheetState,
         containerColor = VizmoSurfaceElevated,
         contentColor = VizmoTextPrimary
@@ -319,6 +323,7 @@ fun CreateContentBottomSheet(
                             CreateMode.UPLOAD_VIDEO -> "Upload Video"
                             CreateMode.CREATE_SHORT -> "Create a Short"
                             CreateMode.GO_LIVE -> "Go Live"
+                            CreateMode.CREATE_POST -> "Create Post"
                         },
                         style = MaterialTheme.typography.titleLarge.copy(
                             color = VizmoTextPrimary,
@@ -326,7 +331,9 @@ fun CreateContentBottomSheet(
                         )
                     )
                 }
-                IconButton(onClick = onDismiss) {
+                IconButton(
+                    onClick = { if (!isRunningSafetyCheck && !isPublishingPost) onDismiss() }
+                ) {
                     Icon(
                         imageVector = Icons.Filled.Close,
                         contentDescription = "Close",
@@ -358,12 +365,30 @@ fun CreateContentBottomSheet(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     CreateActionRow(
+                        icon = Icons.Filled.Image,
+                        iconBg = Color(0xFF2E9B6B),
+                        title = "Create Post",
+                        subtitle = "Share a gallery photo & community update with your followers",
+                        onClick = { onModeChange(CreateMode.CREATE_POST) },
+                        modifier = Modifier.testTag("create_option_post")
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    CreateActionRow(
                         icon = Icons.Filled.RadioButtonChecked,
                         iconBg = VizmoLiveRed,
                         title = "Go Live",
                         subtitle = "Live stream with real-time audience chat",
                         onClick = { onModeChange(CreateMode.GO_LIVE) },
                         modifier = Modifier.testTag("create_option_live")
+                    )
+                }
+
+                CreateMode.CREATE_POST -> {
+                    CreatePostFormContent(
+                        isPublishingPost = isPublishingPost,
+                        postUploadProgress = postUploadProgress,
+                        postUploadStatusMessage = postUploadStatusMessage,
+                        onPublishPost = onPublishPost
                     )
                 }
 

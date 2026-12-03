@@ -84,7 +84,7 @@ fun VizmoBottomBar(
                     .widthIn(max = 580.dp)
                     .fillMaxWidth()
                     .height(60.dp)
-                    .padding(horizontal = 4.dp),
+                    .padding(horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceAround
             ) {
@@ -115,7 +115,7 @@ fun VizmoBottomBar(
             // 3. Create / Upload (Prominent central floating orange '+' button)
             Box(
                 modifier = Modifier
-                    .weight(1f)
+                    .weight(0.85f)
                     .minimumInteractiveComponentSize()
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -153,7 +153,7 @@ fun VizmoBottomBar(
             }
 
             // 4. Subscriptions
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.weight(1.2f), contentAlignment = Alignment.Center) {
                 BottomNavTabItem(
                     label = VizmoTab.SUBSCRIPTIONS.label,
                     selected = activeTab == VizmoTab.SUBSCRIPTIONS,
@@ -180,7 +180,7 @@ fun VizmoBottomBar(
             val isYouSelected = activeTab == VizmoTab.YOU
             Column(
                 modifier = Modifier
-                    .weight(1f)
+                    .weight(0.8f)
                     .minimumInteractiveComponentSize()
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -229,10 +229,12 @@ fun VizmoBottomBar(
                     text = VizmoTab.YOU.label,
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontSize = 10.sp,
+                        letterSpacing = (-0.4).sp,
                         fontWeight = if (isYouSelected) FontWeight.Bold else FontWeight.Medium,
                         color = if (isYouSelected) VizmoOrange else VizmoTextSecondary
                     ),
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -486,10 +488,12 @@ private fun BottomNavTabItem(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(
                 fontSize = 10.sp,
+                letterSpacing = (-0.4).sp,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 color = if (selected) VizmoOrange else VizmoTextSecondary
             ),
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
     }

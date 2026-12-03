@@ -981,7 +981,10 @@ class VizmoFirestoreRepository(private val appContext: Context) {
         videoId: String,
         elapsedDurationLabel: String,
         endedAtMillis: Long = System.currentTimeMillis(),
-        expiresAtMillis: Long = VizmoSearchHelper.computeLiveReplayExpiresAtMillis(endedAtMillis)
+        expiresAtMillis: Long = VizmoSearchHelper.computeLiveReplayExpiresAtMillis(endedAtMillis),
+        videoUrl: String? = null,
+        thumbnailUrl: String? = null,
+        storagePath: String? = null
     ): Result<Unit> {
         val cleanId = videoId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(128)
         val cleanDuration = elapsedDurationLabel.trim().take(24).ifBlank { "00:01" }
@@ -990,19 +993,31 @@ class VizmoFirestoreRepository(private val appContext: Context) {
         }
         val path = "videos/$cleanId"
         return try {
+            val updates = mutableMapOf<String, Any>(
+                "liveStream" to false,
+                "isLiveReplay" to true,
+                "liveEndedAt" to Timestamp(Date(endedAtMillis)),
+                "expiresAt" to Timestamp(Date(expiresAtMillis)),
+                "liveReplayExpired" to false,
+                "durationLabel" to cleanDuration,
+                "subtitleBadge" to "LIVE REPLAY",
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val cleanVideoUrl = videoUrl?.trim()?.take(1000).orEmpty()
+            if (cleanVideoUrl.isNotBlank()) {
+                updates["videoUrl"] = cleanVideoUrl
+                updates["fallbackStreamUrl"] = cleanVideoUrl
+            }
+            val cleanThumbUrl = thumbnailUrl?.trim()?.take(1000).orEmpty()
+            if (cleanThumbUrl.isNotBlank()) {
+                updates["thumbnailUrl"] = cleanThumbUrl
+            }
+            val cleanStoragePath = storagePath?.trim()?.take(500).orEmpty()
+            if (cleanStoragePath.isNotBlank()) {
+                updates["storagePath"] = cleanStoragePath
+            }
             db.collection("videos").document(cleanId)
-                .update(
-                    mapOf(
-                        "liveStream" to false,
-                        "isLiveReplay" to true,
-                        "liveEndedAt" to Timestamp(Date(endedAtMillis)),
-                        "expiresAt" to Timestamp(Date(expiresAtMillis)),
-                        "liveReplayExpired" to false,
-                        "durationLabel" to cleanDuration,
-                        "subtitleBadge" to "LIVE REPLAY",
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
+                .update(updates)
                 .await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -1014,18 +1029,20 @@ class VizmoFirestoreRepository(private val appContext: Context) {
     }
 
     /**
-     * Cleans up a single expired 7-day live replay: deletes its Firebase Storage media file
-     * (if stored there) and deletes its /videos/{videoId} document (falling back to marking it
-     * expired/private if delete is rejected).
+     * Cleans up a single expired 7-day live replay: deletes ONLY its Firebase Storage video file
+     * and thumbnail file (plus any app-private local cached files) and marks the replay document
+     * expired/unlisted in /videos so it disappears from all feeds.
      *
-     * CRITICAL: NEVER touches or deletes financial records (live_cheers, creator_earnings,
-     * revenue_ledger, ad_reports, payout_requests, payout_transactions, or payoutSettings).
+     * CRITICAL: NEVER deletes the live stream's gift transactions, coins, earnings, payout history,
+     * or analytics documents (live_cheers, creator_earnings, revenue_ledger, ad_reports,
+     * payout_requests, payout_transactions, payoutSettings, videoEngagement, or view/watch counts).
      */
     suspend fun cleanupExpiredLiveReplayDocument(
         videoId: String,
         ownerUid: String,
         videoUrl: String? = null,
-        storagePath: String? = null
+        storagePath: String? = null,
+        thumbnailUrl: String? = null
     ): Result<Unit> {
         val cleanVideoId = sanitizeId(videoId)
         if (cleanVideoId.isBlank() || ownerUid.isBlank()) {
@@ -1036,36 +1053,38 @@ class VizmoFirestoreRepository(private val appContext: Context) {
             LiveReplayStorageAndDownloadManager.deleteLiveReplayStorageFileIfPresent(
                 context = appContext,
                 videoUrl = videoUrl,
-                storagePath = storagePath
+                storagePath = storagePath,
+                thumbnailUrl = thumbnailUrl
             )
+            val expiredPlaceholder = "vizmo://live-replay-expired/$cleanVideoId"
             val docRef = db.collection(VizmoFirestoreCollections.VIDEOS).document(cleanVideoId)
-            try {
-                docRef.delete().await()
-            } catch (deleteErr: Exception) {
-                if (deleteErr is CancellationException) throw deleteErr
-                docRef.update(
-                    mapOf(
-                        "visibility" to "PRIVATE",
-                        "status" to "unlisted",
-                        "isPublic" to false,
-                        "liveReplayExpired" to true,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            }
+            docRef.update(
+                mapOf(
+                    "visibility" to "PRIVATE",
+                    "status" to "unlisted",
+                    "isPublic" to false,
+                    "liveReplayExpired" to true,
+                    "videoUrl" to expiredPlaceholder,
+                    "fallbackStreamUrl" to expiredPlaceholder,
+                    "thumbnailUrl" to "",
+                    "storagePath" to "",
+                    "subtitleBadge" to "EXPIRED",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
 
     /**
-     * Scans the signed-in creator's live replays and automatically deletes any replay where
-     * `currentTime >= expiresAt` from Firebase Storage and Firestore /videos.
-     * Financial records, live gift earnings, and payout history are strictly preserved.
+     * Scans the signed-in creator's live replays and automatically deletes ONLY the Firebase Storage
+     * video & thumbnail files for any replay where `currentTime >= expiresAt`, then marks the replay
+     * expired in Firestore /videos. Gift transactions, coins, earnings, and analytics are preserved permanently.
      */
     suspend fun cleanupExpiredLiveReplaysForOwner(
         ownerUid: String,
@@ -1087,16 +1106,26 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                     FirestoreVideoRecord::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                 ) ?: continue
-                if (record.isExpiredLiveReplay(nowMillis)) {
-                    val res = cleanupExpiredLiveReplayDocument(
-                        videoId = doc.id,
-                        ownerUid = cleanOwner,
-                        videoUrl = record.videoUrl,
-                        storagePath = record.storagePath
-                    )
-                    if (res.isSuccess) {
-                        cleanedIds.add(doc.id)
-                    }
+                if (!record.isExpiredLiveReplay(nowMillis)) continue
+
+                val alreadyCleaned = record.liveReplayExpired &&
+                    record.storagePath.isNullOrBlank() &&
+                    !LiveReplayStorageAndDownloadManager.isFirebaseStorageUrl(record.videoUrl) &&
+                    !LiveReplayStorageAndDownloadManager.isFirebaseStorageUrl(record.thumbnailUrl)
+                if (alreadyCleaned) {
+                    cleanedIds.add(doc.id)
+                    continue
+                }
+
+                val res = cleanupExpiredLiveReplayDocument(
+                    videoId = doc.id,
+                    ownerUid = cleanOwner,
+                    videoUrl = record.videoUrl,
+                    storagePath = record.storagePath,
+                    thumbnailUrl = record.thumbnailUrl
+                )
+                if (res.isSuccess) {
+                    cleanedIds.add(doc.id)
                 }
             }
             Result.success(cleanedIds)
@@ -3254,12 +3283,12 @@ class VizmoFirestoreRepository(private val appContext: Context) {
     }
 
     // -------------------------------------------------------------------------
-    // Creator Photo Posts & Community Comments (`posts/{postId}`)
+    // Creator Community Photo & Text Posts (`community_posts/{postId}`)
     // -------------------------------------------------------------------------
 
-    fun observePublicPosts(limitCount: Long = 30L): Flow<Result<List<FirestorePhotoPost>>> {
-        val path = VizmoFirestoreCollections.POSTS
-        return db.collection(VizmoFirestoreCollections.POSTS)
+    fun observePublicPosts(limitCount: Long = 40L): Flow<Result<List<FirestorePhotoPost>>> {
+        val path = VizmoFirestoreCollections.COMMUNITY_POSTS
+        return db.collection(VizmoFirestoreCollections.COMMUNITY_POSTS)
             .whereEqualTo("status", "public")
             .limit(limitCount.coerceIn(1L, 50L))
             .snapshots(MetadataChanges.INCLUDE)
@@ -3288,8 +3317,8 @@ class VizmoFirestoreRepository(private val appContext: Context) {
         if (cleanUid.isBlank()) {
             return flowOf(Result.success(emptyList()))
         }
-        val path = "${VizmoFirestoreCollections.POSTS}?creatorId=$cleanUid"
-        return db.collection(VizmoFirestoreCollections.POSTS)
+        val path = "${VizmoFirestoreCollections.COMMUNITY_POSTS}?creatorId=$cleanUid"
+        return db.collection(VizmoFirestoreCollections.COMMUNITY_POSTS)
             .whereEqualTo("creatorId", cleanUid)
             .limit(40)
             .snapshots(MetadataChanges.INCLUDE)
@@ -3316,9 +3345,9 @@ class VizmoFirestoreRepository(private val appContext: Context) {
         record: FirestorePhotoPost
     ): Result<Unit> {
         val cleanId = sanitizeId(postId)
-        val path = "${VizmoFirestoreCollections.POSTS}/$cleanId"
+        val path = "${VizmoFirestoreCollections.COMMUNITY_POSTS}/$cleanId"
         return try {
-            db.collection(VizmoFirestoreCollections.POSTS)
+            db.collection(VizmoFirestoreCollections.COMMUNITY_POSTS)
                 .document(cleanId)
                 .set(record.copy(postId = cleanId).toCreateMap())
                 .await()
@@ -3337,9 +3366,9 @@ class VizmoFirestoreRepository(private val appContext: Context) {
         storagePath: String? = null
     ): Result<Unit> {
         val cleanId = sanitizeId(postId)
-        val path = "${VizmoFirestoreCollections.POSTS}/$cleanId"
+        val path = "${VizmoFirestoreCollections.COMMUNITY_POSTS}/$cleanId"
         return try {
-            db.collection(VizmoFirestoreCollections.POSTS)
+            db.collection(VizmoFirestoreCollections.COMMUNITY_POSTS)
                 .document(cleanId)
                 .delete()
                 .await()
@@ -3364,8 +3393,8 @@ class VizmoFirestoreRepository(private val appContext: Context) {
         liked: Boolean
     ): Result<Unit> {
         val cleanId = sanitizeId(postId)
-        val path = "${VizmoFirestoreCollections.POSTS}/$cleanId"
-        val postRef = db.collection(VizmoFirestoreCollections.POSTS).document(cleanId)
+        val path = "${VizmoFirestoreCollections.COMMUNITY_POSTS}/$cleanId"
+        val postRef = db.collection(VizmoFirestoreCollections.COMMUNITY_POSTS).document(cleanId)
         return try {
             db.runTransaction { transaction ->
                 val snap = transaction.get(postRef)
@@ -3394,8 +3423,8 @@ class VizmoFirestoreRepository(private val appContext: Context) {
 
     fun observePostComments(postId: String): Flow<Result<List<FirestorePostComment>>> {
         val cleanId = sanitizeId(postId)
-        val path = "${VizmoFirestoreCollections.POSTS}/$cleanId/${VizmoFirestoreCollections.POST_COMMENTS_SUBCOLLECTION}"
-        return db.collection(VizmoFirestoreCollections.POSTS)
+        val path = "${VizmoFirestoreCollections.COMMUNITY_POSTS}/$cleanId/${VizmoFirestoreCollections.POST_COMMENTS_SUBCOLLECTION}"
+        return db.collection(VizmoFirestoreCollections.COMMUNITY_POSTS)
             .document(cleanId)
             .collection(VizmoFirestoreCollections.POST_COMMENTS_SUBCOLLECTION)
             .limit(100)
@@ -3426,9 +3455,9 @@ class VizmoFirestoreRepository(private val appContext: Context) {
         val cleanCommentId = sanitizeId(
             comment.commentId.ifBlank { "pcmt_${UUID.randomUUID().toString().replace("-", "").take(16)}" }
         )
-        val path = "${VizmoFirestoreCollections.POSTS}/$cleanPostId/${VizmoFirestoreCollections.POST_COMMENTS_SUBCOLLECTION}/$cleanCommentId"
+        val path = "${VizmoFirestoreCollections.COMMUNITY_POSTS}/$cleanPostId/${VizmoFirestoreCollections.POST_COMMENTS_SUBCOLLECTION}/$cleanCommentId"
         return try {
-            val postRef = db.collection(VizmoFirestoreCollections.POSTS).document(cleanPostId)
+            val postRef = db.collection(VizmoFirestoreCollections.COMMUNITY_POSTS).document(cleanPostId)
             val commentRef = postRef
                 .collection(VizmoFirestoreCollections.POST_COMMENTS_SUBCOLLECTION)
                 .document(cleanCommentId)
@@ -3468,8 +3497,8 @@ class VizmoFirestoreRepository(private val appContext: Context) {
     ): Result<Unit> {
         val cleanPostId = sanitizeId(postId)
         val cleanCommentId = sanitizeId(commentId)
-        val path = "${VizmoFirestoreCollections.POSTS}/$cleanPostId/${VizmoFirestoreCollections.POST_COMMENTS_SUBCOLLECTION}/$cleanCommentId"
-        val commentRef = db.collection(VizmoFirestoreCollections.POSTS)
+        val path = "${VizmoFirestoreCollections.COMMUNITY_POSTS}/$cleanPostId/${VizmoFirestoreCollections.POST_COMMENTS_SUBCOLLECTION}/$cleanCommentId"
+        val commentRef = db.collection(VizmoFirestoreCollections.COMMUNITY_POSTS)
             .document(cleanPostId)
             .collection(VizmoFirestoreCollections.POST_COMMENTS_SUBCOLLECTION)
             .document(cleanCommentId)

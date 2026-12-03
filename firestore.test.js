@@ -2077,3 +2077,139 @@ test("7-day live replay retention fields validate cleanly and expired replay del
     throw new Error("Creator financial balance must be preserved after replay auto-delete");
   }
 });
+
+test("Community posts (/community_posts) enforce photo/text validation, aligned discovery queries, bounded likes/comments, and owner delete", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 1500);
+
+  const validPhotoPost = {
+    postId: "cpost_photo_1",
+    type: "photo",
+    text: "Behind the scenes from our rooftop acoustic shoot!",
+    caption: "Behind the scenes from our rooftop acoustic shoot!",
+    imageUrl: "https://firebasestorage.googleapis.com/v0/b/vizmo-fa12f.firebasestorage.app/o/community_posts%2Falice%2Fcpost_photo_1.jpg?alt=media",
+    storagePath: `community_posts/${ALICE_UID}/cpost_photo_1.jpg`,
+    imageAspectRatio: 1.3333,
+    keywords: ["acoustic", "rooftop"],
+    searchableText: "behind the scenes from our rooftop acoustic shoot",
+    creatorId: ALICE_UID,
+    userId: ALICE_UID,
+    creatorName: "Sonali Studio",
+    creatorHandle: "@sonali_vizmo",
+    authorName: "Sonali Studio",
+    authorHandle: "@sonali_vizmo",
+    creatorAvatarColorHex: 0xffff6b1a,
+    likesCount: 0,
+    commentsCount: 0,
+    status: "public",
+    moderationStatus: "CLEAN",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Unauthenticated reads & writes fail
+  await assertFails(unauthDb.collection("community_posts").doc("cpost_photo_1").set(validPhotoPost));
+  await assertFails(unauthDb.collection("community_posts").where("status", "==", "public").get());
+
+  // Photo post missing imageUrl must fail
+  await assertFails(
+    aliceDb.collection("community_posts").doc("cpost_bad_photo").set({
+      ...validPhotoPost,
+      postId: "cpost_bad_photo",
+      imageUrl: "",
+    })
+  );
+
+  // Text-only post with empty text must fail
+  await assertFails(
+    aliceDb.collection("community_posts").doc("cpost_empty_text").set({
+      ...validPhotoPost,
+      postId: "cpost_empty_text",
+      type: "text",
+      text: "",
+      caption: "",
+      imageUrl: "",
+    })
+  );
+
+  // Spoofed creatorId must fail
+  await assertFails(
+    bobDb.collection("community_posts").doc("cpost_spoof").set({
+      ...validPhotoPost,
+      postId: "cpost_spoof",
+    })
+  );
+
+  // Valid photo post & valid text-only post succeed
+  await assertSucceeds(aliceDb.collection("community_posts").doc("cpost_photo_1").set(validPhotoPost));
+  await assertSucceeds(
+    aliceDb.collection("community_posts").doc("cpost_text_1").set({
+      ...validPhotoPost,
+      postId: "cpost_text_1",
+      type: "text",
+      text: "New acoustic EP drops this Friday at 7 PM!",
+      caption: "New acoustic EP drops this Friday at 7 PM!",
+      imageUrl: "",
+    })
+  );
+
+  // Aligned public feed query and creator channel query succeed; unfiltered list fails
+  await assertSucceeds(bobDb.collection("community_posts").where("status", "==", "public").get());
+  await assertSucceeds(bobDb.collection("community_posts").where("creatorId", "==", ALICE_UID).where("status", "==", "public").get());
+  await assertSucceeds(aliceDb.collection("community_posts").where("creatorId", "==", ALICE_UID).get());
+  await assertFails(bobDb.collection("community_posts").get());
+
+  // Bounded +1 like and +1 comment count updates by viewer Bob succeed; tampering fails
+  await assertSucceeds(
+    bobDb.collection("community_posts").doc("cpost_photo_1").update({
+      likesCount: 1,
+      updatedAt: new Date(Date.now() - 600),
+    })
+  );
+  await assertFails(
+    bobDb.collection("community_posts").doc("cpost_photo_1").update({
+      likesCount: 99,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("community_posts").doc("cpost_photo_1").update({
+      commentsCount: 1,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Comments subcollection under /community_posts/{postId}/comments
+  const validComment = {
+    commentId: "pcom_1",
+    postId: "cpost_photo_1",
+    userId: BOB_UID,
+    authorName: "Bob Viewer",
+    authorInitials: "BV",
+    authorColorHex: 0xff2e7d9b,
+    text: "Love the lighting in this photo!",
+    likesCount: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertSucceeds(
+    bobDb.collection("community_posts").doc("cpost_photo_1").collection("comments").doc("pcom_1").set(validComment)
+  );
+  await assertSucceeds(
+    aliceDb.collection("community_posts").doc("cpost_photo_1").collection("comments").get()
+  );
+  // Alice cannot delete Bob's comment; Bob can delete his own comment
+  await assertFails(
+    aliceDb.collection("community_posts").doc("cpost_photo_1").collection("comments").doc("pcom_1").delete()
+  );
+  await assertSucceeds(
+    bobDb.collection("community_posts").doc("cpost_photo_1").collection("comments").doc("pcom_1").delete()
+  );
+
+  // Owner-only post deletion (Bob denied, Alice succeeds)
+  await assertFails(bobDb.collection("community_posts").doc("cpost_photo_1").delete());
+  await assertSucceeds(aliceDb.collection("community_posts").doc("cpost_photo_1").delete());
+});
+

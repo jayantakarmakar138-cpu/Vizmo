@@ -30,7 +30,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SearchOff
@@ -59,11 +61,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.Channel
+import com.example.data.model.CreatorPost
 import com.example.data.model.ShortItem
 import com.example.data.model.VideoCategory
 import com.example.data.model.VideoItem
 import com.example.ui.components.CategoryFilterBar
 import com.example.ui.components.ChannelAvatar
+import com.example.ui.components.CommunityPostCard
 import com.example.ui.components.PromotedBadge
 import com.example.ui.components.ShortThumbnailArtwork
 import com.example.ui.components.VideoCard
@@ -104,6 +108,13 @@ fun HomeScreen(
     isLoadingMoreVideos: Boolean = false,
     hasMoreVideos: Boolean = false,
     onLoadMoreVideos: () -> Unit = {},
+    communityPosts: List<CreatorPost> = emptyList(),
+    likedPostIds: Set<String> = emptySet(),
+    onCreatePostClick: () -> Unit = {},
+    onTogglePostLike: (String) -> Unit = {},
+    onOpenPostComments: (String) -> Unit = {},
+    onSharePost: (CreatorPost) -> Unit = {},
+    onDeletePost: (CreatorPost) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -192,11 +203,26 @@ fun HomeScreen(
             )
         }
 
-        val hasAnyResults = videos.isNotEmpty() ||
+        val isCommunityFeed = selectedCategory == VideoCategory.COMMUNITY
+        val hasAnyResults = isCommunityFeed ||
+            videos.isNotEmpty() ||
             (selectedCategory == VideoCategory.SHORTS && shorts.isNotEmpty()) ||
             (isSearchActive && (matchingChannels.isNotEmpty() || shorts.isNotEmpty()))
 
-        if (!hasAnyResults) {
+        if (isCommunityFeed) {
+            CommunityPostsFeedContent(
+                posts = communityPosts,
+                likedPostIds = likedPostIds,
+                currentUserId = currentUserId,
+                bottomPadding = bottomPadding,
+                onCreatePostClick = onCreatePostClick,
+                onAuthorClick = onChannelClick,
+                onLikeClick = onTogglePostLike,
+                onCommentClick = onOpenPostComments,
+                onShareClick = onSharePost,
+                onDeleteClick = onDeletePost
+            )
+        } else if (!hasAnyResults) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -523,6 +549,169 @@ fun HomeScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommunityPostsFeedContent(
+    posts: List<CreatorPost>,
+    likedPostIds: Set<String>,
+    currentUserId: String,
+    bottomPadding: Dp,
+    onCreatePostClick: () -> Unit,
+    onAuthorClick: (String) -> Unit,
+    onLikeClick: (String) -> Unit,
+    onCommentClick: (String) -> Unit,
+    onShareClick: (CreatorPost) -> Unit,
+    onDeleteClick: (CreatorPost) -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("community_posts_feed"),
+        contentPadding = PaddingValues(
+            start = 14.dp,
+            end = 14.dp,
+            top = 8.dp,
+            bottom = bottomPadding + 20.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        item(key = "community_feed_header") {
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 680.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(VizmoSurfaceElevated)
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                    .testTag("community_feed_banner"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(VizmoOrange.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Forum,
+                            contentDescription = null,
+                            tint = VizmoOrange,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = "Community Posts",
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                color = VizmoTextPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        )
+                        Text(
+                            text = "Photos & creator updates from the Vizmo community",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = VizmoTextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                    onClick = onCreatePostClick,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = VizmoOrange,
+                        contentColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(20.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("community_feed_create_post_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AddPhotoAlternate,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Post",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+            }
+        }
+
+        if (posts.isEmpty()) {
+            item(key = "community_feed_empty") {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 680.dp)
+                        .fillMaxWidth()
+                        .padding(vertical = 48.dp, horizontal = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AddPhotoAlternate,
+                        contentDescription = null,
+                        tint = VizmoOrange,
+                        modifier = Modifier.size(48.dp)
+                    )
+                    Text(
+                        text = "No community posts yet",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            color = VizmoTextPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                    Text(
+                        text = "Share a photo from your gallery or post an update for everyone on Vizmo.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VizmoTextSecondary
+                    )
+                    Button(
+                        onClick = onCreatePostClick,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = VizmoOrange,
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(22.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("community_empty_create_post_button")
+                    ) {
+                        Text("Create First Post", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        } else {
+            items(items = posts, key = { "community_post_${it.id}" }) { post ->
+                val isOwnPost = currentUserId.isNotBlank() && post.creatorId == currentUserId
+                CommunityPostCard(
+                    post = post,
+                    isLiked = likedPostIds.contains(post.id),
+                    isOwnPost = isOwnPost,
+                    onAuthorClick = { onAuthorClick(post.creatorId) },
+                    onLikeClick = { onLikeClick(post.id) },
+                    onCommentClick = { onCommentClick(post.id) },
+                    onShareClick = { onShareClick(post) },
+                    onDeleteClick = if (isOwnPost) ({ onDeleteClick(post) }) else null,
+                    modifier = Modifier.widthIn(max = 680.dp)
+                )
             }
         }
     }

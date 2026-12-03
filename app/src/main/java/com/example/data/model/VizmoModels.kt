@@ -19,6 +19,7 @@ enum class VideoFormatType(val label: String) {
 enum class VideoCategory(val label: String) {
     ALL("All"),
     TRENDING("Trending"),
+    COMMUNITY("Community"),
     MUSIC("Music"),
     VLOGS("Vlogs"),
     ENTERTAINMENT("Entertainment"),
@@ -92,6 +93,7 @@ data class CreatorPost(
     val type: String = "text",
     val imageUrl: String? = null,
     val storagePath: String? = null,
+    val imageAspectRatio: Float? = null,
     val keywords: List<String> = emptyList(),
     val linkedVideoId: String? = null,
     val linkedVideoTitle: String? = null,

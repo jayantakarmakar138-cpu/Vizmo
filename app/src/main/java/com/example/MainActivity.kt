@@ -89,6 +89,7 @@ import com.example.ui.components.LiveBroadcastOverlay
 import com.example.ui.components.LiveGiftPickerBottomSheet
 import com.example.ui.components.MonetizationSetupBottomSheet
 import com.example.ui.components.NotificationsBottomSheet
+import com.example.ui.components.PostCommentsBottomSheet
 import com.example.ui.components.ShortCommentsBottomSheet
 import com.example.ui.components.VideoOptionsBottomSheet
 import com.example.ui.components.VizmoBottomBar
@@ -412,6 +413,7 @@ private fun VizmoAppContent(
         uiState.selectedCreatorChannel != null ||
         uiState.optionsMenuVideo != null ||
         uiState.activeShortCommentsId != null ||
+        uiState.activePostCommentsId != null ||
         uiState.activeLiveBroadcast != null ||
         uiState.editingThumbnailTarget != null ||
         uiState.brandCollabTargetChannel != null
@@ -550,6 +552,32 @@ private fun VizmoAppContent(
         }
     }
 
+    val shareCommunityPost: (com.example.data.model.CreatorPost) -> Unit = { post ->
+        val author = post.creatorName.ifBlank { "Vizmo Creator" }
+        val snippet = post.text.trim().take(160).ifBlank { "Shared a photo on Vizmo Community" }
+        val body = buildString {
+            append("$author on Vizmo Community:\n\"$snippet\"")
+            if (!post.imageUrl.isNullOrBlank() && post.imageUrl.startsWith("http")) {
+                append("\n${post.imageUrl}")
+            }
+        }
+        runCatching {
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "$author · Vizmo Community Post")
+                putExtra(Intent.EXTRA_TEXT, body)
+            }
+            val chooser = Intent.createChooser(shareIntent, "Share post via").apply {
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            context.startActivity(chooser)
+        }.onFailure {
+            viewModel.showMessage("Unable to open share sheet on this device.")
+        }
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -576,8 +604,10 @@ private fun VizmoAppContent(
                 onShortClick = { shortItem -> viewModel.openShort(shortItem.id) },
                 onOptionsClick = { viewModel.openVideoOptions(it.id) },
                 onEditThumbnailClick = viewModel::openEditThumbnail,
+                onEditSeoClick = viewModel::openEditVideoSeoSheet,
                 onBoostClick = viewModel::openBoostForMedia,
                 onDeleteClick = viewModel::requestDeleteMedia,
+                onRepostClick = { viewModel.openCreateSheet(CreateMode.UPLOAD_VIDEO) },
                 onShareChannel = {
                     shareCreatorProfile(selectedCreator.name, selectedCreator.handle, selectedCreator.id)
                 },
@@ -586,7 +616,13 @@ private fun VizmoAppContent(
                 onOpenBrandCollabSheet = { viewModel.openBrandCollabSheet(selectedCreator.id) },
                 downloadingLiveReplayIds = uiState.downloadingLiveReplayIds,
                 downloadedLiveReplayIds = uiState.downloadedLiveReplayIds,
-                onDownloadLiveReplayClick = viewModel::downloadLiveReplay
+                onDownloadLiveReplayClick = viewModel::downloadLiveReplay,
+                likedPostIds = uiState.likedPostIds,
+                onCreatePostClick = { viewModel.openCreateSheet(CreateMode.CREATE_POST) },
+                onTogglePostLike = viewModel::toggleLikeCommunityPost,
+                onOpenPostComments = viewModel::openPostComments,
+                onSharePost = shareCommunityPost,
+                onDeletePost = viewModel::deleteCommunityPost
             )
         } else {
             Row(modifier = Modifier.fillMaxSize()) {
@@ -684,7 +720,14 @@ private fun VizmoAppContent(
                                 onBoostVideoClick = viewModel::openBoostForVideo,
                                 isLoadingMoreVideos = uiState.isLoadingMoreVideos,
                                 hasMoreVideos = uiState.hasMoreFeedVideos,
-                                onLoadMoreVideos = viewModel::loadNextFeedPage
+                                onLoadMoreVideos = viewModel::loadNextFeedPage,
+                                communityPosts = uiState.filteredCommunityPosts,
+                                likedPostIds = uiState.likedPostIds,
+                                onCreatePostClick = { viewModel.openCreateSheet(CreateMode.CREATE_POST) },
+                                onTogglePostLike = viewModel::toggleLikeCommunityPost,
+                                onOpenPostComments = viewModel::openPostComments,
+                                onSharePost = shareCommunityPost,
+                                onDeletePost = viewModel::deleteCommunityPost
                             )
                         }
 
@@ -821,6 +864,7 @@ private fun VizmoAppContent(
                                 onOptionsClick = { viewModel.openVideoOptions(it.id) },
                                 onCreateClick = { viewModel.openCreateSheet(CreateMode.UPLOAD_VIDEO) },
                                 onCreateShortClick = { viewModel.openCreateSheet(CreateMode.CREATE_SHORT) },
+                                onCreatePostClick = { viewModel.openCreateSheet(CreateMode.CREATE_POST) },
                                 onShowMessage = viewModel::showMessage,
                                 onOpenMyChannel = {
                                     val uid = uiState.userProfile.uid
@@ -1013,7 +1057,11 @@ private fun VizmoAppContent(
                 onPublishVideo = viewModel::publishUserVideo,
                 onPublishShort = viewModel::publishUserShort,
                 isRunningSafetyCheck = uiState.isRunningUploadSafetyCheck,
-                safetyCheckStatus = uiState.uploadSafetyStatusMessage
+                safetyCheckStatus = uiState.uploadSafetyStatusMessage,
+                onPublishPost = viewModel::publishCommunityPost,
+                isPublishingPost = uiState.isPublishingPost,
+                postUploadProgress = uiState.postUploadProgress,
+                postUploadStatusMessage = uiState.postUploadStatusMessage
             )
         }
 
@@ -1128,6 +1176,16 @@ private fun VizmoAppContent(
             )
         }
 
+        val activePost = uiState.activePostForComments
+        if (activePost != null) {
+            PostCommentsBottomSheet(
+                post = activePost,
+                comments = uiState.activePostComments,
+                onAddComment = { text -> viewModel.addCommunityPostComment(activePost.id, text) },
+                onDismiss = viewModel::closePostComments
+            )
+        }
+
         val editingThumbnailTarget = uiState.editingThumbnailTarget
         if (editingThumbnailTarget != null) {
             EditThumbnailBottomSheet(
@@ -1187,7 +1245,13 @@ private fun VizmoAppContent(
         if (activeLiveSession != null) {
             LiveBroadcastOverlay(
                 session = activeLiveSession,
-                onEndBroadcast = viewModel::endLiveBroadcast,
+                onEndBroadcast = { elapsedSeconds, recordedVideoPath, recordedThumbPath ->
+                    viewModel.endLiveBroadcast(
+                        elapsedSeconds = elapsedSeconds,
+                        recordedVideoFilePath = recordedVideoPath,
+                        recordedThumbnailFilePath = recordedThumbPath
+                    )
+                },
                 liveComments = uiState.activeLiveComments,
                 liveCheers = uiState.activeLiveCheers,
                 latestCheerBanner = uiState.latestLiveCheerBanner?.takeIf { it.videoId == activeLiveSession.videoId },

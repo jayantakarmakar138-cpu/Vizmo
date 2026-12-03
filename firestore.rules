@@ -580,6 +580,39 @@ service cloud.firestore {
              (!('violationCategory' in data) || (data.violationCategory is string && data.violationCategory.size() <= 60));
     }
 
+    function isValidCommunityPost(data) {
+      return data.postId is string && data.postId.size() >= 1 && data.postId.size() <= 128 &&
+             data.type in ['photo', 'text'] &&
+             data.text is string && data.text.size() <= 2000 &&
+             data.caption is string && data.caption.size() <= 2000 &&
+             data.imageUrl is string && data.imageUrl.size() <= 1200 &&
+             (data.type != 'photo' || data.imageUrl.size() >= 1) &&
+             (data.type == 'photo' || data.text.size() >= 1) &&
+             data.creatorId is string && data.creatorId.size() >= 1 && data.creatorId.size() <= 128 &&
+             data.userId is string && data.userId == data.creatorId &&
+             data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 80 &&
+             data.creatorHandle is string && data.creatorHandle.size() >= 1 && data.creatorHandle.size() <= 60 &&
+             data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+             data.authorHandle is string && data.authorHandle.size() >= 1 && data.authorHandle.size() <= 60 &&
+             data.creatorAvatarColorHex is int &&
+             data.likesCount is int && data.likesCount >= 0 &&
+             data.commentsCount is int && data.commentsCount >= 0 &&
+             data.status in ['public', 'unlisted'] &&
+             (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 500)) &&
+             (!('imageAspectRatio' in data) || ((data.imageAspectRatio is float || data.imageAspectRatio is int) && data.imageAspectRatio >= 0.25 && data.imageAspectRatio <= 4.0)) &&
+             (!('keywords' in data) || isValidBoundedStringList(data.keywords, 40)) &&
+             (!('searchableText' in data) || (data.searchableText is string && data.searchableText.size() <= 2500)) &&
+             (!('linkedVideoId' in data) || (data.linkedVideoId is string && data.linkedVideoId.size() <= 128)) &&
+             (!('linkedVideoTitle' in data) || (data.linkedVideoTitle is string && data.linkedVideoTitle.size() <= 200)) &&
+             (!('linkedVideoThumbnailUrl' in data) || (data.linkedVideoThumbnailUrl is string && data.linkedVideoThumbnailUrl.size() <= 1000)) &&
+             (!('linkedVideoDuration' in data) || (data.linkedVideoDuration is string && data.linkedVideoDuration.size() <= 24)) &&
+             (!('creatorAvatarPhotoUri' in data) || (data.creatorAvatarPhotoUri is string && data.creatorAvatarPhotoUri.size() <= 1000)) &&
+             (!('authorAvatarPhotoUri' in data) || (data.authorAvatarPhotoUri is string && data.authorAvatarPhotoUri.size() <= 1000)) &&
+             (!('moderationStatus' in data) || data.moderationStatus in ['CLEAN', 'FLAGGED', 'UNDER_REVIEW']) &&
+             (!('moderationReason' in data) || (data.moderationReason is string && data.moderationReason.size() <= 500)) &&
+             (!('violationCategory' in data) || (data.violationCategory is string && data.violationCategory.size() <= 60));
+    }
+
     function isValidPostComment(data) {
       return data.commentId is string && data.commentId.size() >= 1 && data.commentId.size() <= 128 &&
              data.postId is string && data.postId.size() >= 1 && data.postId.size() <= 128 &&
@@ -1843,6 +1876,126 @@ service cloud.firestore {
                              isMasterAdmin()
                            ) &&
                            isValidPhotoPost(incoming())
+                         ) ||
+                         (
+                           existing().status == 'public' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'commentsCount', 'updatedAt']) &&
+                           incoming().likesCount is int &&
+                           incoming().likesCount >= 0 &&
+                           incoming().likesCount >= existing().likesCount - 1 &&
+                           incoming().likesCount <= existing().likesCount + 1 &&
+                           incoming().commentsCount is int &&
+                           incoming().commentsCount >= 0 &&
+                           incoming().commentsCount >= existing().commentsCount &&
+                           incoming().commentsCount <= existing().commentsCount + 1
+                         )
+                       );
+
+      allow delete: if isSignedIn() && isValidId(postId) && (
+        existing().creatorId == request.auth.uid || isMasterAdmin()
+      );
+
+      match /comments/{commentId} {
+        allow get, list: if isSignedIn();
+
+        allow create: if isSignedIn() &&
+                         isValidId(postId) &&
+                         isValidId(commentId) &&
+                         incoming().commentId == commentId &&
+                         incoming().postId == postId &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().likesCount == 0 &&
+                         incoming().keys().hasAll([
+                           'commentId', 'postId', 'userId', 'authorName', 'authorInitials',
+                           'authorColorHex', 'text', 'likesCount', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'commentId', 'postId', 'userId', 'authorName', 'authorInitials',
+                           'authorColorHex', 'text', 'likesCount', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidPostComment(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidId(postId) &&
+                         isValidId(commentId) &&
+                         incoming().commentId == existing().commentId &&
+                         incoming().postId == existing().postId &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt']) &&
+                         incoming().likesCount is int &&
+                         incoming().likesCount >= 0 &&
+                         incoming().likesCount >= existing().likesCount - 1 &&
+                         incoming().likesCount <= existing().likesCount + 1;
+
+        allow delete: if isSignedIn() && isValidId(commentId) && (
+          existing().userId == request.auth.uid || isMasterAdmin()
+        );
+      }
+    }
+
+    match /community_posts/{postId} {
+      allow get: if isSignedIn() && isValidId(postId) && (
+        isMasterAdmin() ||
+        resource == null ||
+        existing().status == 'public' ||
+        existing().creatorId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isMasterAdmin() ||
+        existing().status == 'public' ||
+        existing().creatorId == request.auth.uid
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(postId) &&
+                       incoming().postId == postId &&
+                       incoming().creatorId == request.auth.uid &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().likesCount == 0 &&
+                       incoming().commentsCount == 0 &&
+                       incoming().keys().hasAll([
+                         'postId', 'type', 'text', 'caption', 'imageUrl', 'creatorId', 'userId',
+                         'creatorName', 'creatorHandle', 'authorName', 'authorHandle',
+                         'creatorAvatarColorHex', 'likesCount', 'commentsCount',
+                         'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'postId', 'type', 'text', 'caption', 'imageUrl', 'storagePath', 'imageAspectRatio',
+                         'keywords', 'searchableText', 'linkedVideoId', 'linkedVideoTitle',
+                         'linkedVideoThumbnailUrl', 'linkedVideoDuration',
+                         'creatorId', 'userId', 'creatorName', 'creatorHandle',
+                         'authorName', 'authorHandle', 'creatorAvatarColorHex',
+                         'creatorAvatarPhotoUri', 'authorAvatarPhotoUri',
+                         'likesCount', 'commentsCount', 'status', 'moderationStatus',
+                         'moderationReason', 'violationCategory', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidCommunityPost(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(postId) &&
+                       incoming().postId == existing().postId &&
+                       incoming().creatorId == existing().creatorId &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       (
+                         (
+                           (
+                             (
+                               existing().creatorId == request.auth.uid &&
+                               !incoming().diff(existing()).affectedKeys().hasAny([
+                                 'postId', 'creatorId', 'userId', 'createdAt'
+                               ])
+                             ) ||
+                             isMasterAdmin()
+                           ) &&
+                           isValidCommunityPost(incoming())
                          ) ||
                          (
                            existing().status == 'public' &&

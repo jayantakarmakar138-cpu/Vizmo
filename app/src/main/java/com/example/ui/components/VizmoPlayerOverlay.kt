@@ -127,6 +127,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.ads.VizmoAdConfig
 import com.example.ads.VizmoBannerAdPlacement
+import com.example.data.LiveReplayStorageAndDownloadManager
 import com.example.data.MonetizationEngine
 import com.example.data.RevenueBeneficiary
 import com.example.data.VizmoAdFormat
@@ -192,6 +193,10 @@ fun VizmoPlayerOverlay(
     val isYouTubeSource = !activeVideo.youtubeVideoId.isNullOrBlank()
     var useFallbackExoPlayer by remember(activeVideo.id) { mutableStateOf(false) }
     val useYouTube = isYouTubeSource && !useFallbackExoPlayer
+    val isExpiredLiveReplay = activeVideo.isLiveReplay && activeVideo.isExpiredLiveReplay()
+    val hasPlayableLiveReplayStream = !activeVideo.isLiveReplay ||
+        LiveReplayStorageAndDownloadManager.isPlayableLiveReplayUrl(activeVideo.videoUrl)
+    val isUnavailableLiveReplay = activeVideo.isLiveReplay && (isExpiredLiveReplay || !hasPlayableLiveReplayStream)
     val ytController = rememberYouTubePlayerController()
     val coroutineScope = rememberCoroutineScope()
     val watchListState = rememberLazyListState()
@@ -376,9 +381,30 @@ fun VizmoPlayerOverlay(
         }
     }
 
-    LaunchedEffect(activeVideo.id, useYouTube) {
+    LaunchedEffect(
+        activeVideo.id,
+        activeVideo.videoUrl,
+        activeVideo.isLiveReplay,
+        activeVideo.liveReplayExpired,
+        useYouTube
+    ) {
         if (!useYouTube) {
+            if (isUnavailableLiveReplay) {
+                exoPlayer.stop()
+                exoPlayer.clearMediaItems()
+                localIsPlaying = false
+                localFirstFrame = false
+                localIsBuffering = false
+                localError = false
+                localPositionMs = 0L
+                currentPositionSnapshotMs = 0L
+                localDurationMs = 0L
+                return@LaunchedEffect
+            }
+
+            // Live Replays MUST play their exact saved recording URL (never fall back to a random demo video).
             val streamUri = when {
+                activeVideo.isLiveReplay -> activeVideo.videoUrl
                 isYouTubeSource -> activeVideo.fallbackStreamUrl
                 activeVideo.videoUrl.isBlank() || activeVideo.videoUrl.startsWith("vizmo://") -> activeVideo.fallbackStreamUrl
                 else -> activeVideo.videoUrl
@@ -391,6 +417,7 @@ fun VizmoPlayerOverlay(
             localDurationMs = 0L
 
             val shouldAttachImaAds = isExpanded &&
+                !activeVideo.isLiveReplay &&
                 MonetizationEngine.shouldRunAdsOnVideo(activeVideo) &&
                 VizmoAdConfig.imaPreMidRollTagUri.isNotBlank()
 
@@ -652,6 +679,53 @@ fun VizmoPlayerOverlay(
                                 .align(Alignment.Center)
                         )
                     }
+                } else if (isUnavailableLiveReplay) {
+                    VideoThumbnailArtwork(video = activeVideo, modifier = Modifier.fillMaxSize())
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.68f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val isUploadingRecording = !isExpiredLiveReplay &&
+                            (activeVideo.videoUrl.startsWith("vizmo://live-stream/") || activeVideo.videoUrl.isBlank())
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .padding(horizontal = 24.dp)
+                                .testTag("live_replay_unavailable_notice")
+                        ) {
+                            if (isUploadingRecording) {
+                                CircularProgressIndicator(
+                                    color = VizmoOrange,
+                                    strokeWidth = 3.dp,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                            }
+                            Text(
+                                text = when {
+                                    isExpiredLiveReplay -> "Live Replay expired after 7 days"
+                                    isUploadingRecording -> "Saving Live Replay recording…"
+                                    else -> "Live Replay recording unavailable"
+                                },
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                            Text(
+                                text = when {
+                                    isExpiredLiveReplay -> "The recorded video was removed automatically. All Live gift and revenue records remain safe."
+                                    isUploadingRecording -> "Playback will start automatically as soon as the upload finishes."
+                                    else -> "This broadcast ended before a playable replay recording was saved."
+                                },
+                                style = MaterialTheme.typography.bodySmall.copy(color = Color.White.copy(alpha = 0.8f)),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 } else {
                     if (!localFirstFrame && !isPlayingImaAd) {
                         VideoThumbnailArtwork(video = activeVideo, modifier = Modifier.fillMaxSize())
@@ -707,12 +781,22 @@ fun VizmoPlayerOverlay(
                                 .clip(RoundedCornerShape(20.dp))
                                 .background(Color.Black.copy(alpha = 0.78f))
                                 .clickable {
-                                    localError = false
-                                    localIsBuffering = true
-                                    val retryUrl = if (isYouTubeSource) activeVideo.fallbackStreamUrl else activeVideo.videoUrl
-                                    exoPlayer.setMediaItem(MediaItem.fromUri(retryUrl))
-                                    exoPlayer.prepare()
-                                    exoPlayer.playWhenReady = true
+                                    val retryUrl = when {
+                                        activeVideo.isLiveReplay -> {
+                                            activeVideo.videoUrl.takeIf {
+                                                LiveReplayStorageAndDownloadManager.isPlayableLiveReplayUrl(it)
+                                            }
+                                        }
+                                        isYouTubeSource -> activeVideo.fallbackStreamUrl
+                                        else -> activeVideo.videoUrl
+                                    }
+                                    if (!retryUrl.isNullOrBlank()) {
+                                        localError = false
+                                        localIsBuffering = true
+                                        exoPlayer.setMediaItem(MediaItem.fromUri(retryUrl))
+                                        exoPlayer.prepare()
+                                        exoPlayer.playWhenReady = true
+                                    }
                                 }
                                 .padding(horizontal = 16.dp, vertical = 10.dp)
                         ) {
@@ -726,7 +810,7 @@ fun VizmoPlayerOverlay(
 
                 // Unified Vizmo Player Controls Overlay (hidden automatically while IMA renders native video ad UI)
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = !isPlayingImaAd && (showPlayerControls || !effectiveIsPlaying),
+                    visible = !isPlayingImaAd && (showPlayerControls || !effectiveIsPlaying || isUnavailableLiveReplay),
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier.fillMaxSize()
@@ -777,35 +861,53 @@ fun VizmoPlayerOverlay(
                                             )
                                         )
                                     }
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(Color.Black.copy(alpha = 0.65f))
-                                        .clickable {
-                                            val speeds = listOf(1.0f, 1.25f, 1.5f, 2.0f)
-                                            val nextIdx = (speeds.indexOf(playbackSpeed) + 1) % speeds.size
-                                            playbackSpeed = speeds[nextIdx]
-                                            if (useYouTube) {
-                                                ytController.setPlaybackRate(playbackSpeed)
-                                            } else {
-                                                exoPlayer.setPlaybackSpeed(playbackSpeed)
-                                            }
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                                ) {
-                                    Text(
-                                        text = "${playbackSpeed}x",
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            color = VizmoOrange,
-                                            fontWeight = FontWeight.Bold
+                                } else if (activeVideo.isLiveReplay) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(VizmoOrange)
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = if (isExpiredLiveReplay) "REPLAY EXPIRED" else "LIVE REPLAY",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Bold
+                                            )
                                         )
-                                    )
+                                    }
+                                }
+                                if (!isUnavailableLiveReplay) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color.Black.copy(alpha = 0.65f))
+                                            .clickable {
+                                                val speeds = listOf(1.0f, 1.25f, 1.5f, 2.0f)
+                                                val nextIdx = (speeds.indexOf(playbackSpeed) + 1) % speeds.size
+                                                playbackSpeed = speeds[nextIdx]
+                                                if (useYouTube) {
+                                                    ytController.setPlaybackRate(playbackSpeed)
+                                                } else {
+                                                    exoPlayer.setPlaybackSpeed(playbackSpeed)
+                                                }
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    ) {
+                                        Text(
+                                            text = "${playbackSpeed}x",
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                color = VizmoOrange,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        )
+                                    }
                                 }
                             }
                         }
 
                         // Center controls: Replay 10s, Play/Pause, Forward 10s
+                        if (!isUnavailableLiveReplay) {
                         Row(
                             modifier = Modifier.align(Alignment.Center),
                             verticalAlignment = Alignment.CenterVertically,
@@ -875,6 +977,7 @@ fun VizmoPlayerOverlay(
                                     modifier = Modifier.size(32.dp)
                                 )
                             }
+                        }
                         }
 
                         // Bottom bar: Time + Fullscreen + Orange Scrub Slider

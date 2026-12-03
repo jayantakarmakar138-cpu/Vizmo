@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,16 +28,24 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Handshake
 import androidx.compose.material.icons.filled.MonetizationOn
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,6 +59,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -74,12 +84,14 @@ import com.example.data.model.ShortItem
 import com.example.data.model.VideoItem
 import com.example.ui.components.BoostActionPill
 import com.example.ui.components.ChannelAvatar
-import com.example.ui.components.CreatorMediaListRow
+import com.example.ui.components.CommunityPostCard
 import com.example.ui.components.PromotedBadge
 import com.example.ui.components.ShortThumbnailArtwork
+import com.example.ui.components.VideoThumbnailArtwork
 import com.example.ui.components.formatCompactCount
 import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.VizmoBackground
+import com.example.ui.theme.VizmoBadgeDark
 import com.example.ui.theme.VizmoChipSurface
 import com.example.ui.theme.VizmoDivider
 import com.example.ui.theme.VizmoLiveRed
@@ -107,8 +119,10 @@ fun CreatorChannelScreen(
     onShortClick: (ShortItem) -> Unit,
     onOptionsClick: (VideoItem) -> Unit,
     onEditThumbnailClick: ((CreatorMediaItem) -> Unit)? = null,
+    onEditSeoClick: ((CreatorMediaItem) -> Unit)? = null,
     onBoostClick: ((CreatorMediaItem) -> Unit)? = null,
     onDeleteClick: ((CreatorMediaItem) -> Unit)? = null,
+    onRepostClick: ((CreatorMediaItem) -> Unit)? = null,
     onShareChannel: () -> Unit = {},
     activeMembership: ChannelMembershipRecord? = null,
     onOpenMembershipSheet: () -> Unit = {},
@@ -116,6 +130,12 @@ fun CreatorChannelScreen(
     downloadingLiveReplayIds: Set<String> = emptySet(),
     downloadedLiveReplayIds: Set<String> = emptySet(),
     onDownloadLiveReplayClick: ((CreatorMediaItem) -> Unit)? = null,
+    likedPostIds: Set<String> = emptySet(),
+    onCreatePostClick: (() -> Unit)? = null,
+    onTogglePostLike: (String) -> Unit = {},
+    onOpenPostComments: (String) -> Unit = {},
+    onSharePost: (CreatorPost) -> Unit = {},
+    onDeletePost: (CreatorPost) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -600,14 +620,17 @@ fun CreatorChannelScreen(
                         }
                         items(items = timeline, key = { "creator_timeline_${it.id}" }) { mediaItem ->
                             Box(modifier = Modifier.widthIn(max = 920.dp)) {
-                                CreatorMediaListRow(
+                                ChannelCompactMediaRow(
                                     item = mediaItem,
+                                    isOwnChannel = isOwnChannel,
                                     onVideoClick = onVideoClick,
                                     onShortClick = onShortClick,
                                     onOptionsClick = onOptionsClick,
                                     onEditThumbnailClick = if (isOwnChannel) onEditThumbnailClick else null,
+                                    onEditSeoClick = if (isOwnChannel) onEditSeoClick else null,
                                     onBoostClick = if (isOwnChannel) onBoostClick else null,
                                     onDeleteClick = if (isOwnChannel) onDeleteClick else null,
+                                    onRepostClick = if (isOwnChannel) onRepostClick else null,
                                     isDownloadingLiveReplay = downloadingLiveReplayIds.contains(mediaItem.rawMediaId),
                                     isLiveReplayDownloaded = downloadedLiveReplayIds.contains(mediaItem.rawMediaId),
                                     onDownloadLiveReplayClick = if (isOwnChannel) onDownloadLiveReplayClick else null
@@ -625,14 +648,17 @@ fun CreatorChannelScreen(
                     } else {
                         items(items = videos, key = { "creator_vid_${it.id}" }) { video ->
                             Box(modifier = Modifier.widthIn(max = 920.dp)) {
-                                CreatorMediaListRow(
+                                ChannelCompactMediaRow(
                                     item = CreatorMediaItem.LongVideo(video),
+                                    isOwnChannel = isOwnChannel,
                                     onVideoClick = onVideoClick,
                                     onShortClick = onShortClick,
                                     onOptionsClick = onOptionsClick,
                                     onEditThumbnailClick = if (isOwnChannel) onEditThumbnailClick else null,
+                                    onEditSeoClick = if (isOwnChannel) onEditSeoClick else null,
                                     onBoostClick = if (isOwnChannel) onBoostClick else null,
                                     onDeleteClick = if (isOwnChannel) onDeleteClick else null,
+                                    onRepostClick = if (isOwnChannel) onRepostClick else null,
                                     isDownloadingLiveReplay = downloadingLiveReplayIds.contains(video.id),
                                     isLiveReplayDownloaded = downloadedLiveReplayIds.contains(video.id),
                                     onDownloadLiveReplayClick = if (isOwnChannel) onDownloadLiveReplayClick else null
@@ -829,15 +855,91 @@ fun CreatorChannelScreen(
                 }
 
                 3 -> {
+                    if (isOwnChannel && onCreatePostClick != null) {
+                        item(key = "channel_create_post_cta") {
+                            Row(
+                                modifier = Modifier
+                                    .widthIn(max = 920.dp)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(VizmoSurfaceElevated)
+                                    .border(1.dp, VizmoOrange.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                    .clickable(onClick = onCreatePostClick)
+                                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                                    .testTag("channel_posts_create_post_button"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.AddPhotoAlternate,
+                                        contentDescription = "Create community post",
+                                        tint = VizmoOrange,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Create a Community Post",
+                                            style = MaterialTheme.typography.titleSmall.copy(
+                                                color = VizmoTextPrimary,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        )
+                                        Text(
+                                            text = "Upload a photo from your gallery or share an update",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = VizmoTextSecondary
+                                        )
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(VizmoOrange)
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = "New Post",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (posts.isEmpty()) {
                         item(key = "empty_posts") {
                             EmptyChannelTabMessage("No community posts from this creator yet.")
                         }
                     } else {
                         items(items = posts, key = { "creator_post_${it.id}" }) { post ->
-                            CreatorPostCard(
-                                channel = channel,
-                                post = post,
+                            val enrichedPost = if (post.creatorName.isBlank()) {
+                                post.copy(
+                                    creatorName = channel.name,
+                                    creatorHandle = channel.handle,
+                                    creatorAvatarColorHex = channel.avatarColorHex,
+                                    creatorAvatarPhotoUri = post.creatorAvatarPhotoUri ?: channel.avatarPhotoUri
+                                )
+                            } else {
+                                post
+                            }
+                            CommunityPostCard(
+                                post = enrichedPost,
+                                isLiked = likedPostIds.contains(post.id),
+                                isOwnPost = isOwnChannel,
+                                onAuthorClick = {},
+                                onLikeClick = { onTogglePostLike(post.id) },
+                                onCommentClick = { onOpenPostComments(post.id) },
+                                onShareClick = { onSharePost(enrichedPost) },
+                                onDeleteClick = if (isOwnChannel) ({ onDeletePost(enrichedPost) }) else null,
                                 modifier = Modifier
                                     .widthIn(max = 920.dp)
                                     .padding(horizontal = 14.dp, vertical = 6.dp)
@@ -993,6 +1095,406 @@ private fun ChannelFormatStatusChip(
                 fontSize = 10.sp
             )
         )
+    }
+}
+
+@Composable
+private fun ChannelCompactMediaRow(
+    item: CreatorMediaItem,
+    isOwnChannel: Boolean,
+    onVideoClick: (VideoItem) -> Unit,
+    onShortClick: (ShortItem) -> Unit,
+    onOptionsClick: (VideoItem) -> Unit,
+    onEditThumbnailClick: ((CreatorMediaItem) -> Unit)? = null,
+    onEditSeoClick: ((CreatorMediaItem) -> Unit)? = null,
+    onBoostClick: ((CreatorMediaItem) -> Unit)? = null,
+    onDeleteClick: ((CreatorMediaItem) -> Unit)? = null,
+    onRepostClick: ((CreatorMediaItem) -> Unit)? = null,
+    isDownloadingLiveReplay: Boolean = false,
+    isLiveReplayDownloaded: Boolean = false,
+    onDownloadLiveReplayClick: ((CreatorMediaItem) -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val isActiveLiveReplay = item.isLiveReplay && !item.isLive && !item.isExpiredLiveReplay()
+    var showOverflowMenu by remember(item.id) { mutableStateOf(false) }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable {
+                when (item) {
+                    is CreatorMediaItem.LongVideo -> onVideoClick(item.video)
+                    is CreatorMediaItem.ShortClip -> onShortClick(item.short)
+                }
+            }
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .testTag("creator_media_row_${item.id}"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // Left: Compact 16:9 Thumbnail
+        Box(
+            modifier = Modifier
+                .width(120.dp)
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color.Black)
+                .border(0.5.dp, VizmoDivider, RoundedCornerShape(10.dp))
+        ) {
+            when (item) {
+                is CreatorMediaItem.LongVideo -> {
+                    VideoThumbnailArtwork(
+                        video = item.video,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                is CreatorMediaItem.ShortClip -> {
+                    ShortThumbnailArtwork(
+                        short = item.short,
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .aspectRatio(9f / 16f)
+                            .align(Alignment.Center)
+                    )
+                }
+            }
+
+            if (isActiveLiveReplay) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(4.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(VizmoOrange.copy(alpha = 0.92f))
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = formatCompactLiveReplayBadge(item.expiresAtMillis),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 8.5.sp
+                        ),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+
+            // Bottom-right duration / SHORTS / LIVE badge
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(4.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(
+                        when {
+                            item.isLive -> VizmoLiveRed
+                            item.isShort -> VizmoOrange
+                            else -> VizmoBadgeDark
+                        }
+                    )
+                    .padding(horizontal = 5.dp, vertical = 1.5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                if (item.isShort) {
+                    Icon(
+                        imageVector = Icons.Filled.Bolt,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(10.dp)
+                    )
+                }
+                Text(
+                    text = item.durationLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 9.sp
+                    )
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.width(10.dp))
+
+        // Middle: Clean 2-line title and views/date only
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    color = VizmoTextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.5.sp,
+                    lineHeight = 17.sp
+                ),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${item.viewsCountLabel} · ${item.timeAgoLabel}",
+                style = MaterialTheme.typography.bodySmall.copy(
+                    color = VizmoTextSecondary,
+                    fontSize = 11.5.sp
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Spacer(modifier = Modifier.width(4.dp))
+
+        // Right: Compact circular icon buttons (Edit, Delete, Download for Live Replays, Three-dot menu)
+        val hasOwnerActions = isOwnChannel && (
+            onEditThumbnailClick != null ||
+                onDeleteClick != null ||
+                onBoostClick != null ||
+                onEditSeoClick != null ||
+                onRepostClick != null
+            )
+
+        if (hasOwnerActions) {
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(0.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onEditThumbnailClick != null) {
+                        IconButton(
+                            onClick = { onEditThumbnailClick(item) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("edit_thumbnail_${item.id}")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(VizmoOrange.copy(alpha = 0.16f))
+                                    .border(1.dp, VizmoOrange.copy(alpha = 0.55f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Edit,
+                                    contentDescription = "Edit ${item.title}",
+                                    tint = VizmoOrange,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (onDeleteClick != null) {
+                        IconButton(
+                            onClick = { onDeleteClick(item) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("delete_media_${item.id}")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(VizmoLiveRed.copy(alpha = 0.14f))
+                                    .border(1.dp, VizmoLiveRed.copy(alpha = 0.45f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = "Delete ${item.title}",
+                                    tint = VizmoLiveRed,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isActiveLiveReplay && onDownloadLiveReplayClick != null) {
+                        IconButton(
+                            onClick = { onDownloadLiveReplayClick(item) },
+                            enabled = !isDownloadingLiveReplay,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("download_live_replay_${item.rawMediaId}")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(VizmoOrange.copy(alpha = 0.16f))
+                                    .border(1.dp, VizmoOrange.copy(alpha = 0.55f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isDownloadingLiveReplay) {
+                                    CircularProgressIndicator(
+                                        color = VizmoOrange,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (isLiveReplayDownloaded) Icons.Filled.CheckCircle else Icons.Filled.Download,
+                                        contentDescription = if (isLiveReplayDownloaded) {
+                                            "Live replay downloaded"
+                                        } else {
+                                            "Download live replay"
+                                        },
+                                        tint = VizmoOrange,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Box {
+                        IconButton(
+                            onClick = { showOverflowMenu = true },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("channel_media_overflow_${item.id}")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(VizmoChipSurface)
+                                    .border(1.dp, VizmoDivider, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.MoreVert,
+                                    contentDescription = "More actions for ${item.title}",
+                                    tint = VizmoTextPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false },
+                            containerColor = VizmoSurfaceElevated
+                        ) {
+                            if (onBoostClick != null && !item.isFlaggedForCorrection) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (item.isActivelyBoosted()) "Boosted · Manage" else "Boost",
+                                            color = VizmoTextPrimary,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Filled.Bolt,
+                                            contentDescription = null,
+                                            tint = VizmoOrange,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onBoostClick(item)
+                                    }
+                                )
+                            }
+                            if (onEditSeoClick != null) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "SEO / Tags",
+                                            color = VizmoTextPrimary,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Filled.Tag,
+                                            contentDescription = null,
+                                            tint = VizmoOrange,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onEditSeoClick(item)
+                                    }
+                                )
+                            }
+                            if (onRepostClick != null) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "Re-post",
+                                            color = VizmoTextPrimary,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Filled.Replay,
+                                            contentDescription = null,
+                                            tint = VizmoOrange,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onRepostClick(item)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (item is CreatorMediaItem.LongVideo) {
+            IconButton(
+                onClick = { onOptionsClick(item.video) },
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("creator_media_options_${item.video.id}")
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(VizmoChipSurface)
+                        .border(1.dp, VizmoDivider, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.MoreVert,
+                        contentDescription = "Video options",
+                        tint = VizmoTextSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatCompactLiveReplayBadge(
+    expiresAtMillis: Long,
+    nowMillis: Long = System.currentTimeMillis()
+): String {
+    if (expiresAtMillis <= 0L) return "Replay · 7d left"
+    val remainingMs = expiresAtMillis - nowMillis
+    if (remainingMs <= 0L) return "Replay · Expired"
+    val totalMinutes = remainingMs / 60_000L
+    val totalHours = totalMinutes / 60L
+    val days = totalHours / 24L
+    return when {
+        days >= 1L -> "Replay · ${days}d left"
+        totalHours >= 1L -> "Replay · ${totalHours}h left"
+        else -> "Replay · ${maxOf(1L, totalMinutes)}m left"
     }
 }
 

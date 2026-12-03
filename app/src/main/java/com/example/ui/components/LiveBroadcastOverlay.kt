@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.util.Log
 import android.view.ViewGroup
@@ -10,6 +11,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FallbackStrategy
+import androidx.camera.video.FileOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -77,6 +86,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,6 +106,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.LiveReplayStorageAndDownloadManager
 import com.example.data.model.LiveCheerEvent
 import com.example.data.model.VideoComment
 import com.example.ui.theme.VizmoBackground
@@ -107,7 +118,12 @@ import com.example.ui.theme.VizmoSurface
 import com.example.ui.theme.VizmoSurfaceElevated
 import com.example.ui.theme.VizmoTextPrimary
 import com.example.ui.theme.VizmoTextSecondary
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+import java.util.Collections
 import java.util.Locale
 
 data class ActiveLiveBroadcastSession(
@@ -120,10 +136,26 @@ data class ActiveLiveBroadcastSession(
     val syncErrorMessage: String? = null
 )
 
+private class LiveRecordingController {
+    @Volatile
+    var activeRecording: Recording? = null
+
+    @Volatile
+    var activeFinalizeDeferred: CompletableDeferred<File?>? = null
+
+    @Volatile
+    var isStoppingForEnd: Boolean = false
+
+    val segmentFiles: MutableList<File> = Collections.synchronizedList(mutableListOf())
+
+    @Volatile
+    var segmentCounter: Int = 0
+}
+
 @Composable
 fun LiveBroadcastOverlay(
     session: ActiveLiveBroadcastSession,
-    onEndBroadcast: (elapsedSeconds: Long) -> Unit,
+    onEndBroadcast: (elapsedSeconds: Long, recordedVideoFilePath: String?, recordedThumbnailFilePath: String?) -> Unit,
     liveComments: List<VideoComment> = emptyList(),
     liveCheers: List<LiveCheerEvent> = emptyList(),
     latestCheerBanner: LiveCheerEvent? = null,
@@ -137,8 +169,12 @@ fun LiveBroadcastOverlay(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val coroutineScope = rememberCoroutineScope()
+    val recordingController = remember(session.videoId) { LiveRecordingController() }
     var isLiveChatExpanded by remember(session.videoId) { mutableStateOf(true) }
     var liveChatDraft by remember(session.videoId) { mutableStateOf("") }
+    var isRecordingActive by remember(session.videoId) { mutableStateOf(false) }
+    var isFinalizingRecording by remember(session.videoId) { mutableStateOf(false) }
     val chatListState = rememberLazyListState()
 
     LaunchedEffect(liveComments.size, isLiveChatExpanded) {
@@ -203,12 +239,20 @@ fun LiveBroadcastOverlay(
     LaunchedEffect(session.videoId) {
         while (true) {
             delay(1000L)
-            elapsedSeconds += 1L
+            if (!isFinalizingRecording) {
+                elapsedSeconds += 1L
+            }
         }
     }
 
+    LaunchedEffect(isMicMuted) {
+        runCatching { recordingController.activeRecording?.mute(isMicMuted) }
+    }
+
     BackHandler {
-        showEndConfirmDialog = true
+        if (!isFinalizingRecording) {
+            showEndConfirmDialog = true
+        }
     }
 
     val pulseTransition = rememberInfiniteTransition(label = "live_pulse")
@@ -245,9 +289,14 @@ fun LiveBroadcastOverlay(
     ) {
         if (hasCameraPermission && cameraErrorMessage == null) {
             LiveCameraPreviewSurface(
+                videoId = session.videoId,
                 useFrontCamera = useFrontCamera,
+                hasAudioPermission = hasAudioPermission,
+                isMicMuted = isMicMuted,
                 bindNonce = cameraBindNonce,
                 lifecycleOwner = lifecycleOwner,
+                recordingController = recordingController,
+                onRecordingStateChanged = { active -> isRecordingActive = active },
                 onCameraError = { err -> cameraErrorMessage = err },
                 modifier = Modifier.fillMaxSize()
             )
@@ -331,7 +380,7 @@ fun LiveBroadcastOverlay(
                             .alpha(pulseAlpha)
                     )
                     Text(
-                        text = "LIVE · $formattedElapsed",
+                        text = if (isRecordingActive) "LIVE · REC · $formattedElapsed" else "LIVE · $formattedElapsed",
                         style = MaterialTheme.typography.labelMedium.copy(
                             color = Color.White,
                             fontWeight = FontWeight.Bold
@@ -757,9 +806,46 @@ fun LiveBroadcastOverlay(
                 )
             }
         }
+        if (isFinalizingRecording) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .clickable(enabled = false, onClick = {}),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(VizmoSurfaceElevated)
+                        .border(1.dp, VizmoOrange.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 24.dp, vertical = 20.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = VizmoOrange,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(32.dp)
+                    )
+                    Text(
+                        text = "Saving Live Recording…",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            color = VizmoTextPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                    Text(
+                        text = "Finalizing video for 7-day replay playback & download",
+                        style = MaterialTheme.typography.bodySmall.copy(color = VizmoTextSecondary),
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
     }
 
-    if (showEndConfirmDialog) {
+    if (showEndConfirmDialog && !isFinalizingRecording) {
         AlertDialog(
             onDismissRequest = { showEndConfirmDialog = false },
             containerColor = VizmoSurface,
@@ -773,14 +859,47 @@ fun LiveBroadcastOverlay(
             },
             text = {
                 Text(
-                    text = "Your live session ($formattedElapsed) will stop broadcasting and be saved as a replay on your Vizmo channel."
+                    text = "Your live session ($formattedElapsed) will stop broadcasting and save your real recording as a 7-day replay on your Vizmo channel."
                 )
             },
             confirmButton = {
                 Button(
                     onClick = {
                         showEndConfirmDialog = false
-                        onEndBroadcast(elapsedSeconds.coerceAtLeast(1L))
+                        isFinalizingRecording = true
+                        val finalElapsed = elapsedSeconds.coerceAtLeast(1L)
+                        coroutineScope.launch {
+                            recordingController.isStoppingForEnd = true
+                            val pendingFinalize = recordingController.activeFinalizeDeferred
+                            runCatching { recordingController.activeRecording?.stop() }
+                            recordingController.activeRecording = null
+                            if (pendingFinalize != null) {
+                                withTimeoutOrNull(5000L) {
+                                    pendingFinalize.await()
+                                }
+                            }
+                            val capturedSegments = synchronized(recordingController.segmentFiles) {
+                                recordingController.segmentFiles.toList()
+                            }
+                            val combinedVideoFile = LiveReplayStorageAndDownloadManager.combineRecordedSegments(
+                                context = context,
+                                liveId = session.videoId,
+                                segmentFiles = capturedSegments
+                            )
+                            val extractedThumbFile = combinedVideoFile?.let { file ->
+                                LiveReplayStorageAndDownloadManager.extractThumbnailFrameFromVideo(
+                                    context = context,
+                                    liveId = session.videoId,
+                                    videoFile = file
+                                )
+                            }
+                            isFinalizingRecording = false
+                            onEndBroadcast(
+                                finalElapsed,
+                                combinedVideoFile?.absolutePath,
+                                extractedThumbFile?.absolutePath
+                            )
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = VizmoLiveRed,
@@ -800,11 +919,17 @@ fun LiveBroadcastOverlay(
     }
 }
 
+@SuppressLint("MissingPermission")
 @Composable
 private fun LiveCameraPreviewSurface(
+    videoId: String,
     useFrontCamera: Boolean,
+    hasAudioPermission: Boolean,
+    isMicMuted: Boolean,
     bindNonce: Int,
     lifecycleOwner: androidx.lifecycle.LifecycleOwner,
+    recordingController: LiveRecordingController,
+    onRecordingStateChanged: (Boolean) -> Unit,
     onCameraError: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -820,13 +945,15 @@ private fun LiveCameraPreviewSurface(
         }
     }
 
-    DisposableEffect(useFrontCamera, bindNonce, lifecycleOwner) {
+    DisposableEffect(videoId, useFrontCamera, hasAudioPermission, bindNonce, lifecycleOwner) {
         var boundProvider: ProcessCameraProvider? = null
+        var localRecording: Recording? = null
         val providerFuture = ProcessCameraProvider.getInstance(context)
         val mainExecutor = ContextCompat.getMainExecutor(context)
 
         providerFuture.addListener(
             {
+                if (recordingController.isStoppingForEnd) return@addListener
                 try {
                     val cameraProvider = providerFuture.get()
                     boundProvider = cameraProvider
@@ -856,12 +983,77 @@ private fun LiveCameraPreviewSurface(
                         return@addListener
                     }
 
+                    val recorder = Recorder.Builder()
+                        .setQualitySelector(
+                            QualitySelector.fromOrderedList(
+                                listOf(Quality.HD, Quality.SD, Quality.LOWEST),
+                                FallbackStrategy.lowerQualityOrHigherThan(Quality.LOWEST)
+                            )
+                        )
+                        .build()
+                    val videoCapture = VideoCapture.withOutput(recorder)
+
                     cameraProvider.unbindAll()
-                    cameraProvider.bindToLifecycle(
-                        lifecycleOwner,
-                        resolvedSelector,
-                        preview
-                    )
+                    val boundWithVideo = try {
+                        cameraProvider.bindToLifecycle(
+                            lifecycleOwner,
+                            resolvedSelector,
+                            preview,
+                            videoCapture
+                        )
+                        true
+                    } catch (bindErr: Throwable) {
+                        Log.w("VizmoLive", "VideoCapture bind fallback to preview-only: ${bindErr.message}")
+                        cameraProvider.unbindAll()
+                        cameraProvider.bindToLifecycle(
+                            lifecycleOwner,
+                            resolvedSelector,
+                            preview
+                        )
+                        false
+                    }
+
+                    if (boundWithVideo && !recordingController.isStoppingForEnd) {
+                        val cleanId = videoId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "live" }
+                        val segIdx = recordingController.segmentCounter++
+                        val segmentFile = File(
+                            LiveReplayStorageAndDownloadManager.getLocalLiveReplaysDir(context),
+                            "live_${cleanId}_seg_${segIdx}.mp4"
+                        )
+                        val outputOptions = FileOutputOptions.Builder(segmentFile).build()
+                        val audioGranted = hasAudioPermission &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                            PackageManager.PERMISSION_GRANTED
+                        var pending = videoCapture.output.prepareRecording(context, outputOptions)
+                        if (audioGranted) {
+                            pending = pending.withAudioEnabled()
+                        }
+                        val finalizeDeferred = CompletableDeferred<File?>()
+                        recordingController.activeFinalizeDeferred = finalizeDeferred
+                        val startedRecording = pending.start(mainExecutor) { event ->
+                            when (event) {
+                                is VideoRecordEvent.Start -> {
+                                    onRecordingStateChanged(true)
+                                }
+                                is VideoRecordEvent.Finalize -> {
+                                    onRecordingStateChanged(false)
+                                    if (segmentFile.exists() && segmentFile.length() > 1024L) {
+                                        recordingController.segmentFiles.add(segmentFile)
+                                        finalizeDeferred.complete(segmentFile)
+                                    } else {
+                                        runCatching { if (segmentFile.exists()) segmentFile.delete() }
+                                        finalizeDeferred.complete(null)
+                                    }
+                                    if (event.hasError()) {
+                                        Log.w("VizmoLive", "Segment finalize status code=${event.error}: ${event.cause?.message}")
+                                    }
+                                }
+                            }
+                        }
+                        runCatching { startedRecording.mute(isMicMuted) }
+                        localRecording = startedRecording
+                        recordingController.activeRecording = startedRecording
+                    }
                 } catch (e: Throwable) {
                     Log.e("VizmoLive", "CameraX bind failed: ${e.message}", e)
                     onCameraError(
@@ -873,6 +1065,13 @@ private fun LiveCameraPreviewSurface(
         )
 
         onDispose {
+            runCatching {
+                localRecording?.stop()
+                if (recordingController.activeRecording === localRecording) {
+                    recordingController.activeRecording = null
+                }
+            }
+            onRecordingStateChanged(false)
             runCatching { boundProvider?.unbindAll() }
         }
     }

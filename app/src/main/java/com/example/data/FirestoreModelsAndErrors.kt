@@ -643,6 +643,7 @@ object VizmoFirestoreCollections {
     const val NOTIFICATIONS = "notifications"
     const val FLAGGED_COMMENTS = "flagged_comments"
     const val BRAND_COLLABS = "brand_collabs"
+    const val COMMUNITY_POSTS = "community_posts"
     const val POSTS = "posts"
     const val POST_COMMENTS_SUBCOLLECTION = "comments"
 }
@@ -1394,8 +1395,10 @@ data class FirestorePhotoPost(
     @DocumentId val id: String = "",
     val postId: String = "",
     val type: String = "photo",
+    val text: String = "",
     val imageUrl: String = "",
     val storagePath: String? = null,
+    val imageAspectRatio: Double? = null,
     val caption: String = "",
     val keywords: List<String>? = null,
     val searchableText: String? = null,
@@ -1407,8 +1410,11 @@ data class FirestorePhotoPost(
     val userId: String = "",
     val creatorName: String = "",
     val creatorHandle: String = "",
+    val authorName: String? = null,
+    val authorHandle: String? = null,
     val creatorAvatarColorHex: Long = 0xFFFF6B1A,
     val creatorAvatarPhotoUri: String? = null,
+    val authorAvatarPhotoUri: String? = null,
     val likesCount: Long = 0L,
     val commentsCount: Long = 0L,
     val status: String = "public",
@@ -1418,9 +1424,26 @@ data class FirestorePhotoPost(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    fun resolvedText(): String = text.trim().ifBlank { caption.trim() }
+
+    fun resolvedAuthorName(): String = authorName?.trim()?.takeIf { it.isNotBlank() }
+        ?: creatorName.trim().ifBlank { "Vizmo Creator" }
+
+    fun resolvedAuthorHandle(): String = authorHandle?.trim()?.takeIf { it.isNotBlank() }
+        ?: creatorHandle.trim().ifBlank { "@vizmo_creator" }
+
+    fun resolvedAvatarPhotoUri(): String? = authorAvatarPhotoUri?.trim()?.takeIf { it.isNotBlank() }
+        ?: creatorAvatarPhotoUri?.trim()?.takeIf { it.isNotBlank() }
+
     @Suppress("UNCHECKED_CAST")
     fun toCreateMap(): Map<String, Any> {
-        val cleanCaption = caption.trim().take(1500)
+        val cleanText = resolvedText().take(2000)
+        val cleanImageUrl = imageUrl.trim().take(1200)
+        val resolvedType = if (cleanImageUrl.isNotBlank()) "photo" else "text"
+        val cleanAuthorName = resolvedAuthorName().take(80)
+        val cleanAuthorHandle = resolvedAuthorHandle().take(60)
+        val cleanAvatarUri = resolvedAvatarPhotoUri()?.take(1000)
+        val cleanAspectRatio = imageAspectRatio?.takeIf { it in 0.25..4.0 }
         val cleanKeywords = keywords
             ?.map { VizmoSearchHelper.normalizeUnicode(it.removePrefix("#")).take(VizmoSearchHelper.MAX_KEYWORD_LENGTH) }
             ?.filter { it.isNotBlank() }
@@ -1428,14 +1451,14 @@ data class FirestorePhotoPost(
             ?.take(VizmoSearchHelper.MAX_FIRESTORE_KEYWORDS)
         val builtSearch = VizmoSearchHelper.buildKeywordsAndSearchableText(
             rawTags = cleanKeywords.orEmpty(),
-            title = cleanCaption.take(200),
+            title = cleanText.take(200),
             description = linkedVideoTitle.orEmpty(),
-            categoryLabel = "Photo Post",
+            categoryLabel = if (resolvedType == "photo") "Photo Post" else "Community Post",
             feedCategoryLabel = "Community",
             location = null,
             isShorts = false,
-            creatorName = creatorName,
-            creatorHandle = creatorHandle
+            creatorName = cleanAuthorName,
+            creatorHandle = cleanAuthorHandle
         )
         val resolvedSearchableText = searchableText
             ?.let { VizmoSearchHelper.normalizeUnicode(it) }
@@ -1451,10 +1474,12 @@ data class FirestorePhotoPost(
         val cleanLinkedVideoId = linkedVideoId?.trim()?.take(128)?.takeIf { it.isNotBlank() }
         return mapOf<String, Any?>(
             "postId" to postId.trim().take(128),
-            "type" to "photo",
-            "imageUrl" to imageUrl.trim().take(1500),
+            "type" to resolvedType,
+            "text" to cleanText,
+            "caption" to cleanText,
+            "imageUrl" to cleanImageUrl,
             "storagePath" to storagePath?.trim()?.take(500)?.takeIf { it.isNotBlank() },
-            "caption" to cleanCaption,
+            "imageAspectRatio" to cleanAspectRatio,
             "keywords" to cleanKeywords?.takeIf { it.isNotEmpty() },
             "searchableText" to resolvedSearchableText,
             "linkedVideoId" to cleanLinkedVideoId,
@@ -1463,10 +1488,13 @@ data class FirestorePhotoPost(
             "linkedVideoDuration" to if (cleanLinkedVideoId != null) linkedVideoDuration?.trim()?.take(24)?.takeIf { it.isNotBlank() } else null,
             "creatorId" to creatorId.trim().take(128),
             "userId" to userId.trim().ifBlank { creatorId.trim() }.take(128),
-            "creatorName" to creatorName.trim().take(80).ifBlank { "Vizmo Creator" },
-            "creatorHandle" to creatorHandle.trim().take(60).ifBlank { "@vizmo_creator" },
+            "creatorName" to cleanAuthorName,
+            "creatorHandle" to cleanAuthorHandle,
+            "authorName" to cleanAuthorName,
+            "authorHandle" to cleanAuthorHandle,
             "creatorAvatarColorHex" to creatorAvatarColorHex,
-            "creatorAvatarPhotoUri" to creatorAvatarPhotoUri?.trim()?.take(1000)?.takeIf { it.isNotBlank() },
+            "creatorAvatarPhotoUri" to cleanAvatarUri,
+            "authorAvatarPhotoUri" to cleanAvatarUri,
             "likesCount" to 0L,
             "commentsCount" to 0L,
             "status" to safeStatus,
