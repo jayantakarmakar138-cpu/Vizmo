@@ -6,14 +6,19 @@
       "type": "object",
       "properties": {
         "userId": { "type": "string", "description": "Firebase Auth UID of the creator" },
+        "uid": { "type": "string", "description": "Standardized Firebase Auth UID mirrored for Vizmo Master" },
         "displayName": { "type": "string", "description": "Public creator channel display name" },
+        "name": { "type": "string", "description": "Standardized creator name mirrored for Vizmo Master" },
         "handle": { "type": "string", "description": "Creator handle starting with @" },
+        "email": { "type": "string", "description": "Authenticated user email address" },
+        "avatar": { "type": "string", "description": "Standardized avatar photo URL or URI" },
         "avatarInitials": { "type": "string", "description": "1-3 character initials fallback" },
         "avatarColorHex": { "type": "integer", "description": "ARGB color value for creator badge" },
         "bio": { "type": "string", "description": "Optional creator channel bio/about text (max 500 chars)" },
         "avatarPhotoUri": { "type": "string", "description": "Optional profile photo URI or URL" },
         "coverPhotoUri": { "type": "string", "description": "Optional channel cover banner photo URI or URL" },
         "subscriberCount": { "type": "integer", "description": "Total channel subscriber count" },
+        "subscribersCount": { "type": "integer", "description": "Standardized subscriber count mirrored for Vizmo Master" },
         "totalViews": { "type": "integer", "description": "Combined views across videos and shorts" },
         "shortsViews": { "type": "integer", "description": "Cumulative Shorts view count (100,000 required for Shorts monetization)" },
         "watchHours": { "type": "number", "description": "Cumulative Long-Format watch hours (2,000 required for Long-Format monetization)" },
@@ -22,6 +27,7 @@
         "publicCreator": { "type": "boolean", "description": "Whether this creator profile is discoverable in the public Vizmo creator directory" },
         "monetizationSetupCompleted": { "type": "boolean", "description": "True once the creator submits the one-time Monetization, Bank, PAN & Address setup form" },
         "monetizationSetupStatus": { "type": "string", "enum": ["NOT_SUBMITTED", "PENDING", "APPROVED", "REJECTED"], "description": "Verification state reviewed in Vizmo Master" },
+        "monetizationStatus": { "type": "string", "enum": ["not_monetized", "pending", "approved", "rejected", "suspended"], "description": "Standardized lowercase monetization status synced to Vizmo Master" },
         "streetAddress": { "type": "string", "description": "Creator street/village/house address" },
         "cityDistrict": { "type": "string", "description": "Creator city or district" },
         "state": { "type": "string", "description": "Creator state" },
@@ -179,7 +185,7 @@
         "moderationStatus": { "type": "string", "enum": ["CLEAN", "FLAGGED", "UNDER_REVIEW", "STRIKE_LOCKED"], "description": "Automated AI moderation and correction window state" },
         "moderationReason": { "type": "string", "description": "Specific policy or copyright reason shown to the creator for correction" },
         "violationCategory": { "type": "string", "description": "Violation category code (COPYRIGHT, CHILD_SAFETY, SEXUAL_EXPLICIT, NEGATIVE_HARMFUL)" },
-        "correctionDeadlineAt": { "type": "integer", "description": "Epoch millis deadline for the 48-hour creator correction window before a strike locks permanently" },
+        "correctionDeadlineAt": { "type": "string", "format": "date-time", "description": "Firestore Timestamp deadline for the creator correction window before a strike locks permanently" },
         "strikeLocked": { "type": "boolean", "description": "True only after the correction window expires unfixed and the strike is permanently recorded" },
         "appealNote": { "type": "string", "description": "Optional creator correction or appeal note submitted for AI re-verification" },
         "audioMutedTrimmed": { "type": "boolean", "description": "True when creator trimmed or muted copyrighted audio segment during correction" },
@@ -783,6 +789,7 @@
       "type": "object",
       "properties": {
         "ticketId": { "type": "string" },
+        "uid": { "type": "string" },
         "userId": { "type": "string" },
         "userName": { "type": "string" },
         "userHandle": { "type": "string" },
@@ -799,21 +806,119 @@
           ]
         },
         "description": { "type": "string", "description": "Problem description in Bengali or English (up to 1000 characters)" },
-        "screenshotUrl": { "type": "string", "description": "Optional compressed screenshot URL (<200KB, max 720px width)" },
-        "storagePath": { "type": "string", "description": "Optional Firebase Storage path support_tickets/{userId}/{ticketId}.jpg" },
+        "screenshotBase64": { "type": "string", "description": "Compressed <200KB JPEG screenshot stored directly as Base64 data URI" },
+        "screenshotUrl": { "type": "string", "description": "Optional fallback screenshot URL" },
+        "storagePath": { "type": "string", "description": "Optional reference path" },
         "deviceInfo": { "type": "string", "description": "App version, Android OS version, and device model" },
-        "status": { "type": "string", "enum": ["open", "in_progress", "resolved"] },
+        "status": { "type": "string", "enum": ["Open", "In Progress", "Resolved", "open", "in_progress", "resolved"] },
         "adminReply": { "type": "string", "description": "Support reply sent by Vizmo Master team or authorized support staff" },
+        "replies": { "type": "array", "description": "Threaded support replies array synced between Vizmo Main and Vizmo Master" },
         "repliedBy": { "type": "string", "description": "Optional identifier/name of Master Admin or support staff who replied" },
         "repliedAt": { "type": "string", "format": "date-time", "description": "Optional server timestamp of last support reply" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
-        "ticketId", "userId", "userName", "userHandle", "userEmail",
-        "category", "description", "screenshotUrl", "deviceInfo",
-        "status", "adminReply", "createdAt", "updatedAt"
+        "ticketId", "uid", "userId", "userName", "userEmail",
+        "category", "description", "deviceInfo",
+        "status", "replies", "createdAt", "updatedAt"
       ]
+    },
+    "AdminNotification": {
+      "title": "AdminNotification",
+      "description": "Real-time event alert logged by Vizmo Main for Vizmo Master monitoring",
+      "type": "object",
+      "properties": {
+        "notificationId": { "type": "string" },
+        "type": { "type": "string", "enum": ["new_user", "new_upload", "ai_strike", "support_ticket", "payout_request", "kyc_request"] },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "uid": { "type": "string" },
+        "creatorName": { "type": "string" },
+        "contentType": { "type": "string" },
+        "contentId": { "type": "string" },
+        "ticketId": { "type": "string" },
+        "strikeId": { "type": "string" },
+        "reportId": { "type": "string" },
+        "requestId": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "title", "message", "uid", "read", "createdAt"]
+    },
+    "StrikeRecord": {
+      "title": "StrikeRecord",
+      "description": "AI Safety, Copyright, or policy strike record with valid Firestore Timestamp correctionDeadlineAt",
+      "type": "object",
+      "properties": {
+        "strikeId": { "type": "string" },
+        "uid": { "type": "string" },
+        "userId": { "type": "string" },
+        "creatorName": { "type": "string" },
+        "contentId": { "type": "string" },
+        "contentType": { "type": "string" },
+        "contentTitle": { "type": "string" },
+        "violationCategory": { "type": "string" },
+        "reason": { "type": "string" },
+        "status": { "type": "string" },
+        "strikeLocked": { "type": "boolean" },
+        "strikeNumber": { "type": "integer" },
+        "correctionDeadlineAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["strikeId", "uid", "creatorName", "contentId", "contentType", "contentTitle", "violationCategory", "reason", "status", "correctionDeadlineAt", "createdAt", "updatedAt"]
+    },
+    "SafetyReport": {
+      "title": "SafetyReport",
+      "description": "AI safety & copyright incident report with valid Firestore Timestamp correctionDeadlineAt",
+      "type": "object",
+      "properties": {
+        "reportId": { "type": "string" },
+        "uid": { "type": "string" },
+        "userId": { "type": "string" },
+        "creatorName": { "type": "string" },
+        "contentId": { "type": "string" },
+        "contentType": { "type": "string" },
+        "contentTitle": { "type": "string" },
+        "violationCategory": { "type": "string" },
+        "severity": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
+        "reason": { "type": "string" },
+        "status": { "type": "string" },
+        "correctionDeadlineAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reportId", "uid", "creatorName", "contentId", "contentType", "contentTitle", "violationCategory", "severity", "reason", "status", "correctionDeadlineAt", "createdAt", "updatedAt"]
+    },
+    "KycRequest": {
+      "title": "KycRequest",
+      "description": "Creator monetization & bank/PAN KYC verification request synced to kyc_requests/{uid}",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "userId": { "type": "string" },
+        "creatorId": { "type": "string" },
+        "creatorName": { "type": "string" },
+        "creatorHandle": { "type": "string" },
+        "creatorEmail": { "type": "string" },
+        "accountHolderName": { "type": "string" },
+        "bankName": { "type": "string" },
+        "maskedAccountNumber": { "type": "string" },
+        "ifscCode": { "type": "string" },
+        "panNumber": { "type": "string" },
+        "streetAddress": { "type": "string" },
+        "cityDistrict": { "type": "string" },
+        "state": { "type": "string" },
+        "pinCode": { "type": "string" },
+        "contactPhone": { "type": "string" },
+        "fullAddress": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "creatorName", "creatorHandle", "creatorEmail", "accountHolderName", "bankName", "maskedAccountNumber", "ifscCode", "panNumber", "streetAddress", "cityDistrict", "state", "pinCode", "contactPhone", "fullAddress", "status", "createdAt", "updatedAt"]
     },
     "SupportStaff": {
       "title": "SupportStaff",
@@ -956,11 +1061,31 @@
     },
     "/support_tickets/{ticketId}": {
       "schema": { "$ref": "#/entities/SupportTicket" },
-      "description": "User and creator technical support tickets with optional compressed screenshot and Vizmo team replies"
+      "description": "User and creator technical support tickets with Base64 screenshot (<200KB JPEG) and Vizmo team replies"
     },
     "/support_staff/{staffUid}": {
       "schema": { "$ref": "#/entities/SupportStaff" },
       "description": "Authorized support staff registry managed exclusively by Master Admin"
+    },
+    "/shorts/{shortId}": {
+      "schema": { "$ref": "#/entities/VideoRecord" },
+      "description": "Vertical Shorts synced directly for Vizmo Master discovery and moderation"
+    },
+    "/strikes/{strikeId}": {
+      "schema": { "$ref": "#/entities/StrikeRecord" },
+      "description": "AI safety, copyright, and policy strikes with valid Firestore Timestamp correctionDeadlineAt"
+    },
+    "/safety_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/SafetyReport" },
+      "description": "AI safety and copyright incident reports synced for Vizmo Master moderation"
+    },
+    "/kyc_requests/{uid}": {
+      "schema": { "$ref": "#/entities/KycRequest" },
+      "description": "Creator monetization & KYC verification requests synced to Vizmo Master"
+    },
+    "/admin_notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/AdminNotification" },
+      "description": "Real-time activity alerts (new_user, new_upload, ai_strike, support_ticket, payout_request, kyc_request) for Vizmo Master"
     }
   }
 }

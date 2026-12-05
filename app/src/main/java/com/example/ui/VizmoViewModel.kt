@@ -3554,7 +3554,7 @@ class VizmoViewModel(
                     severity = blocked.severity,
                     reason = blocked.reason,
                     status = "BLOCKED",
-                    warningExpiresAt = warningExpiresAt,
+                    warningExpiresAt = com.google.firebase.Timestamp(java.util.Date(warningExpiresAt)),
                     userActionStatus = "WARNING_ISSUED"
                 )
             ).getOrNull()
@@ -3600,7 +3600,11 @@ class VizmoViewModel(
                     videoId = mediaId,
                     reason = blocked.reason,
                     violationCategory = blocked.violationCategory.name,
-                    correctionDeadlineAtMillis = correctionDeadlineMillis
+                    correctionDeadlineAtMillis = correctionDeadlineMillis,
+                    uid = currentUserId,
+                    creatorName = uiState.value.userProfile.name,
+                    mediaTitle = mediaTitle,
+                    isShort = isShort
                 )
             }
             runCatching {
@@ -4817,6 +4821,7 @@ class VizmoViewModel(
         viewModelScope.launch {
             try {
                 var uploadedUrl = ""
+                var uploadedBase64 = ""
                 var uploadedStoragePath: String? = null
 
                 if (screenshotUri != null) {
@@ -4831,10 +4836,10 @@ class VizmoViewModel(
                                 transientState.update { state ->
                                     state.copy(
                                         supportUploadProgress = (progress * 0.8f).coerceIn(0.12f, 0.82f),
-                                        supportUploadStatusMessage = if (progress < 0.35f) {
-                                            "Compressing screenshot (<200KB)..."
+                                        supportUploadStatusMessage = if (progress < 0.55f) {
+                                            "Compressing screenshot (<200KB JPEG)..."
                                         } else {
-                                            "Uploading screenshot to support..."
+                                            "Encoding screenshot for support..."
                                         }
                                     )
                                 }
@@ -4842,6 +4847,7 @@ class VizmoViewModel(
                         )
                         uploadRes.onSuccess { asset ->
                             uploadedUrl = asset.screenshotUrl
+                            uploadedBase64 = asset.screenshotBase64
                             uploadedStoragePath = asset.storagePath
                         }.onFailure { err ->
                             transientState.update {
@@ -4869,6 +4875,7 @@ class VizmoViewModel(
                 }
                 val firestoreTicket = FirestoreSupportTicket(
                     ticketId = ticketId,
+                    uid = uid,
                     userId = uid,
                     userName = profile.name.ifBlank { "Vizmo Creator" },
                     userHandle = cleanHandle,
@@ -4876,10 +4883,12 @@ class VizmoViewModel(
                     category = category.label,
                     description = cleanDescription,
                     screenshotUrl = uploadedUrl,
+                    screenshotBase64 = uploadedBase64,
                     storagePath = uploadedStoragePath,
                     deviceInfo = deviceInfo,
                     status = SupportTicketStatus.OPEN.firestoreValue,
-                    adminReply = ""
+                    adminReply = "",
+                    replies = emptyList()
                 )
 
                 val localTicket = SupportTicket(
@@ -4891,10 +4900,12 @@ class VizmoViewModel(
                     category = category,
                     description = cleanDescription,
                     screenshotUrl = uploadedUrl,
+                    screenshotBase64 = uploadedBase64,
                     storagePath = uploadedStoragePath,
                     deviceInfo = deviceInfo,
                     status = SupportTicketStatus.OPEN,
                     adminReply = "",
+                    replies = emptyList(),
                     createdAtMillis = nowMillis,
                     updatedAtMillis = nowMillis
                 )
@@ -7223,7 +7234,7 @@ private fun FirestoreVideoRecord.toVideoItem(channel: Channel): VideoItem {
         moderationStatus = moderationStatus.ifBlank { "CLEAN" },
         moderationReason = moderationReason?.takeIf { it.isNotBlank() },
         violationCategory = violationCategory?.takeIf { it.isNotBlank() },
-        correctionDeadlineAtMillis = correctionDeadlineAt.coerceAtLeast(0L),
+        correctionDeadlineAtMillis = resolvedCorrectionDeadlineAtMillis(),
         strikeLocked = strikeLocked,
         appealNote = appealNote?.takeIf { it.isNotBlank() },
         audioMutedTrimmed = audioMutedTrimmed,
@@ -7274,7 +7285,7 @@ private fun FirestoreVideoRecord.toShortItem(channel: Channel): ShortItem {
         moderationStatus = moderationStatus.ifBlank { "CLEAN" },
         moderationReason = moderationReason?.takeIf { it.isNotBlank() },
         violationCategory = violationCategory?.takeIf { it.isNotBlank() },
-        correctionDeadlineAtMillis = correctionDeadlineAt.coerceAtLeast(0L),
+        correctionDeadlineAtMillis = resolvedCorrectionDeadlineAtMillis(),
         strikeLocked = strikeLocked,
         appealNote = appealNote?.takeIf { it.isNotBlank() },
         audioMutedTrimmed = audioMutedTrimmed

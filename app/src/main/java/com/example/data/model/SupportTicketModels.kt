@@ -30,9 +30,9 @@ enum class SupportTicketStatus(
     val firestoreValue: String,
     val displayLabel: String
 ) {
-    OPEN("open", "Open"),
-    IN_PROGRESS("in_progress", "In Progress"),
-    RESOLVED("resolved", "Resolved");
+    OPEN("Open", "Open"),
+    IN_PROGRESS("In Progress", "In Progress"),
+    RESOLVED("Resolved", "Resolved");
 
     companion object {
         fun fromValue(raw: String?): SupportTicketStatus {
@@ -46,6 +46,12 @@ enum class SupportTicketStatus(
     }
 }
 
+data class SupportTicketReply(
+    val sender: String = "Vizmo Support",
+    val message: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
 data class SupportTicket(
     val ticketId: String,
     val userId: String,
@@ -55,18 +61,25 @@ data class SupportTicket(
     val category: SupportIssueCategory,
     val description: String,
     val screenshotUrl: String = "",
+    val screenshotBase64: String = "",
     val storagePath: String? = null,
     val deviceInfo: String = "",
     val status: SupportTicketStatus = SupportTicketStatus.OPEN,
     val adminReply: String = "",
+    val replies: List<SupportTicketReply> = emptyList(),
     val createdAtMillis: Long = System.currentTimeMillis(),
     val updatedAtMillis: Long = createdAtMillis
 ) {
+    val effectiveReplyText: String
+        get() = adminReply.trim().ifBlank {
+            replies.lastOrNull { it.message.isNotBlank() }?.message.orEmpty()
+        }
+
     val hasAdminReply: Boolean
-        get() = adminReply.isNotBlank()
+        get() = effectiveReplyText.isNotBlank()
 
     val hasScreenshot: Boolean
-        get() = screenshotUrl.isNotBlank()
+        get() = screenshotBase64.isNotBlank() || screenshotUrl.isNotBlank()
 }
 
 fun buildSupportDeviceInfo(): String {

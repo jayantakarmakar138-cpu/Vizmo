@@ -13,6 +13,7 @@ import com.google.firebase.firestore.ServerTimestamp
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Date
 
 enum class OperationType(val value: String) {
     CREATE("create"),
@@ -69,14 +70,19 @@ fun handleFirestoreError(
 data class FirestoreUserCreator(
     @DocumentId val id: String = "",
     val userId: String = "",
+    val uid: String = "",
     val displayName: String = "",
+    val name: String = "",
     val handle: String = "",
+    val email: String = "",
+    val avatar: String = "",
     val avatarInitials: String = "",
     val avatarColorHex: Long = 0xFFFF6600,
     val bio: String? = null,
     val avatarPhotoUri: String? = null,
     val coverPhotoUri: String? = null,
     val subscriberCount: Long = 0L,
+    val subscribersCount: Long = 0L,
     val totalViews: Long = 0L,
     val shortsViews: Long = 0L,
     val watchHours: Double = 0.0,
@@ -85,6 +91,7 @@ data class FirestoreUserCreator(
     val publicCreator: Boolean = false,
     val monetizationSetupCompleted: Boolean = false,
     val monetizationSetupStatus: String = "NOT_SUBMITTED",
+    val monetizationStatus: String = "not_monetized",
     val streetAddress: String? = null,
     val cityDistrict: String? = null,
     val state: String? = null,
@@ -106,30 +113,48 @@ data class FirestoreUserCreator(
 ) {
     @Suppress("UNCHECKED_CAST")
     fun toCreateMap(): Map<String, Any> {
+        val resolvedUid = userId.ifBlank { uid }
+        val resolvedName = displayName.ifBlank { name }.take(80).ifBlank { "Vizmo Creator" }
+        val resolvedHandle = handle.take(60).ifBlank { "@vizmo_creator" }
+        val resolvedAvatar = avatarPhotoUri?.trim()?.take(1000)?.takeIf { it.isNotBlank() }
+            ?: avatar.trim().take(1000)
+        val resolvedSubs = maxOf(subscriberCount, subscribersCount).coerceAtLeast(0L)
         val setupStatusEnum = com.example.data.model.MonetizationSetupStatus.fromFirestoreValue(monetizationSetupStatus)
         val safeStrikes = strikeCount.coerceIn(0, 10)
         val isSuspended = accountSuspended || safeStrikes >= 3
         val isMonetizationActive = monetizationEnabled && !isSuspended
         val shortsEligible = isMonetizationActive && MonetizationEngine.isShortsMonetized(
-            subscribers = subscriberCount,
+            subscribers = resolvedSubs,
             shortsViews = shortsViews,
             totalViews = totalViews,
             setupStatus = setupStatusEnum
         )
-        val longEligible = isMonetizationActive && MonetizationEngine.isLongFormatMonetized(subscriberCount, watchHours)
+        val longEligible = isMonetizationActive && MonetizationEngine.isLongFormatMonetized(resolvedSubs, watchHours)
         val resolvedStatus = adSenseProfileStatus.take(64).ifBlank {
             if (shortsEligible || longEligible) "ACTIVE_REVENUE_SPLIT" else "PLATFORM_ADMOB_PRE_ELIGIBILITY"
         }
+        val resolvedMonetizationStatus = when {
+            isSuspended -> "suspended"
+            shortsEligible || longEligible || setupStatusEnum == com.example.data.model.MonetizationSetupStatus.APPROVED -> "approved"
+            setupStatusEnum == com.example.data.model.MonetizationSetupStatus.PENDING -> "pending"
+            setupStatusEnum == com.example.data.model.MonetizationSetupStatus.REJECTED -> "rejected"
+            else -> "not_monetized"
+        }
         return mapOf<String, Any?>(
-            "userId" to userId,
-            "displayName" to displayName.take(80).ifBlank { "Vizmo Creator" },
-            "handle" to handle.take(60).ifBlank { "@vizmo_creator" },
+            "userId" to resolvedUid,
+            "uid" to resolvedUid,
+            "displayName" to resolvedName,
+            "name" to resolvedName,
+            "handle" to resolvedHandle,
+            "email" to email.trim().take(160),
+            "avatar" to resolvedAvatar,
             "avatarInitials" to avatarInitials.take(4).ifBlank { "VC" },
             "avatarColorHex" to avatarColorHex,
             "bio" to bio?.trim()?.take(500)?.takeIf { it.isNotBlank() },
             "avatarPhotoUri" to avatarPhotoUri?.trim()?.take(1000)?.takeIf { it.isNotBlank() },
             "coverPhotoUri" to coverPhotoUri?.trim()?.take(1000)?.takeIf { it.isNotBlank() },
-            "subscriberCount" to subscriberCount.coerceAtLeast(0L),
+            "subscriberCount" to resolvedSubs,
+            "subscribersCount" to resolvedSubs,
             "totalViews" to totalViews.coerceAtLeast(0L),
             "shortsViews" to shortsViews.coerceAtLeast(0L),
             "watchHours" to watchHours.coerceAtLeast(0.0),
@@ -138,6 +163,7 @@ data class FirestoreUserCreator(
             "publicCreator" to publicCreator,
             "monetizationSetupCompleted" to monetizationSetupCompleted,
             "monetizationSetupStatus" to setupStatusEnum.name,
+            "monetizationStatus" to resolvedMonetizationStatus,
             "streetAddress" to streetAddress?.trim()?.take(200)?.takeIf { it.isNotBlank() },
             "cityDistrict" to cityDistrict?.trim()?.take(80)?.takeIf { it.isNotBlank() },
             "state" to state?.trim()?.take(80)?.takeIf { it.isNotBlank() },
@@ -212,6 +238,7 @@ data class FirestoreUserLibrary(
 data class FirestoreVideoRecord(
     @DocumentId val id: String = "",
     val userId: String = "",
+    val uid: String = "",
     val creatorId: String = "",
     val creatorName: String = "",
     val creatorHandle: String = "",
@@ -248,7 +275,7 @@ data class FirestoreVideoRecord(
     val moderationStatus: String = "CLEAN",
     val moderationReason: String? = null,
     val violationCategory: String? = null,
-    val correctionDeadlineAt: Long = 0L,
+    val correctionDeadlineAt: Any? = null,
     val strikeLocked: Boolean = false,
     val appealNote: String? = null,
     val audioMutedTrimmed: Boolean = false,
@@ -269,6 +296,12 @@ data class FirestoreVideoRecord(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    fun resolvedCorrectionDeadlineAtMillis(): Long = when (val raw = correctionDeadlineAt) {
+        is Timestamp -> raw.toDate().time
+        is Number -> raw.toLong().coerceAtLeast(0L)
+        else -> 0L
+    }
+
     fun resolvedBoostExpiresAtMillis(): Long = when (val raw = boostExpiresAt) {
         is Timestamp -> raw.toDate().time
         is Number -> raw.toLong().coerceAtLeast(0L)
@@ -355,9 +388,27 @@ data class FirestoreVideoRecord(
             else -> "CLEAN"
         }
 
+        val resolvedUid = userId.ifBlank { uid }
+        val resolvedDeadlineTs: Timestamp? = when (val raw = correctionDeadlineAt) {
+            is Timestamp -> raw
+            is Number -> raw.toLong().takeIf { it > 0L }?.let { Timestamp(Date(it)) }
+            else -> null
+        }
+        val resolvedLiveEndedTs: Timestamp? = when (val raw = liveEndedAt) {
+            is Timestamp -> raw
+            is Number -> raw.toLong().takeIf { it > 0L }?.let { Timestamp(Date(it)) }
+            else -> null
+        }
+        val resolvedExpiresTs: Timestamp? = when (val raw = expiresAt) {
+            is Timestamp -> raw
+            is Number -> raw.toLong().takeIf { it > 0L }?.let { Timestamp(Date(it)) }
+            else -> null
+        }
+
         return mapOf<String, Any?>(
-            "userId" to userId,
-            "creatorId" to creatorId.take(128).ifBlank { userId },
+            "userId" to resolvedUid,
+            "uid" to resolvedUid,
+            "creatorId" to creatorId.take(128).ifBlank { resolvedUid },
             "creatorName" to creatorName.take(80).ifBlank { "Vizmo Creator" },
             "creatorHandle" to creatorHandle.take(60).ifBlank { "@vizmo" },
             "creatorAvatarColorHex" to creatorAvatarColorHex,
@@ -391,15 +442,15 @@ data class FirestoreVideoRecord(
             "moderationStatus" to normalizedModerationStatus,
             "moderationReason" to moderationReason?.trim()?.take(500)?.takeIf { it.isNotBlank() },
             "violationCategory" to violationCategory?.trim()?.take(60)?.takeIf { it.isNotBlank() },
-            "correctionDeadlineAt" to correctionDeadlineAt.coerceAtLeast(0L),
+            "correctionDeadlineAt" to resolvedDeadlineTs,
             "strikeLocked" to strikeLocked,
             "appealNote" to appealNote?.trim()?.take(500)?.takeIf { it.isNotBlank() },
             "audioMutedTrimmed" to audioMutedTrimmed,
             "paidPartnership" to paidPartnership,
             "sponsorBrandName" to if (paidPartnership) sponsorBrandName?.trim()?.take(80)?.takeIf { it.isNotBlank() } else null,
             "isLiveReplay" to isLiveReplay,
-            "liveEndedAt" to liveEndedAt,
-            "expiresAt" to expiresAt,
+            "liveEndedAt" to resolvedLiveEndedTs,
+            "expiresAt" to resolvedExpiresTs,
             "liveReplayExpired" to liveReplayExpired,
             "storagePath" to storagePath?.trim()?.take(500)?.takeIf { it.isNotBlank() },
             "createdAt" to FieldValue.serverTimestamp(),
@@ -628,15 +679,20 @@ object VizmoFirestoreCollections {
     const val USERS = "users"
     const val CREATORS = "creators"
     const val VIDEOS = "videos"
+    const val SHORTS = "shorts"
     const val AD_REPORTS = "ad_reports"
     const val CREATOR_EARNINGS = "creator_earnings"
     const val REVENUE_LEDGER = "revenue_ledger"
     const val PAYOUT_REQUESTS = "payout_requests"
     const val PAYOUT_TRANSACTIONS = "payout_transactions"
     const val MONETIZATION_APPLICATIONS = "monetization_applications"
+    const val KYC_REQUESTS = "kyc_requests"
     const val PAYOUT_SETTINGS_SUBCOLLECTION = "payoutSettings"
     const val PAYOUT_SETTINGS_DOC_ID = "default"
     const val ADMIN_USERS = "admin_users"
+    const val ADMIN_NOTIFICATIONS = "admin_notifications"
+    const val STRIKES = "strikes"
+    const val SAFETY_REPORTS = "safety_reports"
     const val LIVE_CHEERS = "live_cheers"
     const val CHANNEL_MEMBERSHIPS = "channel_memberships"
     const val PLATFORM_SETTINGS = "platform_settings"
@@ -1009,6 +1065,7 @@ data class FirestoreCreatorEarnings(
 data class FirestorePayoutRequest(
     @DocumentId val id: String = "",
     val requestId: String = "",
+    val uid: String = "",
     val userId: String = "",
     val creatorId: String = "",
     val creatorName: String? = null,
@@ -1024,14 +1081,20 @@ data class FirestorePayoutRequest(
     val ifscCode: String? = null,
     val maskedAccountNumber: String? = null,
     val panNumber: String? = null,
-    val status: String = "PENDING",
+    val status: String = "pending",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     @Suppress("UNCHECKED_CAST")
     fun toCreateMap(): Map<String, Any> {
-        val allowedStatuses = setOf("PENDING", "APPROVED", "PAID", "AUTO_COMPLETED", "REJECTED")
-        val resolvedStatus = status.uppercase().takeIf { it in allowedStatuses } ?: "PENDING"
+        val resolvedUid = userId.ifBlank { uid }
+        val resolvedStatus = when (status.trim().lowercase()) {
+            "approved" -> "approved"
+            "paid" -> "paid"
+            "auto_completed" -> "AUTO_COMPLETED"
+            "rejected" -> "rejected"
+            else -> "pending"
+        }
         val allowedMethods = setOf("GOOGLE_ADSENSE_ADMOB", "BANK_TRANSFER_NEFT_IMPS")
         val resolvedMethod = paymentMethod.uppercase().takeIf { it in allowedMethods } ?: "BANK_TRANSFER_NEFT_IMPS"
         val resolvedAmount = MonetizationEngine.roundMicroUsd(amountUsd.coerceAtLeast(MonetizationEngine.PAYOUT_THRESHOLD_USD))
@@ -1041,8 +1104,9 @@ data class FirestorePayoutRequest(
         )
         return mapOf<String, Any?>(
             "requestId" to requestId,
-            "userId" to userId,
-            "creatorId" to creatorId.ifBlank { userId },
+            "uid" to resolvedUid,
+            "userId" to resolvedUid,
+            "creatorId" to creatorId.ifBlank { resolvedUid },
             "creatorName" to creatorName?.trim()?.take(80)?.takeIf { it.isNotBlank() },
             "creatorHandle" to creatorHandle?.trim()?.take(60)?.takeIf { it.isNotBlank() },
             "amountUsd" to resolvedAmount,
@@ -1307,13 +1371,20 @@ data class FirestoreFlaggedComment(
     val severity: String = "HIGH",
     val reason: String = "",
     val status: String = "BLOCKED",
-    val warningExpiresAt: Long = 0L,
+    val warningExpiresAt: Any? = null,
     val userActionStatus: String = "WARNING_ISSUED",
     val reviewNotes: String? = null,
     val reviewedBy: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    fun resolvedWarningExpiresAtMillis(): Long = when (val raw = warningExpiresAt) {
+        is Timestamp -> raw.toDate().time
+        is Number -> raw.toLong().coerceAtLeast(0L)
+        else -> 0L
+    }
+
+    @Suppress("UNCHECKED_CAST")
     fun toCreateMap(): Map<String, Any> {
         val safeMediaType = when (mediaType.trim().uppercase()) {
             "SHORT" -> "SHORT"
@@ -1336,7 +1407,12 @@ data class FirestoreFlaggedComment(
         val allowedActions = setOf("WARNING_ISSUED", "EDITED_RESUBMITTED", "DISCARDED", "STRIKE_APPLIED")
         val safeAction = userActionStatus.trim().uppercase()
             .takeIf { it in allowedActions } ?: "WARNING_ISSUED"
-        return mapOf(
+        val resolvedWarningTs: Timestamp? = when (val raw = warningExpiresAt) {
+            is Timestamp -> raw
+            is Number -> raw.toLong().takeIf { it > 0L }?.let { Timestamp(Date(it)) }
+            else -> null
+        }
+        return mapOf<String, Any?>(
             "flagId" to flagId.take(128),
             "videoId" to videoId.take(128).ifBlank { "unknown_video" },
             "mediaType" to safeMediaType,
@@ -1348,11 +1424,11 @@ data class FirestoreFlaggedComment(
             "reason" to reason.trim().take(400)
                 .ifBlank { "Blocked by Vizmo AI Safety Filter for abusive language, spam, or threats." },
             "status" to "BLOCKED",
-            "warningExpiresAt" to warningExpiresAt.coerceAtLeast(0L),
+            "warningExpiresAt" to resolvedWarningTs,
             "userActionStatus" to safeAction,
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
-        )
+        ).filterValues { it != null } as Map<String, Any>
     }
 }
 
@@ -1544,6 +1620,7 @@ data class FirestorePostComment(
 data class FirestoreSupportTicket(
     @DocumentId val id: String = "",
     val ticketId: String = "",
+    val uid: String = "",
     val userId: String = "",
     val userName: String = "",
     val userHandle: String = "",
@@ -1551,31 +1628,37 @@ data class FirestoreSupportTicket(
     val category: String = com.example.data.model.SupportIssueCategory.OTHER.label,
     val description: String = "",
     val screenshotUrl: String = "",
+    val screenshotBase64: String = "",
     val storagePath: String? = null,
     val deviceInfo: String = "",
     val status: String = com.example.data.model.SupportTicketStatus.OPEN.firestoreValue,
     val adminReply: String = "",
+    val replies: List<Map<String, Any>> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     @Suppress("UNCHECKED_CAST")
     fun toCreateMap(): Map<String, Any> {
+        val resolvedUid = userId.trim().ifBlank { uid.trim() }.take(128)
         val cleanCategory = com.example.data.model.SupportIssueCategory.fromLabel(category).label
         val cleanHandle = userHandle.trim().let {
             if (it.isBlank()) "@vizmo" else if (it.startsWith("@")) it else "@$it"
         }.take(60)
         return mapOf<String, Any?>(
             "ticketId" to ticketId.trim().take(128),
-            "userId" to userId.trim().take(128),
+            "uid" to resolvedUid,
+            "userId" to resolvedUid,
             "userName" to userName.trim().take(80).ifBlank { "Vizmo Creator" },
             "userHandle" to cleanHandle,
             "userEmail" to userEmail.trim().take(160),
             "category" to cleanCategory,
             "description" to description.trim().take(com.example.data.model.SUPPORT_DESCRIPTION_MAX_CHARS),
+            "screenshotBase64" to screenshotBase64.trim().take(300_000),
             "screenshotUrl" to screenshotUrl.trim().take(1200),
             "storagePath" to storagePath?.trim()?.take(500)?.takeIf { it.isNotBlank() },
             "deviceInfo" to deviceInfo.trim().take(200).ifBlank { "Vizmo Android" },
             "status" to com.example.data.model.SupportTicketStatus.OPEN.firestoreValue,
+            "replies" to emptyList<Map<String, Any>>(),
             "adminReply" to "",
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
@@ -1584,24 +1667,253 @@ data class FirestoreSupportTicket(
 
     fun toSupportTicket(): com.example.data.model.SupportTicket {
         val resolvedId = ticketId.ifBlank { id }
+        val resolvedUid = userId.ifBlank { uid }
         val createdMs = createdAt?.toDate()?.time ?: System.currentTimeMillis()
         val updatedMs = updatedAt?.toDate()?.time ?: createdMs
+        val parsedReplies = replies.mapNotNull { entry ->
+            val msg = (entry["message"] as? String)
+                ?: (entry["text"] as? String)
+                ?: (entry["reply"] as? String)
+                ?: ""
+            if (msg.isBlank()) return@mapNotNull null
+            val sender = (entry["sender"] as? String)
+                ?: (entry["author"] as? String)
+                ?: (entry["senderName"] as? String)
+                ?: "Vizmo Support"
+            val ts = when (val rawTs = entry["createdAt"]) {
+                is Timestamp -> rawTs.toDate().time
+                is Number -> rawTs.toLong()
+                else -> updatedMs
+            }
+            com.example.data.model.SupportTicketReply(
+                sender = sender,
+                message = msg.trim(),
+                createdAtMillis = ts
+            )
+        }
+        val effectiveAdminReply = adminReply.trim().ifBlank {
+            parsedReplies.lastOrNull()?.message.orEmpty()
+        }
         return com.example.data.model.SupportTicket(
             ticketId = resolvedId,
-            userId = userId,
+            userId = resolvedUid,
             userName = userName.ifBlank { "Vizmo Creator" },
             userHandle = userHandle.ifBlank { "@vizmo" },
             userEmail = userEmail,
             category = com.example.data.model.SupportIssueCategory.fromLabel(category),
             description = description,
             screenshotUrl = screenshotUrl,
+            screenshotBase64 = screenshotBase64,
             storagePath = storagePath,
             deviceInfo = deviceInfo,
             status = com.example.data.model.SupportTicketStatus.fromValue(status),
-            adminReply = adminReply,
+            adminReply = effectiveAdminReply,
+            replies = parsedReplies,
             createdAtMillis = createdMs,
             updatedAtMillis = updatedMs
         )
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class FirestoreAdminNotification(
+    @DocumentId val id: String = "",
+    val notificationId: String = "",
+    val type: String = "new_user",
+    val title: String = "",
+    val message: String = "",
+    val uid: String = "",
+    val creatorName: String? = null,
+    val contentType: String? = null,
+    val contentId: String? = null,
+    val ticketId: String? = null,
+    val strikeId: String? = null,
+    val reportId: String? = null,
+    val requestId: String? = null,
+    val read: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    @Suppress("UNCHECKED_CAST")
+    fun toCreateMap(): Map<String, Any> {
+        val allowedTypes = setOf(
+            "new_user",
+            "new_upload",
+            "ai_strike",
+            "support_ticket",
+            "payout_request",
+            "kyc_request"
+        )
+        val safeType = type.trim().lowercase().takeIf { it in allowedTypes } ?: "new_user"
+        return mapOf<String, Any?>(
+            "notificationId" to notificationId.trim().take(128),
+            "type" to safeType,
+            "title" to title.trim().take(200).ifBlank { "Vizmo Activity Alert" },
+            "message" to message.trim().take(600),
+            "uid" to uid.trim().take(128),
+            "creatorName" to creatorName?.trim()?.take(80)?.takeIf { it.isNotBlank() },
+            "contentType" to contentType?.trim()?.take(40)?.takeIf { it.isNotBlank() },
+            "contentId" to contentId?.trim()?.take(128)?.takeIf { it.isNotBlank() },
+            "ticketId" to ticketId?.trim()?.take(128)?.takeIf { it.isNotBlank() },
+            "strikeId" to strikeId?.trim()?.take(128)?.takeIf { it.isNotBlank() },
+            "reportId" to reportId?.trim()?.take(128)?.takeIf { it.isNotBlank() },
+            "requestId" to requestId?.trim()?.take(128)?.takeIf { it.isNotBlank() },
+            "read" to false,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        ).filterValues { it != null } as Map<String, Any>
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class FirestoreStrikeRecord(
+    @DocumentId val id: String = "",
+    val strikeId: String = "",
+    val uid: String = "",
+    val userId: String = "",
+    val creatorName: String = "",
+    val contentId: String = "",
+    val contentType: String = "video",
+    val contentTitle: String = "",
+    val violationCategory: String = "POLICY_VIOLATION",
+    val reason: String = "",
+    val status: String = "warning_window",
+    val strikeLocked: Boolean = false,
+    val strikeNumber: Int = 0,
+    val correctionDeadlineAt: Timestamp = Timestamp(Date(System.currentTimeMillis() + 24L * 60L * 60L * 1000L)),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toCreateMap(): Map<String, Any> {
+        val resolvedUid = uid.trim().ifBlank { userId.trim() }.take(128)
+        return mapOf(
+            "strikeId" to strikeId.trim().take(128),
+            "uid" to resolvedUid,
+            "userId" to resolvedUid,
+            "creatorName" to creatorName.trim().take(80).ifBlank { "Vizmo Creator" },
+            "contentId" to contentId.trim().take(128).ifBlank { "account_policy" },
+            "contentType" to contentType.trim().lowercase().take(32).ifBlank { "video" },
+            "contentTitle" to contentTitle.trim().take(200).ifBlank { "Vizmo Content" },
+            "violationCategory" to violationCategory.trim().uppercase().take(60).ifBlank { "POLICY_VIOLATION" },
+            "reason" to reason.trim().take(500).ifBlank { "Flagged by Vizmo AI Safety & Copyright Guard" },
+            "status" to status.trim().lowercase().take(32).ifBlank { "warning_window" },
+            "strikeLocked" to strikeLocked,
+            "strikeNumber" to strikeNumber.coerceIn(0, 10),
+            "correctionDeadlineAt" to correctionDeadlineAt,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class FirestoreSafetyReport(
+    @DocumentId val id: String = "",
+    val reportId: String = "",
+    val uid: String = "",
+    val userId: String = "",
+    val creatorName: String = "",
+    val contentId: String = "",
+    val contentType: String = "video",
+    val contentTitle: String = "",
+    val violationCategory: String = "POLICY_VIOLATION",
+    val severity: String = "HIGH",
+    val reason: String = "",
+    val status: String = "flagged",
+    val correctionDeadlineAt: Timestamp = Timestamp(Date(System.currentTimeMillis() + 24L * 60L * 60L * 1000L)),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toCreateMap(): Map<String, Any> {
+        val resolvedUid = uid.trim().ifBlank { userId.trim() }.take(128)
+        return mapOf(
+            "reportId" to reportId.trim().take(128),
+            "uid" to resolvedUid,
+            "userId" to resolvedUid,
+            "creatorName" to creatorName.trim().take(80).ifBlank { "Vizmo Creator" },
+            "contentId" to contentId.trim().take(128).ifBlank { "account_policy" },
+            "contentType" to contentType.trim().lowercase().take(32).ifBlank { "video" },
+            "contentTitle" to contentTitle.trim().take(200).ifBlank { "Vizmo Content" },
+            "violationCategory" to violationCategory.trim().uppercase().take(60).ifBlank { "POLICY_VIOLATION" },
+            "severity" to severity.trim().uppercase().take(24).ifBlank { "HIGH" },
+            "reason" to reason.trim().take(500).ifBlank { "Flagged by Vizmo AI Safety & Copyright Guard" },
+            "status" to status.trim().lowercase().take(32).ifBlank { "flagged" },
+            "correctionDeadlineAt" to correctionDeadlineAt,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class FirestoreKycRequest(
+    @DocumentId val id: String = "",
+    val uid: String = "",
+    val userId: String = "",
+    val creatorId: String = "",
+    val creatorName: String = "",
+    val creatorHandle: String = "",
+    val creatorEmail: String = "",
+    val subscriberCount: Long = 0L,
+    val totalViews: Long = 0L,
+    val shortsViews: Long = 0L,
+    val watchHours: Double = 0.0,
+    val accountHolderName: String = "",
+    val bankName: String = "",
+    val maskedAccountNumber: String = "",
+    val ifscCode: String = "",
+    val panNumber: String = "",
+    val streetAddress: String = "",
+    val cityDistrict: String = "",
+    val state: String = "",
+    val pinCode: String = "",
+    val contactPhone: String = "",
+    val fullAddress: String = "",
+    val addressProofType: String? = null,
+    val addressProofNumber: String? = null,
+    val termsAccepted: Boolean = true,
+    val status: String = "pending",
+    @ServerTimestamp val termsAcceptedAt: Timestamp? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    @Suppress("UNCHECKED_CAST")
+    fun toCreateMap(): Map<String, Any> {
+        val resolvedUid = uid.trim().ifBlank { userId.trim() }.take(128)
+        return mapOf<String, Any?>(
+            "uid" to resolvedUid,
+            "userId" to resolvedUid,
+            "creatorId" to creatorId.ifBlank { resolvedUid },
+            "creatorName" to creatorName.trim().take(80).ifBlank { "Vizmo Creator" },
+            "creatorHandle" to creatorHandle.trim().take(60).ifBlank { "@vizmo_creator" },
+            "creatorEmail" to creatorEmail.trim().take(160).ifBlank { "creator@vizmo.app" },
+            "subscriberCount" to subscriberCount.coerceAtLeast(0L),
+            "totalViews" to totalViews.coerceAtLeast(0L),
+            "shortsViews" to shortsViews.coerceAtLeast(0L),
+            "watchHours" to watchHours.coerceAtLeast(0.0),
+            "accountHolderName" to accountHolderName.trim().take(100),
+            "bankName" to bankName.trim().take(100),
+            "maskedAccountNumber" to maskedAccountNumber.trim().take(24),
+            "ifscCode" to ifscCode.trim().uppercase().take(11),
+            "panNumber" to panNumber.trim().uppercase().take(10),
+            "streetAddress" to streetAddress.trim().take(200),
+            "cityDistrict" to cityDistrict.trim().take(80),
+            "state" to state.trim().take(80),
+            "pinCode" to pinCode.trim().take(6),
+            "contactPhone" to contactPhone.trim().take(10),
+            "fullAddress" to fullAddress.trim().take(400),
+            "addressProofType" to addressProofType?.trim()?.take(60)?.takeIf { it.length >= 2 },
+            "addressProofNumber" to addressProofNumber?.trim()?.take(60)?.takeIf { it.length >= 4 },
+            "termsAccepted" to true,
+            "termsAcceptedAt" to FieldValue.serverTimestamp(),
+            "status" to "pending",
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        ).filterValues { it != null } as Map<String, Any>
     }
 }
 

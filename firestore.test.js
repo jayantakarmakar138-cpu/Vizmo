@@ -1925,7 +1925,7 @@ test("Flagged comments support SPAM category, 24h warningExpiresAt, and author e
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const now = new Date(Date.now() - 1500);
-  const warningExpiry = Date.now() + 24 * 60 * 60 * 1000;
+  const warningExpiry = new Date(Date.now() + 24 * 60 * 60 * 1000);
 
   const flaggedSpam = {
     flagId: "flag_spam_1",
@@ -2416,6 +2416,262 @@ test("Support tickets allow creator submission with Bengali/English text & scree
     })
   );
 });
+
+test("Unified Vizmo Main <-> Vizmo Master collections enforce strict Timestamps, Base64 support tickets, admin_notifications, and Master Admin full CRUD", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const masterDb = testEnv.authenticatedContext("master_admin_uid", {
+    email: "karmakarsonali769@gmail.com",
+    email_verified: true,
+    admin: true,
+  }).firestore();
+  const now = new Date(Date.now() - 2000);
+  const deadline24h = new Date(Date.now() + 24 * 60 * 60 * 1000);
+
+  // 1. Standardized users/{uid} creation & backfill update
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set(
+      validCreatorPayload(ALICE_UID, {
+        uid: ALICE_UID,
+        name: "Sonali Creator",
+        email: "sonali@vizmo.app",
+        avatar: "https://example.com/avatar.jpg",
+        subscriberCount: 0,
+        subscribersCount: 0,
+        monetizationStatus: "not_monetized",
+      })
+    )
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      name: "Sonali Studio Updated",
+      avatar: "https://example.com/avatar2.jpg",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // 2. Standardized shorts/{shortId} & posts/{postId} dual-write
+  await assertSucceeds(
+    aliceDb.collection("shorts").doc("short_sync_001").set(
+      validVideoPayload(ALICE_UID, {
+        uid: ALICE_UID,
+        formatType: "SHORTS",
+        durationLabel: "0:32",
+        title: "60s Street Food Reel",
+      })
+    )
+  );
+  await assertSucceeds(bobDb.collection("shorts").where("visibility", "==", "PUBLIC").get());
+  await assertFails(bobDb.collection("shorts").doc("short_sync_001").delete());
+  await assertSucceeds(masterDb.collection("shorts").doc("short_sync_001").delete());
+
+  await assertSucceeds(
+    aliceDb.collection("posts").doc("post_sync_001").set({
+      postId: "post_sync_001",
+      type: "photo",
+      text: "New studio lighting setup!",
+      caption: "New studio lighting setup!",
+      imageUrl: "https://example.com/studio.jpg",
+      imageAspectRatio: 1.5,
+      creatorId: ALICE_UID,
+      userId: ALICE_UID,
+      uid: ALICE_UID,
+      creatorName: "Sonali Studio",
+      creatorHandle: "@sonalistudio",
+      authorName: "Sonali Studio",
+      authorHandle: "@sonalistudio",
+      creatorAvatarColorHex: 0xffff6b1a,
+      likesCount: 0,
+      commentsCount: 0,
+      status: "public",
+      moderationStatus: "CLEAN",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 3. strikes/{strikeId} & safety_reports/{reportId}: MUST require valid Timestamp for correctionDeadlineAt
+  const validStrike = {
+    strikeId: "strike_ai_001",
+    uid: ALICE_UID,
+    userId: ALICE_UID,
+    creatorName: "Sonali Studio",
+    contentId: "vid_flagged_001",
+    contentType: "video",
+    contentTitle: "Flagged Clip",
+    violationCategory: "COPYRIGHT_MUSIC",
+    reason: "Detected copyrighted audio track.",
+    status: "warning_window",
+    correctionDeadlineAt: deadline24h,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertSucceeds(aliceDb.collection("strikes").doc("strike_ai_001").set(validStrike));
+  // Numeric millisecond timestamp for correctionDeadlineAt MUST be rejected!
+  await assertFails(
+    aliceDb.collection("strikes").doc("strike_bad_num").set({
+      ...validStrike,
+      strikeId: "strike_bad_num",
+      correctionDeadlineAt: Date.now() + 24 * 60 * 60 * 1000,
+    })
+  );
+  // String timestamp for correctionDeadlineAt MUST be rejected!
+  await assertFails(
+    aliceDb.collection("strikes").doc("strike_bad_str").set({
+      ...validStrike,
+      strikeId: "strike_bad_str",
+      correctionDeadlineAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+    })
+  );
+  await assertFails(bobDb.collection("strikes").doc("strike_ai_001").get());
+  await assertSucceeds(aliceDb.collection("strikes").doc("strike_ai_001").get());
+  await assertSucceeds(masterDb.collection("strikes").doc("strike_ai_001").delete());
+
+  const validSafetyReport = {
+    reportId: "srep_ai_001",
+    uid: ALICE_UID,
+    userId: ALICE_UID,
+    creatorName: "Sonali Studio",
+    contentId: "vid_flagged_001",
+    contentType: "video",
+    contentTitle: "Flagged Clip",
+    violationCategory: "COPYRIGHT_MUSIC",
+    severity: "HIGH",
+    reason: "Automated AI copyright scan match.",
+    status: "flagged",
+    correctionDeadlineAt: deadline24h,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertSucceeds(aliceDb.collection("safety_reports").doc("srep_ai_001").set(validSafetyReport));
+  await assertFails(
+    aliceDb.collection("safety_reports").doc("srep_bad_num").set({
+      ...validSafetyReport,
+      reportId: "srep_bad_num",
+      correctionDeadlineAt: Date.now() + 86400000,
+    })
+  );
+  await assertFails(bobDb.collection("safety_reports").doc("srep_ai_001").get());
+  await assertSucceeds(masterDb.collection("safety_reports").doc("srep_ai_001").delete());
+
+  // 4. Support tickets with Base64 screenshot (<200KB), status 'Open', replies: []
+  const base64Ticket = {
+    ticketId: "ticket_b64_001",
+    uid: ALICE_UID,
+    userId: ALICE_UID,
+    userName: "Sonali Studio",
+    userHandle: "@sonalistudio",
+    userEmail: "sonali@vizmo.app",
+    category: "Video or Short Upload Issue",
+    description: "Attached Base64 screenshot showing the encoder warning.",
+    screenshotUrl: "",
+    screenshotBase64: "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAA==",
+    deviceInfo: "Vizmo v1.0 • Android 14 • Pixel 8",
+    status: "Open",
+    adminReply: "",
+    replies: [],
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertSucceeds(aliceDb.collection("support_tickets").doc("ticket_b64_001").set(base64Ticket));
+  // Owner can update their own ticket description while Open
+  await assertSucceeds(
+    aliceDb.collection("support_tickets").doc("ticket_b64_001").update({
+      description: "Updated ticket details with extra context.",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  // Master Admin can append replies and delete tickets
+  await assertSucceeds(
+    masterDb.collection("support_tickets").doc("ticket_b64_001").update({
+      status: "Resolved",
+      adminReply: "Resolved on Vizmo Master!",
+      replies: [{ sender: "admin", message: "Resolved on Vizmo Master!" }],
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertSucceeds(masterDb.collection("support_tickets").doc("ticket_b64_001").delete());
+
+  // 5. Standardized payout_requests/{reqId} (status: 'pending') & kyc_requests/{uid} (status: 'pending')
+  await assertSucceeds(
+    aliceDb.collection("payout_requests").doc("payout_std_001").set({
+      requestId: "payout_std_001",
+      uid: ALICE_UID,
+      creatorId: ALICE_UID,
+      userId: ALICE_UID,
+      creatorName: "Sonali Studio",
+      amountUsd: 75.0,
+      paymentMethod: "BANK_TRANSFER_NEFT_IMPS",
+      linkedEmail: "sonali@vizmo.app",
+      status: "pending",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(masterDb.collection("payout_requests").doc("payout_std_001").delete());
+
+  await assertSucceeds(
+    aliceDb.collection("kyc_requests").doc(ALICE_UID).set({
+      uid: ALICE_UID,
+      userId: ALICE_UID,
+      creatorId: ALICE_UID,
+      creatorName: "Sonali Studio",
+      creatorHandle: "@sonalistudio",
+      creatorEmail: "sonali@vizmo.app",
+      accountHolderName: "Sonali Karmakar",
+      bankName: "State Bank of India",
+      maskedAccountNumber: "XXXXXX1234",
+      ifscCode: "SBIN0001234",
+      panNumber: "ABCDE1234F",
+      streetAddress: "12 Park Street",
+      cityDistrict: "Kolkata",
+      state: "West Bengal",
+      pinCode: "700016",
+      contactPhone: "9876543210",
+      fullAddress: "12 Park Street, Kolkata, West Bengal 700016",
+      status: "pending",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(bobDb.collection("kyc_requests").doc(ALICE_UID).get());
+  await assertSucceeds(aliceDb.collection("kyc_requests").doc(ALICE_UID).get());
+  await assertSucceeds(masterDb.collection("kyc_requests").doc(ALICE_UID).delete());
+
+  // 6. Real-time admin_notifications for all event types
+  const validAdminAlert = {
+    notificationId: "adm_alert_001",
+    type: "new_upload",
+    title: "New Video Uploaded",
+    message: "Sonali Studio uploaded '60s Street Food Reel'",
+    uid: ALICE_UID,
+    creatorName: "Sonali Studio",
+    contentType: "short",
+    contentId: "short_sync_001",
+    read: false,
+    createdAt: now,
+  };
+  await assertFails(unauthDb.collection("admin_notifications").doc("adm_alert_001").set(validAdminAlert));
+  await assertSucceeds(aliceDb.collection("admin_notifications").doc("adm_alert_001").set(validAdminAlert));
+  // Spoofing another user's uid must fail
+  await assertFails(
+    bobDb.collection("admin_notifications").doc("adm_alert_spoof").set({
+      ...validAdminAlert,
+      notificationId: "adm_alert_spoof",
+    })
+  );
+  // Owner can read/update their own alert; Bob cannot read Alice's alert
+  await assertSucceeds(aliceDb.collection("admin_notifications").doc("adm_alert_001").get());
+  await assertFails(bobDb.collection("admin_notifications").doc("adm_alert_001").get());
+  // Master Admin has full read, update (mark read), and delete access
+  await assertSucceeds(masterDb.collection("admin_notifications").get());
+  await assertSucceeds(
+    masterDb.collection("admin_notifications").doc("adm_alert_001").update({ read: true })
+  );
+  await assertSucceeds(masterDb.collection("admin_notifications").doc("adm_alert_001").delete());
+});
+
 
 
 

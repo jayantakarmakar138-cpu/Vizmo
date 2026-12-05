@@ -7,15 +7,13 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Base64
 import android.util.Log
 import com.example.data.model.SUPPORT_SCREENSHOT_INITIAL_JPEG_QUALITY
 import com.example.data.model.SUPPORT_SCREENSHOT_MAX_BYTES
 import com.example.data.model.SUPPORT_SCREENSHOT_MAX_WIDTH_PX
-import com.google.firebase.storage.FirebaseStorage
-import com.google.firebase.storage.StorageMetadata
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -39,6 +37,7 @@ data class SelectedSupportScreenshotInfo(
 
 data class UploadedSupportScreenshotAsset(
     val screenshotUrl: String,
+    val screenshotBase64: String,
     val storagePath: String,
     val localCacheUri: String,
     val width: Int,
@@ -49,12 +48,13 @@ data class UploadedSupportScreenshotAsset(
 
 /**
  * Compresses support ticket screenshots client-side (max width 720px, JPEG quality 0.6,
- * guaranteed under 200KB) and uploads them to Firebase Storage at:
- * `support_tickets/{userId}/{ticketId}.jpg`.
+ * guaranteed strictly under 200KB) and converts them to a Base64 data URI saved directly
+ * inside Firestore `support_tickets/{ticketId}` for instant Vizmo Master review.
  */
 object SupportScreenshotStorageUploader {
 
     private const val TAG = "VizmoSupportStorage"
+    private const val SAFE_BASE64_JPEG_MAX_BYTES = 185 * 1024 // strictly < 200KB JPEG (~246KB Base64)
     private val ALLOWED_MIME_TYPES = setOf(
         "image/jpeg",
         "image/jpg",
@@ -63,6 +63,20 @@ object SupportScreenshotStorageUploader {
         "image/heic",
         "image/heif"
     )
+
+    fun decodeScreenshotBase64ToBytes(raw: String?): ByteArray? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isBlank()) return null
+        val payload = if (trimmed.startsWith("data:", ignoreCase = true)) {
+            trimmed.substringAfter("base64,", "")
+        } else {
+            trimmed
+        }
+        if (payload.isBlank()) return null
+        return runCatching { Base64.decode(payload, Base64.DEFAULT) }
+            .getOrNull()
+            ?.takeIf { it.isNotEmpty() }
+    }
 
     fun buildStoragePath(userId: String, ticketId: String): String {
         val cleanUser = userId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "user" }
@@ -170,68 +184,45 @@ object SupportScreenshotStorageUploader {
                 )
             }
 
-            onProgress?.invoke(0.15f)
+            onProgress?.invoke(0.2f)
 
             val prepared = prepareCompressedScreenshotJpeg(context, ticketId, sourceUri)
                 ?: return@withContext Result.failure(
                     IllegalArgumentException("Unable to decode the selected screenshot. Please choose another image.")
                 )
 
-            onProgress?.invoke(0.35f)
+            onProgress?.invoke(0.65f)
 
+            val encodedBase64 = Base64.encodeToString(prepared.jpegBytes, Base64.NO_WRAP)
+            val screenshotDataUri = "data:image/jpeg;base64,$encodedBase64"
             val storagePath = buildStoragePath(userId, ticketId)
             val localFileUri = Uri.fromFile(prepared.file).toString()
-
-            val downloadUrl = try {
-                val storageRef = FirebaseStorage.getInstance().reference.child(storagePath)
-                val metadata = StorageMetadata.Builder()
-                    .setContentType("image/jpeg")
-                    .setCustomMetadata("userId", userId)
-                    .setCustomMetadata("ticketId", ticketId)
-                    .setCustomMetadata("width", prepared.width.toString())
-                    .setCustomMetadata("height", prepared.height.toString())
-                    .setCustomMetadata("compressedBytes", prepared.file.length().toString())
-                    .build()
-                val uploadTask = storageRef.putFile(Uri.fromFile(prepared.file), metadata)
-                uploadTask.addOnProgressListener { snap ->
-                    if (snap.totalByteCount > 0L) {
-                        val frac = snap.bytesTransferred.toFloat() / snap.totalByteCount.toFloat()
-                        onProgress?.invoke(0.35f + (frac.coerceIn(0f, 1f) * 0.55f))
-                    }
-                }
-                uploadTask.await()
-                onProgress?.invoke(0.95f)
-                storageRef.downloadUrl.await().toString()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Firebase Storage upload fallback for $storagePath: ${e.message}")
-                null
-            }
 
             onProgress?.invoke(1.0f)
 
             Result.success(
                 UploadedSupportScreenshotAsset(
-                    screenshotUrl = downloadUrl ?: localFileUri,
+                    screenshotUrl = "",
+                    screenshotBase64 = screenshotDataUri,
                     storagePath = storagePath,
                     localCacheUri = localFileUri,
                     width = prepared.width,
                     height = prepared.height,
-                    compressedBytes = prepared.file.length(),
-                    uploadedToFirebaseStorage = downloadUrl != null
+                    compressedBytes = prepared.jpegBytes.size.toLong(),
+                    uploadedToFirebaseStorage = false
                 )
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Support screenshot compression/upload failed: ${e.message}", e)
+            Log.e(TAG, "Support screenshot compression/Base64 encoding failed: ${e.message}", e)
             Result.failure(e)
         }
     }
 
     private data class PreparedScreenshotResult(
         val file: File,
+        val jpegBytes: ByteArray,
         val width: Int,
         val height: Int
     )
@@ -299,23 +290,24 @@ object SupportScreenshotStorageUploader {
         }
 
         return try {
+            val maxBytes = minOf(SUPPORT_SCREENSHOT_MAX_BYTES, SAFE_BASE64_JPEG_MAX_BYTES)
             val baos = ByteArrayOutputStream()
             var quality = SUPPORT_SCREENSHOT_INITIAL_JPEG_QUALITY // 60 (0.6)
             workingBitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)
 
-            // Step 1: lower JPEG quality while staying legible if > 200KB
-            while (baos.size() > SUPPORT_SCREENSHOT_MAX_BYTES && quality > 28) {
+            // Step 1: lower JPEG quality while staying legible if > maxBytes (<200KB)
+            while (baos.size() > maxBytes && quality > 28) {
                 baos.reset()
                 quality -= 8
                 workingBitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)
             }
 
-            // Step 2: if a very tall screenshot is still > 200KB, downscale proportionally until <= 200KB
+            // Step 2: if a very tall screenshot is still > maxBytes, downscale proportionally
             var downscalePasses = 0
-            while (baos.size() > SUPPORT_SCREENSHOT_MAX_BYTES && downscalePasses < 5 && workingBitmap.width > 240) {
+            while (baos.size() > maxBytes && downscalePasses < 6 && workingBitmap.width > 200) {
                 downscalePasses++
-                val nextW = (workingBitmap.width * 0.82f).toInt().coerceAtLeast(240)
-                val nextH = (workingBitmap.height * 0.82f).toInt().coerceAtLeast(240)
+                val nextW = (workingBitmap.width * 0.80f).toInt().coerceAtLeast(200)
+                val nextH = (workingBitmap.height * 0.80f).toInt().coerceAtLeast(200)
                 val shrunk = Bitmap.createScaledBitmap(workingBitmap, nextW, nextH, true)
                 if (shrunk !== workingBitmap) runCatching { workingBitmap.recycle() }
                 workingBitmap = shrunk
@@ -324,23 +316,25 @@ object SupportScreenshotStorageUploader {
                 val retryQuality = quality.coerceAtLeast(32)
                 workingBitmap.compress(Bitmap.CompressFormat.JPEG, retryQuality, baos)
                 var q = retryQuality
-                while (baos.size() > SUPPORT_SCREENSHOT_MAX_BYTES && q > 20) {
+                while (baos.size() > maxBytes && q > 18) {
                     baos.reset()
                     q -= 6
                     workingBitmap.compress(Bitmap.CompressFormat.JPEG, q, baos)
                 }
             }
 
+            val finalBytes = baos.toByteArray()
             val dir = File(context.filesDir, "support_tickets").apply { if (!exists()) mkdirs() }
             val safeName = ticketId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
                 .ifBlank { "ticket_${System.currentTimeMillis()}" }
             val outFile = File(dir, "$safeName.jpg")
             FileOutputStream(outFile).use { fos ->
-                fos.write(baos.toByteArray())
+                fos.write(finalBytes)
                 fos.flush()
             }
             PreparedScreenshotResult(
                 file = outFile,
+                jpegBytes = finalBytes,
                 width = workingBitmap.width,
                 height = workingBitmap.height
             )

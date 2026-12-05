@@ -143,7 +143,7 @@ fun SupportTicketsBottomSheet(
     var selectedScreenshot by remember { mutableStateOf<SelectedSupportScreenshotInfo?>(null) }
     var screenshotError by remember { mutableStateOf<String?>(null) }
     var ticketStatusFilter by remember { mutableStateOf<SupportTicketStatus?>(null) }
-    var previewScreenshotUrl by remember { mutableStateOf<String?>(null) }
+    var previewScreenshotModel by remember { mutableStateOf<Any?>(null) }
 
     val deviceInfo = remember { buildSupportDeviceInfo() }
 
@@ -532,7 +532,7 @@ fun SupportTicketsBottomSheet(
                                                     .fillMaxWidth()
                                                     .height(176.dp)
                                                     .clickable {
-                                                        previewScreenshotUrl = screenshot.uri.toString()
+                                                        previewScreenshotModel = screenshot.uri
                                                     }
                                             )
 
@@ -832,7 +832,7 @@ fun SupportTicketsBottomSheet(
                         filteredTickets.forEach { ticket ->
                             SupportTicketCard(
                                 ticket = ticket,
-                                onViewScreenshot = { url -> previewScreenshotUrl = url }
+                                onViewScreenshot = { model -> previewScreenshotModel = model }
                             )
                         }
                     }
@@ -844,9 +844,9 @@ fun SupportTicketsBottomSheet(
     }
 
     // Full-screen Screenshot Preview Lightbox
-    if (!previewScreenshotUrl.isNullOrBlank()) {
+    if (previewScreenshotModel != null) {
         Dialog(
-            onDismissRequest = { previewScreenshotUrl = null },
+            onDismissRequest = { previewScreenshotModel = null },
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
             Box(
@@ -858,7 +858,7 @@ fun SupportTicketsBottomSheet(
                 contentAlignment = Alignment.Center
             ) {
                 AsyncImage(
-                    model = previewScreenshotUrl,
+                    model = previewScreenshotModel,
                     contentDescription = "Full screenshot attachment",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
@@ -874,7 +874,7 @@ fun SupportTicketsBottomSheet(
                         .size(48.dp)
                 ) {
                     IconButton(
-                        onClick = { previewScreenshotUrl = null },
+                        onClick = { previewScreenshotModel = null },
                         modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
@@ -924,9 +924,13 @@ private fun SupportStatusFilterChip(
 @Composable
 private fun SupportTicketCard(
     ticket: SupportTicket,
-    onViewScreenshot: (String) -> Unit
+    onViewScreenshot: (Any) -> Unit
 ) {
     val badgeColor = statusBadgeColor(ticket.status)
+    val screenshotModel: Any? = remember(ticket.screenshotBase64, ticket.screenshotUrl) {
+        SupportScreenshotStorageUploader.decodeScreenshotBase64ToBytes(ticket.screenshotBase64)
+            ?: ticket.screenshotUrl.takeIf { it.isNotBlank() }
+    }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -1005,21 +1009,21 @@ private fun SupportTicketCard(
             )
 
             // Attached Screenshot Thumbnail
-            if (ticket.hasScreenshot) {
+            if (screenshotModel != null) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = VizmoSurface,
                     border = BorderStroke(1.dp, VizmoDivider),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onViewScreenshot(ticket.screenshotUrl) }
+                        .clickable { onViewScreenshot(screenshotModel) }
                 ) {
                     Row(
                         modifier = Modifier.padding(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         AsyncImage(
-                            model = ticket.screenshotUrl,
+                            model = screenshotModel,
                             contentDescription = "Attached screenshot",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -1063,7 +1067,7 @@ private fun SupportTicketCard(
                 ) {
                     Column(
                         modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
@@ -1080,12 +1084,33 @@ private fun SupportTicketCard(
                                 color = VizmoSuccessGreen
                             )
                         }
-                        Text(
-                            text = ticket.adminReply,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = VizmoTextPrimary,
-                            lineHeight = 19.sp
-                        )
+                        if (ticket.replies.isNotEmpty()) {
+                            ticket.replies.forEach { reply ->
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    if (ticket.replies.size > 1) {
+                                        Text(
+                                            text = reply.sender,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = VizmoSuccessGreen
+                                        )
+                                    }
+                                    Text(
+                                        text = reply.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = VizmoTextPrimary,
+                                        lineHeight = 19.sp
+                                    )
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = ticket.effectiveReplyText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = VizmoTextPrimary,
+                                lineHeight = 19.sp
+                            )
+                        }
                     }
                 }
             } else {
