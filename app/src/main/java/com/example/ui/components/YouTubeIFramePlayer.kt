@@ -21,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -191,6 +192,10 @@ fun YouTubeIFramePlayer(
                 setBackgroundColor(AndroidColor.BLACK)
                 isVerticalScrollBarEnabled = false
                 isHorizontalScrollBarEnabled = false
+                if (!showNativeControls) {
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                }
 
                 val currentWebView = this
                 CookieManager.getInstance().apply {
@@ -292,7 +297,7 @@ fun YouTubeIFramePlayer(
                 webViewRef = this
             }
         },
-        modifier = modifier
+        modifier = modifier.clipToBounds()
     )
 }
 

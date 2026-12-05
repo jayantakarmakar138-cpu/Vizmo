@@ -59,9 +59,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import android.view.LayoutInflater
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -74,6 +76,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -89,6 +92,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import coil.compose.AsyncImage
+import com.example.R
 import com.example.ads.VizmoShortsSponsoredOverlay
 import com.example.data.MonetizationEngine
 import com.example.data.VizmoAdSurface
@@ -311,6 +315,7 @@ fun ShortsScreen(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
+            .clipToBounds()
             .background(Color(0xFF0F1115)),
         contentAlignment = Alignment.Center
     ) {
@@ -323,6 +328,8 @@ fun ShortsScreen(
             state = pagerState,
             modifier = Modifier
                 .fillMaxSize()
+                .clipToBounds()
+                .zIndex(0f)
                 .testTag("shorts_vertical_pager")
         ) { page ->
             val item = shorts[page]
@@ -531,8 +538,11 @@ fun ShortsScreen(
                         } else {
                             AndroidView(
                                 factory = { ctx ->
-                                    PlayerView(ctx).apply {
+                                    (LayoutInflater.from(ctx).inflate(R.layout.vizmo_texture_player_view, null) as PlayerView).apply {
                                         useController = false
+                                        isClickable = false
+                                        isFocusable = false
+                                        isFocusableInTouchMode = false
                                         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                                         layoutParams = ViewGroup.LayoutParams(
                                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -549,7 +559,9 @@ fun ShortsScreen(
                                 onRelease = { view ->
                                     view.player = null
                                 },
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clipToBounds()
                             )
                         }
                     }
@@ -827,6 +839,7 @@ fun ShortsScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
+                .zIndex(50f)
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(

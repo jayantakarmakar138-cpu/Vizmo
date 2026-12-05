@@ -51,11 +51,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ads.VizmoInterstitialAdController
@@ -632,7 +634,8 @@ private fun VizmoAppContent(
                         activeTab = uiState.activeTab,
                         userInitials = uiState.userProfile.avatarInitials,
                         hasSubscriptionUpdates = uiState.subscribedChannels.any { it.hasNewContent },
-                        onTabSelected = viewModel::selectTab
+                        onTabSelected = viewModel::selectTab,
+                        modifier = Modifier.zIndex(50f)
                     )
                 }
                 Scaffold(
@@ -655,21 +658,27 @@ private fun VizmoAppContent(
                                     viewModel.selectTab(VizmoTab.HOME)
                                     viewModel.selectCategory(VideoCategory.ALL)
                                     viewModel.toggleSearch(false)
-                                }
+                                },
+                                modifier = Modifier.zIndex(50f)
                             )
                         }
                     },
                     bottomBar = {
                         if (!uiState.isPlayerExpanded && !isExpandedWidth) {
-                            androidx.compose.foundation.layout.Column(modifier = Modifier.fillMaxWidth()) {
+                            androidx.compose.foundation.layout.Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .zIndex(50f)
+                            ) {
                                 if (uiState.activeVideo != null) {
-                                    Spacer(modifier = Modifier.height(63.dp))
+                                    Spacer(modifier = Modifier.height(66.dp))
                                 }
                                 VizmoBottomBar(
                                     activeTab = uiState.activeTab,
                                     userInitials = uiState.userProfile.avatarInitials,
                                     hasSubscriptionUpdates = uiState.subscribedChannels.any { it.hasNewContent },
-                                    onTabSelected = viewModel::selectTab
+                                    onTabSelected = viewModel::selectTab,
+                                    modifier = Modifier.zIndex(50f)
                                 )
                             }
                         }
@@ -677,14 +686,17 @@ private fun VizmoAppContent(
                 ) { innerPadding ->
                     val topPadding = innerPadding.calculateTopPadding()
                     val bottomPadding = innerPadding.calculateBottomPadding()
+                    val feedBottomSpacing = 16.dp
 
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(
                             top = if (uiState.activeTab == VizmoTab.SHORTS) 0.dp else topPadding,
-                            bottom = if (uiState.activeTab == VizmoTab.SHORTS) bottomPadding else 0.dp
+                            bottom = bottomPadding
                         )
+                        .clipToBounds()
+                        .zIndex(0f)
                 ) {
                     when (uiState.activeTab) {
                         VizmoTab.HOME, VizmoTab.CREATE -> {
@@ -698,7 +710,7 @@ private fun VizmoAppContent(
                                 searchSuggestions = uiState.liveSearchSuggestions,
                                 isHydratingRemoteFeed = uiState.isHydratingRemoteFeed,
                                 inlinePlayingVideoId = uiState.inlinePlayingVideoId,
-                                bottomPadding = bottomPadding,
+                                bottomPadding = feedBottomSpacing,
                                 onCategorySelected = viewModel::selectCategory,
                                 onOpenExplore = viewModel::openExploreSheet,
                                 onSuggestionClick = { suggestion ->
@@ -834,7 +846,7 @@ private fun VizmoAppContent(
                                 selectedChannelId = uiState.selectedSubscriptionChannelId,
                                 selectedFilter = uiState.selectedSubscriptionFilter,
                                 inlinePlayingVideoId = uiState.inlinePlayingVideoId,
-                                bottomPadding = bottomPadding,
+                                bottomPadding = feedBottomSpacing,
                                 onChannelSelected = viewModel::selectSubscriptionChannel,
                                 onFilterSelected = viewModel::selectSubscriptionFilter,
                                 onToggleSubscribe = viewModel::toggleSubscribe,
@@ -859,7 +871,7 @@ private fun VizmoAppContent(
                                 pendingPayoutRequests = uiState.pendingPayoutRequests,
                                 recentRevenueLedger = uiState.recentRevenueLedger,
                                 isSubmittingPayoutRequest = uiState.isSubmittingPayoutRequest,
-                                bottomPadding = bottomPadding,
+                                bottomPadding = feedBottomSpacing,
                                 onVideoClick = { viewModel.playVideo(it.id) },
                                 onShortClick = { shortItem -> viewModel.openShort(shortItem.id) },
                                 onOptionsClick = { viewModel.openVideoOptions(it.id) },
@@ -922,6 +934,7 @@ private fun VizmoAppContent(
         if (activeVideo != null) {
             Box(
                 modifier = Modifier
+                    .zIndex(if (uiState.isPlayerExpanded) 100f else 40f)
                     .align(
                         if (!uiState.isPlayerExpanded && isExpandedWidth) {
                             Alignment.BottomEnd
@@ -943,7 +956,7 @@ private fun VizmoAppContent(
                                 .widthIn(max = 600.dp)
                                 .fillMaxWidth()
                                 .navigationBarsPadding()
-                                .padding(bottom = 60.dp)
+                                .padding(bottom = 64.dp)
                         }
                     )
             ) {

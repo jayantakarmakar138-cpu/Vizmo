@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.Subscriptions
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -43,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -52,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.example.data.model.VizmoTab
 import com.example.ui.theme.VizmoBackground
 import com.example.ui.theme.VizmoDivider
@@ -68,63 +71,73 @@ fun VizmoBottomBar(
     onTabSelected: (VizmoTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(
+    Surface(
         modifier = modifier
             .fillMaxWidth()
-            .background(VizmoBackground)
-            .navigationBarsPadding()
+            .zIndex(50f)
+            .clipToBounds(),
+        color = VizmoBackground,
+        shadowElevation = 8.dp
     ) {
-        HorizontalDivider(thickness = 0.5.dp, color = VizmoDivider)
-        Box(
-            modifier = Modifier.fillMaxWidth(),
-            contentAlignment = Alignment.Center
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
         ) {
-            Row(
-                modifier = Modifier
-                    .widthIn(max = 580.dp)
-                    .fillMaxWidth()
-                    .height(60.dp)
-                    .padding(horizontal = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceAround
-            ) {
-            // 1. Home
-            BottomNavTabItem(
-                label = VizmoTab.HOME.label,
-                selected = activeTab == VizmoTab.HOME,
-                selectedIcon = Icons.Filled.Home,
-                unselectedIcon = Icons.Outlined.Home,
-                onClick = { onTabSelected(VizmoTab.HOME) },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("nav_home")
-            )
-
-            // 2. Shorts
-            BottomNavTabItem(
-                label = VizmoTab.SHORTS.label,
-                selected = activeTab == VizmoTab.SHORTS,
-                selectedIcon = Icons.Filled.Bolt,
-                unselectedIcon = Icons.Outlined.Bolt,
-                onClick = { onTabSelected(VizmoTab.SHORTS) },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("nav_shorts")
-            )
-
-            // 3. Create / Upload (Prominent central floating orange '+' button)
+            HorizontalDivider(thickness = 0.5.dp, color = VizmoDivider)
             Box(
-                modifier = Modifier
-                    .weight(0.85f)
-                    .minimumInteractiveComponentSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = ripple(bounded = false, radius = 28.dp),
-                        onClick = { onTabSelected(VizmoTab.CREATE) }
-                    )
-                    .testTag("nav_create"),
+                modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center
             ) {
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = 580.dp)
+                        .fillMaxWidth()
+                        .height(60.dp)
+                        .padding(horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceAround
+                ) {
+                // 1. Home
+                BottomNavTabItem(
+                    label = VizmoTab.HOME.label,
+                    selected = activeTab == VizmoTab.HOME,
+                    selectedIcon = Icons.Filled.Home,
+                    unselectedIcon = Icons.Outlined.Home,
+                    onClick = { onTabSelected(VizmoTab.HOME) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .testTag("nav_home")
+                )
+
+                // 2. Shorts
+                BottomNavTabItem(
+                    label = VizmoTab.SHORTS.label,
+                    selected = activeTab == VizmoTab.SHORTS,
+                    selectedIcon = Icons.Filled.Bolt,
+                    unselectedIcon = Icons.Outlined.Bolt,
+                    onClick = { onTabSelected(VizmoTab.SHORTS) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .testTag("nav_shorts")
+                )
+
+                // 3. Create / Upload (Prominent central floating orange '+' button)
+                Box(
+                    modifier = Modifier
+                        .weight(0.85f)
+                        .fillMaxHeight()
+                        .minimumInteractiveComponentSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = ripple(bounded = false, radius = 28.dp),
+                            onClick = { onTabSelected(VizmoTab.CREATE) }
+                        )
+                        .testTag("nav_create"),
+                    contentAlignment = Alignment.Center
+                ) {
                 Box(
                     modifier = Modifier
                         .size(44.dp)
@@ -153,7 +166,12 @@ fun VizmoBottomBar(
             }
 
             // 4. Subscriptions
-            Box(modifier = Modifier.weight(1.2f), contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .weight(1.2f)
+                    .fillMaxHeight(),
+                contentAlignment = Alignment.Center
+            ) {
                 BottomNavTabItem(
                     label = VizmoTab.SUBSCRIPTIONS.label,
                     selected = activeTab == VizmoTab.SUBSCRIPTIONS,
@@ -162,6 +180,7 @@ fun VizmoBottomBar(
                     onClick = { onTabSelected(VizmoTab.SUBSCRIPTIONS) },
                     modifier = Modifier
                         .fillMaxWidth()
+                        .fillMaxHeight()
                         .testTag("nav_subscriptions")
                 )
                 if (hasSubscriptionUpdates && activeTab != VizmoTab.SUBSCRIPTIONS) {
@@ -181,6 +200,7 @@ fun VizmoBottomBar(
             Column(
                 modifier = Modifier
                     .weight(0.8f)
+                    .fillMaxHeight()
                     .minimumInteractiveComponentSize()
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -238,6 +258,7 @@ fun VizmoBottomBar(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+                }
             }
         }
     }
@@ -251,14 +272,21 @@ fun VizmoNavigationRail(
     onTabSelected: (VizmoTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Row(
+    Surface(
         modifier = modifier
             .fillMaxHeight()
-            .background(VizmoBackground)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .testTag("vizmo_navigation_rail")
+            .zIndex(50f)
+            .clipToBounds(),
+        color = VizmoBackground,
+        shadowElevation = 4.dp
     ) {
+        Row(
+            modifier = Modifier
+                .fillMaxHeight()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .testTag("vizmo_navigation_rail")
+        ) {
         Column(
             modifier = Modifier
                 .width(84.dp)
@@ -409,6 +437,7 @@ fun VizmoNavigationRail(
             }
         }
         VerticalDivider(thickness = 0.5.dp, color = VizmoDivider)
+        }
     }
 }
 

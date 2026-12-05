@@ -35,6 +35,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -43,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -59,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.example.R
 import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.VizmoBackground
@@ -89,15 +92,22 @@ fun VizmoTopBar(
         }
     }
 
-    Box(
+    Surface(
         modifier = modifier
             .fillMaxWidth()
-            .background(VizmoBackground)
-            .statusBarsPadding()
-            .height(56.dp)
-            .padding(horizontal = 12.dp),
-        contentAlignment = Alignment.Center
+            .zIndex(50f)
+            .clipToBounds(),
+        color = VizmoBackground,
+        shadowElevation = 2.dp
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .height(56.dp)
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
         AnimatedContent(
             targetState = isSearchActive,
             label = "TopBarSearchTransition",
@@ -307,6 +317,7 @@ fun VizmoTopBar(
             color = VizmoDivider,
             modifier = Modifier.align(Alignment.BottomCenter)
         )
+        }
     }
 }
 
