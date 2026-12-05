@@ -25,6 +25,7 @@ import com.example.data.FirestorePayoutSettings
 import com.example.data.FirestorePhotoPost
 import com.example.data.FirestorePostComment
 import com.example.data.FirestoreRevenueLedgerEntry
+import com.example.data.FirestoreSupportTicket
 import com.example.data.FirestoreUserCreator
 import com.example.data.FirestoreUserLibrary
 import com.example.data.FirestoreUserNotification
@@ -38,6 +39,7 @@ import com.example.data.MonetizationSetupFormInput
 import com.example.data.PersistedUserState
 import com.example.data.PhotoPostStorageUploader
 import com.example.data.RevenueBeneficiary
+import com.example.data.SupportScreenshotStorageUploader
 import com.example.data.VideoRankingEngine
 import com.example.data.VizmoAdFormat
 import com.example.data.VizmoAdSurface
@@ -67,8 +69,12 @@ import com.example.data.model.NotificationItem
 import com.example.data.model.PayoutRecord
 import com.example.data.model.PlatformFundingBankConfig
 import com.example.data.model.RevenueLedgerRecord
+import com.example.data.model.SUPPORT_DESCRIPTION_MAX_CHARS
 import com.example.data.model.ShortItem
 import com.example.data.model.SubscriptionFilter
+import com.example.data.model.SupportIssueCategory
+import com.example.data.model.SupportTicket
+import com.example.data.model.SupportTicketStatus
 import com.example.data.model.UploadContentCategory
 import com.example.data.model.UserProfile
 import com.example.data.model.VideoCategory
@@ -78,6 +84,7 @@ import com.example.data.model.VideoItem
 import com.example.data.model.VirtualGiftOption
 import com.example.data.model.VizmoTab
 import com.example.data.model.buildCreatorTimeline
+import com.example.data.model.buildSupportDeviceInfo
 import com.example.data.model.formatRelativeUploadTime
 import com.example.notifications.VizmoNotificationHelper
 import com.example.ui.components.ActiveLiveBroadcastSession
@@ -200,7 +207,8 @@ private data class FirestoreSnapshotBundle(
     val sentBrandCollabsResult: Result<List<FirestoreBrandCollab>> = Result.success(emptyList()),
     val publicPostsResult: Result<List<FirestorePhotoPost>> = Result.success(emptyList()),
     val creatorPostsResult: Result<List<FirestorePhotoPost>> = Result.success(emptyList()),
-    val activePostCommentsResult: Result<List<FirestorePostComment>> = Result.success(emptyList())
+    val activePostCommentsResult: Result<List<FirestorePostComment>> = Result.success(emptyList()),
+    val supportTicketsResult: Result<List<FirestoreSupportTicket>> = Result.success(emptyList())
 )
 
 private data class CreatorSupportSnapshot(
@@ -212,7 +220,8 @@ private data class CreatorSupportSnapshot(
     val sentBrandCollabsResult: Result<List<FirestoreBrandCollab>>,
     val publicPostsResult: Result<List<FirestorePhotoPost>> = Result.success(emptyList()),
     val creatorPostsResult: Result<List<FirestorePhotoPost>> = Result.success(emptyList()),
-    val activePostCommentsResult: Result<List<FirestorePostComment>> = Result.success(emptyList())
+    val activePostCommentsResult: Result<List<FirestorePostComment>> = Result.success(emptyList()),
+    val supportTicketsResult: Result<List<FirestoreSupportTicket>> = Result.success(emptyList())
 )
 
 data class VizmoUiState(
@@ -298,10 +307,18 @@ data class VizmoUiState(
     val isPublishingPost: Boolean = false,
     val postUploadProgress: Float = 0f,
     val postUploadStatusMessage: String? = null,
+    val supportTickets: List<SupportTicket> = emptyList(),
+    val isSupportSheetOpen: Boolean = false,
+    val isSubmittingSupportTicket: Boolean = false,
+    val supportUploadProgress: Float = 0f,
+    val supportUploadStatusMessage: String? = null,
     val snackbarMessage: String? = null
 ) {
     val unreadNotificationsCount: Int
         get() = notifications.count { it.isUnread }
+
+    val openSupportTicketsCount: Int
+        get() = supportTickets.count { it.status != SupportTicketStatus.RESOLVED }
 
     val activeVideo: VideoItem?
         get() = videos.firstOrNull { it.id == activeVideoId }
@@ -665,6 +682,11 @@ private data class TransientUiState(
     val isPublishingPost: Boolean = false,
     val postUploadProgress: Float = 0f,
     val postUploadStatusMessage: String? = null,
+    val isSupportSheetOpen: Boolean = false,
+    val isSubmittingSupportTicket: Boolean = false,
+    val supportUploadProgress: Float = 0f,
+    val supportUploadStatusMessage: String? = null,
+    val localSupportTickets: List<SupportTicket> = emptyList(),
     val snackbarMessage: String? = null
 )
 
@@ -827,9 +849,10 @@ class VizmoViewModel(
         }
         val brandAndCommunityFlow = combine(
             brandCollabsPairFlow,
-            communityPostsTripleFlow
-        ) { brandCollabsPair, postsTriple ->
-            brandCollabsPair to postsTriple
+            communityPostsTripleFlow,
+            firestoreRepository.observeUserSupportTickets(currentUserId)
+        ) { brandCollabsPair, postsTriple, supportTicketsRes ->
+            Triple(brandCollabsPair, postsTriple, supportTicketsRes)
         }
         val creatorSupportFlow = combine(
             activeLiveCheersFlow,
@@ -840,6 +863,7 @@ class VizmoViewModel(
         ) { cheersRes, membershipsRes, fundingBankRes, boostReqsRes, brandAndPosts ->
             val brandCollabsPair = brandAndPosts.first
             val postsTriple = brandAndPosts.second
+            val supportTicketsRes = brandAndPosts.third
             CreatorSupportSnapshot(
                 activeLiveCheersResult = cheersRes,
                 userMembershipsResult = membershipsRes,
@@ -849,7 +873,8 @@ class VizmoViewModel(
                 sentBrandCollabsResult = brandCollabsPair.second,
                 publicPostsResult = postsTriple.first,
                 creatorPostsResult = postsTriple.second,
-                activePostCommentsResult = postsTriple.third
+                activePostCommentsResult = postsTriple.third,
+                supportTicketsResult = supportTicketsRes
             )
         }
         val commentsPairFlow = combine(
@@ -898,7 +923,8 @@ class VizmoViewModel(
                 sentBrandCollabsResult = supportSnap.sentBrandCollabsResult,
                 publicPostsResult = supportSnap.publicPostsResult,
                 creatorPostsResult = supportSnap.creatorPostsResult,
-                activePostCommentsResult = supportSnap.activePostCommentsResult
+                activePostCommentsResult = supportSnap.activePostCommentsResult,
+                supportTicketsResult = supportSnap.supportTicketsResult
             )
         }
     }
@@ -1459,6 +1485,16 @@ class VizmoViewModel(
             isPublishingPost = transient.isPublishingPost,
             postUploadProgress = transient.postUploadProgress,
             postUploadStatusMessage = transient.postUploadStatusMessage,
+            supportTickets = (
+                remote.supportTicketsResult.getOrNull().orEmpty().map { it.toSupportTicket() } +
+                    transient.localSupportTickets
+                )
+                .distinctBy { it.ticketId }
+                .sortedByDescending { it.createdAtMillis },
+            isSupportSheetOpen = transient.isSupportSheetOpen,
+            isSubmittingSupportTicket = transient.isSubmittingSupportTicket,
+            supportUploadProgress = transient.supportUploadProgress,
+            supportUploadStatusMessage = transient.supportUploadStatusMessage,
             snackbarMessage = transient.snackbarMessage
         )
     }.catch { error ->
@@ -3142,11 +3178,12 @@ class VizmoViewModel(
         val cleanTitle = updatedTitle.trim().take(200).ifBlank { "Untitled Vizmo Video" }
         val cleanDesc = updatedDescription.trim().take(2000)
         val cleanAppeal = appealNote.trim().take(500).takeIf { it.isNotBlank() }
-        val cleanTags = updatedTags
-            .map { VizmoSearchHelper.normalizeUnicode(it.removePrefix("#")).take(VizmoSearchHelper.MAX_KEYWORD_LENGTH) }
-            .filter { it.isNotBlank() && !containsExternalLink(it) }
-            .distinct()
-            .take(VizmoSearchHelper.MAX_FIRESTORE_KEYWORDS)
+        val cleanTags = VizmoSearchHelper.sanitizeTagsWithinCharLimit(
+            rawTags = updatedTags,
+            maxTotalChars = VizmoSearchHelper.MAX_KEYWORDS_TOTAL_CHARS,
+            normalizeForStorage = true,
+            isDisallowed = ::containsExternalLink
+        )
 
         transientState.update { it.copy(isSubmittingMediaCorrection = true) }
 
@@ -3362,11 +3399,12 @@ class VizmoViewModel(
             return
         }
         val cleanDesc = updatedDescription.trim().take(2000)
-        val cleanTags = updatedTags
-            .map { VizmoSearchHelper.normalizeUnicode(it.removePrefix("#")).take(VizmoSearchHelper.MAX_KEYWORD_LENGTH) }
-            .filter { it.isNotBlank() && !containsExternalLink(it) }
-            .distinct()
-            .take(VizmoSearchHelper.MAX_FIRESTORE_KEYWORDS)
+        val cleanTags = VizmoSearchHelper.sanitizeTagsWithinCharLimit(
+            rawTags = updatedTags,
+            maxTotalChars = VizmoSearchHelper.MAX_KEYWORDS_TOTAL_CHARS,
+            normalizeForStorage = true,
+            isDisallowed = ::containsExternalLink
+        )
 
         val existingVideo = snapshot.videos.firstOrNull { it.id == mediaId }
         val existingShort = snapshot.shorts.firstOrNull { it.id == mediaId }
@@ -4731,6 +4769,181 @@ class VizmoViewModel(
         transientState.update { it.copy(isNotificationsSheetOpen = false) }
     }
 
+    fun openSupportSheet() {
+        transientState.update { it.copy(isSupportSheetOpen = true) }
+    }
+
+    fun closeSupportSheet() {
+        transientState.update {
+            it.copy(
+                isSupportSheetOpen = false,
+                supportUploadProgress = 0f,
+                supportUploadStatusMessage = null
+            )
+        }
+    }
+
+    fun submitSupportTicket(
+        category: SupportIssueCategory,
+        description: String,
+        screenshotUri: Uri?,
+        onSuccessReset: () -> Unit = {}
+    ) {
+        val cleanDescription = description.trim().take(SUPPORT_DESCRIPTION_MAX_CHARS)
+        if (cleanDescription.isEmpty()) {
+            showMessage("Please describe your problem before submitting.")
+            return
+        }
+        if (transientState.value.isSubmittingSupportTicket) return
+
+        val profile = uiState.value.userProfile
+        val uid = currentUserId.ifBlank { profile.uid }.ifBlank { "guest_creator" }
+        val ticketId = "ticket_${java.util.UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val deviceInfo = buildSupportDeviceInfo()
+        val nowMillis = System.currentTimeMillis()
+
+        transientState.update {
+            it.copy(
+                isSubmittingSupportTicket = true,
+                supportUploadProgress = 0.1f,
+                supportUploadStatusMessage = if (screenshotUri != null) {
+                    "Optimizing screenshot (max 720px · <200KB)..."
+                } else {
+                    "Sending report to Vizmo Support..."
+                }
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                var uploadedUrl = ""
+                var uploadedStoragePath: String? = null
+
+                if (screenshotUri != null) {
+                    val ctx = appContext
+                    if (ctx != null) {
+                        val uploadRes = SupportScreenshotStorageUploader.uploadSupportScreenshot(
+                            context = ctx,
+                            userId = uid,
+                            ticketId = ticketId,
+                            sourceUri = screenshotUri,
+                            onProgress = { progress ->
+                                transientState.update { state ->
+                                    state.copy(
+                                        supportUploadProgress = (progress * 0.8f).coerceIn(0.12f, 0.82f),
+                                        supportUploadStatusMessage = if (progress < 0.35f) {
+                                            "Compressing screenshot (<200KB)..."
+                                        } else {
+                                            "Uploading screenshot to support..."
+                                        }
+                                    )
+                                }
+                            }
+                        )
+                        uploadRes.onSuccess { asset ->
+                            uploadedUrl = asset.screenshotUrl
+                            uploadedStoragePath = asset.storagePath
+                        }.onFailure { err ->
+                            transientState.update {
+                                it.copy(
+                                    isSubmittingSupportTicket = false,
+                                    supportUploadProgress = 0f,
+                                    supportUploadStatusMessage = null,
+                                    snackbarMessage = err.message ?: "Failed to attach screenshot. Please retry."
+                                )
+                            }
+                            return@launch
+                        }
+                    }
+                }
+
+                transientState.update {
+                    it.copy(
+                        supportUploadProgress = 0.9f,
+                        supportUploadStatusMessage = "Saving ticket to Vizmo Support..."
+                    )
+                }
+
+                val cleanHandle = profile.handle.trim().let {
+                    if (it.isBlank()) "@vizmo" else if (it.startsWith("@")) it else "@$it"
+                }
+                val firestoreTicket = FirestoreSupportTicket(
+                    ticketId = ticketId,
+                    userId = uid,
+                    userName = profile.name.ifBlank { "Vizmo Creator" },
+                    userHandle = cleanHandle,
+                    userEmail = currentUserEmail.ifBlank { profile.email },
+                    category = category.label,
+                    description = cleanDescription,
+                    screenshotUrl = uploadedUrl,
+                    storagePath = uploadedStoragePath,
+                    deviceInfo = deviceInfo,
+                    status = SupportTicketStatus.OPEN.firestoreValue,
+                    adminReply = ""
+                )
+
+                val localTicket = SupportTicket(
+                    ticketId = ticketId,
+                    userId = uid,
+                    userName = firestoreTicket.userName,
+                    userHandle = firestoreTicket.userHandle,
+                    userEmail = firestoreTicket.userEmail,
+                    category = category,
+                    description = cleanDescription,
+                    screenshotUrl = uploadedUrl,
+                    storagePath = uploadedStoragePath,
+                    deviceInfo = deviceInfo,
+                    status = SupportTicketStatus.OPEN,
+                    adminReply = "",
+                    createdAtMillis = nowMillis,
+                    updatedAtMillis = nowMillis
+                )
+
+                val saveResult = if (currentUserId.isNotBlank()) {
+                    firestoreRepository.createSupportTicket(firestoreTicket)
+                } else {
+                    Result.success(Unit)
+                }
+
+                if (saveResult.isSuccess) {
+                    transientState.update { state ->
+                        state.copy(
+                            isSubmittingSupportTicket = false,
+                            supportUploadProgress = 0f,
+                            supportUploadStatusMessage = null,
+                            localSupportTickets = (listOf(localTicket) + state.localSupportTickets)
+                                .distinctBy { it.ticketId },
+                            snackbarMessage = "Support ticket sent! Track Vizmo team replies below."
+                        )
+                    }
+                    onSuccessReset()
+                } else {
+                    val errMsg = saveResult.exceptionOrNull()?.localizedMessage
+                        ?: "Could not submit support ticket. Please check your connection."
+                    transientState.update {
+                        it.copy(
+                            isSubmittingSupportTicket = false,
+                            supportUploadProgress = 0f,
+                            supportUploadStatusMessage = null,
+                            snackbarMessage = errMsg
+                        )
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                transientState.update {
+                    it.copy(
+                        isSubmittingSupportTicket = false,
+                        supportUploadProgress = 0f,
+                        supportUploadStatusMessage = null,
+                        snackbarMessage = e.localizedMessage ?: "Failed to submit support ticket."
+                    )
+                }
+            }
+        }
+    }
+
     fun markNotificationRead(notificationId: String) {
         if (notificationId.isBlank()) return
         transientState.update { state ->
@@ -5051,11 +5264,12 @@ class VizmoViewModel(
         val videoUrl = directUriString ?: fallbackUrl
         val resolvedCategory = if (isLive) VideoCategory.LIVE else uploadCategory.feedCategory
 
-        val cleanTags = tags
-            .map { VizmoSearchHelper.normalizeUnicode(it.removePrefix("#")).take(VizmoSearchHelper.MAX_KEYWORD_LENGTH) }
-            .filter { it.isNotBlank() && !containsExternalLink(it) }
-            .distinct()
-            .take(VizmoSearchHelper.MAX_FIRESTORE_KEYWORDS)
+        val cleanTags = VizmoSearchHelper.sanitizeTagsWithinCharLimit(
+            rawTags = tags,
+            maxTotalChars = VizmoSearchHelper.MAX_KEYWORDS_TOTAL_CHARS,
+            normalizeForStorage = true,
+            isDisallowed = ::containsExternalLink
+        )
         val titleLower = VizmoSearchHelper.normalizeUnicode(cleanTitle).take(200)
 
         val newVideo = VideoItem(
@@ -6352,11 +6566,12 @@ class VizmoViewModel(
         val docId = "short_user_$nowMillis"
         val resolvedDuration = durationLabel?.trim()?.take(24)?.takeIf { it.isNotBlank() } ?: "0:45"
 
-        val cleanTags = tags
-            .map { VizmoSearchHelper.normalizeUnicode(it.removePrefix("#")).take(VizmoSearchHelper.MAX_KEYWORD_LENGTH) }
-            .filter { it.isNotBlank() && !containsExternalLink(it) }
-            .distinct()
-            .take(VizmoSearchHelper.MAX_FIRESTORE_KEYWORDS)
+        val cleanTags = VizmoSearchHelper.sanitizeTagsWithinCharLimit(
+            rawTags = tags,
+            maxTotalChars = VizmoSearchHelper.MAX_KEYWORDS_TOTAL_CHARS,
+            normalizeForStorage = true,
+            isDisallowed = ::containsExternalLink
+        )
         val titleLower = VizmoSearchHelper.normalizeUnicode(cleanTitle).take(200)
 
         val newShort = ShortItem(

@@ -265,15 +265,17 @@ fun CreateContentBottomSheet(
     }
 
     val commitTagInput: () -> Unit = {
-        val parsed = tagInput.split(",", "\n")
-            .map { it.trim().removePrefix("#").take(60) }
+        val parsed = tagInput.split(',', '\n', '\r')
+            .map { it.trim().removePrefix("#").trim() }
             .filter { it.isNotBlank() }
         if (parsed.any { containsDisallowedUrl(it) }) {
             validationError = "External URLs cannot be added as keywords."
         } else if (parsed.isNotEmpty()) {
-            addedTags = (addedTags + parsed)
-                .distinctBy { com.example.data.VizmoSearchHelper.normalizeUnicode(it) }
-                .take(40)
+            addedTags = com.example.data.VizmoSearchHelper.mergeTagsWithPendingInput(
+                addedTags = addedTags,
+                pendingInput = tagInput,
+                isDisallowed = ::containsDisallowedUrl
+            )
             tagInput = ""
             validationError = null
         }
@@ -715,129 +717,34 @@ fun CreateContentBottomSheet(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // 6. Dedicated Tags & Keywords Input Field (English & Bengali / Unicode)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Search Keywords / Tags (সার্চ কিওয়ার্ড) (${addedTags.size}/40)",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = VizmoTextSecondary
-                        )
-                        Text(
-                            text = "Ranks in English & বাংলা search",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = VizmoOrange
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = tagInput,
-                            onValueChange = { incoming ->
-                                if (incoming.contains(',')) {
-                                    val segments = incoming.split(',')
-                                    val complete = segments.dropLast(1)
-                                        .map { it.trim().removePrefix("#").take(60) }
-                                        .filter { it.isNotBlank() }
-                                    if (complete.any { containsDisallowedUrl(it) }) {
-                                        validationError = "External URLs cannot be added as keywords."
-                                    } else if (complete.isNotEmpty()) {
-                                        addedTags = (addedTags + complete)
-                                            .distinctBy { com.example.data.VizmoSearchHelper.normalizeUnicode(it) }
-                                            .take(40)
-                                    }
-                                    tagInput = segments.last().take(60)
-                                } else {
-                                    tagInput = incoming.take(60)
-                                }
-                            },
-                            label = { Text("Add keywords / tags (comma separated)") },
-                            placeholder = { Text("e.g. chicken biryani, চিকেন বিরিয়ানি, recipe") },
-                            singleLine = true,
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Filled.Tag,
-                                    contentDescription = "Search keywords and tags",
-                                    tint = VizmoOrange
-                                )
-                            },
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                            keyboardActions = KeyboardActions(onDone = { commitTagInput() }),
-                            colors = fieldColors,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("upload_tags_input")
-                        )
-
-                        Box(
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    if (tagInput.isNotBlank()) VizmoOrange else VizmoChipSurface
-                                )
-                                .clickable(enabled = tagInput.isNotBlank()) { commitTagInput() }
-                                .padding(horizontal = 14.dp, vertical = 12.dp)
-                                .testTag("add_tag_button"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Add,
-                                contentDescription = "Add tag",
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp)
+                    // 6. Dedicated Tags & Keywords Input Field (English & Bengali / Unicode, 500-char limit)
+                    SearchKeywordsChipEditor(
+                        addedTags = addedTags,
+                        tagInput = tagInput,
+                        onTagInputChange = { incoming ->
+                            val update = processKeywordInputChange(
+                                currentTags = addedTags,
+                                incoming = incoming,
+                                isDisallowed = ::containsDisallowedUrl
                             )
-                        }
-                    }
-
-                    if (addedTags.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            addedTags.forEach { tag ->
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(VizmoOrange.copy(alpha = 0.16f))
-                                        .border(
-                                            1.dp,
-                                            VizmoOrange.copy(alpha = 0.55f),
-                                            RoundedCornerShape(16.dp)
-                                        )
-                                        .clickable {
-                                            addedTags = addedTags.filterNot { it.equals(tag, ignoreCase = true) }
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        text = "#$tag",
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            color = VizmoTextPrimary,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Filled.Close,
-                                        contentDescription = "Remove $tag",
-                                        tint = VizmoOrange,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
+                            addedTags = update.updatedTags
+                            tagInput = update.updatedInput
+                            if (update.disallowedUrlDetected) {
+                                validationError = "External URLs cannot be added as keywords."
+                            } else if (validationError == "External URLs cannot be added as keywords.") {
+                                validationError = null
                             }
-                        }
-                    }
+                        },
+                        onCommitTag = commitTagInput,
+                        onRemoveTag = { tag ->
+                            addedTags = addedTags.filterNot { it.equals(tag, ignoreCase = true) }
+                        },
+                        enabled = !isRunningSafetyCheck,
+                        fieldColors = fieldColors,
+                        inputTestTag = "upload_tags_input",
+                        addButtonTestTag = "add_tag_button",
+                        counterTestTag = "upload_tags_char_counter"
+                    )
 
                     Spacer(modifier = Modifier.height(12.dp))
 
@@ -943,16 +850,18 @@ fun CreateContentBottomSheet(
 
                     Button(
                         onClick = {
-                            val pendingTags = tagInput.split(",", "\n")
-                                .map { it.trim().removePrefix("#").take(60) }
+                            val rawPending = tagInput.split(',', '\n', '\r')
+                                .map { it.trim().removePrefix("#").trim() }
                                 .filter { it.isNotBlank() }
-                            val finalTags = (addedTags + pendingTags)
-                                .distinctBy { com.example.data.VizmoSearchHelper.normalizeUnicode(it) }
-                                .take(40)
+                            val finalTags = com.example.data.VizmoSearchHelper.mergeTagsWithPendingInput(
+                                addedTags = addedTags,
+                                pendingInput = tagInput
+                            )
 
                             val hasUrl = containsDisallowedUrl(title) ||
                                 containsDisallowedUrl(description) ||
                                 containsDisallowedUrl(locationTag) ||
+                                rawPending.any { containsDisallowedUrl(it) } ||
                                 finalTags.any { containsDisallowedUrl(it) }
 
                             val pickedCategory = selectedCategory

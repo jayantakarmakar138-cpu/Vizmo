@@ -848,10 +848,11 @@ class VizmoFirestoreRepository(private val appContext: Context) {
         val cleanId = sanitizeId(videoId)
         if (cleanId.isBlank()) return Result.failure(IllegalArgumentException("Invalid video ID"))
         val path = "videos/$cleanId"
-        val cleanTags = tags.map { VizmoSearchHelper.normalizeUnicode(it.removePrefix("#")).take(VizmoSearchHelper.MAX_KEYWORD_LENGTH) }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .take(VizmoSearchHelper.MAX_FIRESTORE_KEYWORDS)
+        val cleanTags = VizmoSearchHelper.sanitizeTagsWithinCharLimit(
+            rawTags = tags,
+            maxTotalChars = VizmoSearchHelper.MAX_KEYWORDS_TOTAL_CHARS,
+            normalizeForStorage = true
+        )
         val cleanKeywords = keywords.map { VizmoSearchHelper.normalizeUnicode(it).take(VizmoSearchHelper.MAX_KEYWORD_LENGTH) }
             .filter { it.isNotBlank() }
             .distinct()
@@ -946,10 +947,11 @@ class VizmoFirestoreRepository(private val appContext: Context) {
         val cleanId = sanitizeId(videoId)
         if (cleanId.isBlank()) return Result.failure(IllegalArgumentException("Invalid video ID"))
         val path = "videos/$cleanId"
-        val cleanTags = tags.map { VizmoSearchHelper.normalizeUnicode(it.removePrefix("#")).take(VizmoSearchHelper.MAX_KEYWORD_LENGTH) }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .take(VizmoSearchHelper.MAX_FIRESTORE_KEYWORDS)
+        val cleanTags = VizmoSearchHelper.sanitizeTagsWithinCharLimit(
+            rawTags = tags,
+            maxTotalChars = VizmoSearchHelper.MAX_KEYWORDS_TOTAL_CHARS,
+            normalizeForStorage = true
+        )
         val cleanKeywords = keywords.map { VizmoSearchHelper.normalizeUnicode(it).take(VizmoSearchHelper.MAX_KEYWORD_LENGTH) }
             .filter { it.isNotBlank() }
             .distinct()
@@ -3524,6 +3526,63 @@ class VizmoFirestoreRepository(private val appContext: Context) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeUserSupportTickets(uid: String): Flow<Result<List<FirestoreSupportTicket>>> {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) {
+            return kotlinx.coroutines.flow.flowOf(Result.success(emptyList()))
+        }
+        val path = VizmoFirestoreCollections.SUPPORT_TICKETS
+        return db.collection(VizmoFirestoreCollections.SUPPORT_TICKETS)
+            .whereEqualTo("userId", cleanUid)
+            .limit(50)
+            .snapshots(MetadataChanges.EXCLUDE)
+            .map { snapshot ->
+                val tickets = snapshot.documents.mapNotNull { doc ->
+                    runCatching {
+                        doc.toObject(
+                            FirestoreSupportTicket::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    }.getOrNull()
+                }.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                Result.success(tickets)
+            }
+            .catch { error ->
+                if (error is CancellationException) throw error
+                handleFirestoreError(error, OperationType.LIST, path)
+                emit(Result.failure(error))
+            }
+    }
+
+    suspend fun createSupportTicket(ticket: FirestoreSupportTicket): Result<Unit> {
+        val cleanUid = ticket.userId.trim()
+        if (cleanUid.isBlank()) {
+            return Result.failure(IllegalStateException("Sign in to submit a support ticket"))
+        }
+        val cleanTicketId = sanitizeId(
+            ticket.ticketId.ifBlank { "ticket_${UUID.randomUUID().toString().replace("-", "").take(16)}" }
+        )
+        val path = "${VizmoFirestoreCollections.SUPPORT_TICKETS}/$cleanTicketId"
+        val normalized = ticket.copy(
+            ticketId = cleanTicketId,
+            userId = cleanUid,
+            status = com.example.data.model.SupportTicketStatus.OPEN.firestoreValue,
+            adminReply = ""
+        )
+        return try {
+            db.collection(VizmoFirestoreCollections.SUPPORT_TICKETS)
+                .document(cleanTicketId)
+                .set(normalized.toCreateMap())
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
             Result.failure(e)
         }
     }

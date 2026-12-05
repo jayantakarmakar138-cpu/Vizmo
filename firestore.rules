@@ -33,6 +33,16 @@ service cloud.firestore {
       );
     }
 
+    function isSupportStaff() {
+      return isSignedIn() && (
+        isMasterAdmin() ||
+        request.auth.token.get('support_staff', false) == true ||
+        request.auth.token.get('role', '') == 'support_staff' ||
+        request.auth.token.get('role', '') == 'support' ||
+        exists(/databases/$(database)/documents/support_staff/$(request.auth.uid))
+      );
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -43,6 +53,10 @@ service cloud.firestore {
 
     function isValidBoundedStringList(arr, maxLen) {
       return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isValidBoundedTagList(arr, maxLen, maxTotalChars) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string) && arr.join(',').size() <= maxTotalChars;
     }
 
     function isNonNegNumber(v) {
@@ -241,10 +255,10 @@ service cloud.firestore {
              (!('uploadCategory' in data) || (data.uploadCategory is string && data.uploadCategory.size() <= 60)) &&
              (!('originalFileName' in data) || (data.originalFileName is string && data.originalFileName.size() <= 160)) &&
              (!('originalUpload' in data) || (data.originalUpload is bool && (!data.originalUpload || !('youtubeVideoId' in data)))) &&
-             (!('keywords' in data) || isValidBoundedStringList(data.keywords, 40)) &&
-             (!('tags' in data) || isValidBoundedStringList(data.tags, 40)) &&
+             (!('keywords' in data) || isValidBoundedStringList(data.keywords, 250)) &&
+             (!('tags' in data) || isValidBoundedTagList(data.tags, 250, 500)) &&
              (!('titleLowercase' in data) || (data.titleLowercase is string && data.titleLowercase.size() <= 200)) &&
-             (!('searchableText' in data) || (data.searchableText is string && data.searchableText.size() <= 2500)) &&
+             (!('searchableText' in data) || (data.searchableText is string && data.searchableText.size() <= 3500)) &&
              (!('videoHash' in data) || (data.videoHash is string && data.videoHash.size() <= 128)) &&
              (!('contentFingerprint' in data) || (data.contentFingerprint is string && data.contentFingerprint.size() <= 256)) &&
              (!('status' in data) || data.status in ['public', 'unlisted']) &&
@@ -568,8 +582,8 @@ service cloud.firestore {
              data.commentsCount is int && data.commentsCount >= 0 &&
              data.status in ['public', 'unlisted'] &&
              (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 500)) &&
-             (!('keywords' in data) || isValidBoundedStringList(data.keywords, 40)) &&
-             (!('searchableText' in data) || (data.searchableText is string && data.searchableText.size() <= 2500)) &&
+             (!('keywords' in data) || isValidBoundedStringList(data.keywords, 250)) &&
+             (!('searchableText' in data) || (data.searchableText is string && data.searchableText.size() <= 3500)) &&
              (!('linkedVideoId' in data) || (data.linkedVideoId is string && data.linkedVideoId.size() <= 128)) &&
              (!('linkedVideoTitle' in data) || (data.linkedVideoTitle is string && data.linkedVideoTitle.size() <= 200)) &&
              (!('linkedVideoThumbnailUrl' in data) || (data.linkedVideoThumbnailUrl is string && data.linkedVideoThumbnailUrl.size() <= 1000)) &&
@@ -600,8 +614,8 @@ service cloud.firestore {
              data.status in ['public', 'unlisted'] &&
              (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 500)) &&
              (!('imageAspectRatio' in data) || ((data.imageAspectRatio is float || data.imageAspectRatio is int) && data.imageAspectRatio >= 0.25 && data.imageAspectRatio <= 4.0)) &&
-             (!('keywords' in data) || isValidBoundedStringList(data.keywords, 40)) &&
-             (!('searchableText' in data) || (data.searchableText is string && data.searchableText.size() <= 2500)) &&
+             (!('keywords' in data) || isValidBoundedStringList(data.keywords, 250)) &&
+             (!('searchableText' in data) || (data.searchableText is string && data.searchableText.size() <= 3500)) &&
              (!('linkedVideoId' in data) || (data.linkedVideoId is string && data.linkedVideoId.size() <= 128)) &&
              (!('linkedVideoTitle' in data) || (data.linkedVideoTitle is string && data.linkedVideoTitle.size() <= 200)) &&
              (!('linkedVideoThumbnailUrl' in data) || (data.linkedVideoThumbnailUrl is string && data.linkedVideoThumbnailUrl.size() <= 1000)) &&
@@ -624,9 +638,40 @@ service cloud.firestore {
              data.likesCount is int && data.likesCount >= 0;
     }
 
+    function isValidSupportTicket(data) {
+      return data.ticketId is string && data.ticketId.size() >= 1 && data.ticketId.size() <= 128 &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80 &&
+             data.userHandle is string && data.userHandle.size() >= 1 && data.userHandle.size() <= 60 &&
+             data.userEmail is string && data.userEmail.size() <= 160 &&
+             data.category in [
+               'App Bug / Crash',
+               'Video or Short Upload Issue',
+               'Monetization & Payouts',
+               'Live Stream Issue',
+               'Account / Profile Issue',
+               'Other'
+             ] &&
+             data.description is string && data.description.size() >= 1 && data.description.size() <= 1000 &&
+             data.screenshotUrl is string && data.screenshotUrl.size() <= 1200 &&
+             (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 500)) &&
+             data.deviceInfo is string && data.deviceInfo.size() >= 1 && data.deviceInfo.size() <= 200 &&
+             data.status in ['open', 'in_progress', 'resolved'] &&
+             data.adminReply is string && data.adminReply.size() <= 2000 &&
+             (!('repliedBy' in data) || (data.repliedBy is string && data.repliedBy.size() <= 160)) &&
+             (!('repliedAt' in data) || isValidTimestamp(data.repliedAt));
+    }
+
     // Vizmo Master administrator registry
     match /admin_users/{adminUid} {
       allow get: if isSignedIn() && isValidId(adminUid) && (isOwner(adminUid) || isMasterAdmin());
+      allow list: if isMasterAdmin();
+      allow create, update, delete: if isMasterAdmin();
+    }
+
+    // Authorized Vizmo Support Staff registry (managed exclusively by Master Admin)
+    match /support_staff/{staffUid} {
+      allow get: if isSignedIn() && isValidId(staffUid) && (isOwner(staffUid) || isMasterAdmin());
       allow list: if isMasterAdmin();
       allow create, update, delete: if isMasterAdmin();
     }
@@ -2055,6 +2100,53 @@ service cloud.firestore {
           existing().userId == request.auth.uid || isMasterAdmin()
         );
       }
+    }
+
+    match /support_tickets/{ticketId} {
+      allow get: if isSignedIn() && isValidId(ticketId) && (
+        isSupportStaff() ||
+        resource == null ||
+        existing().userId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isSupportStaff() ||
+        existing().userId == request.auth.uid
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(ticketId) &&
+                       incoming().ticketId == ticketId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().status == 'open' &&
+                       incoming().adminReply == '' &&
+                       incoming().keys().hasAll([
+                         'ticketId', 'userId', 'userName', 'userHandle', 'userEmail',
+                         'category', 'description', 'screenshotUrl', 'deviceInfo',
+                         'status', 'adminReply', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'ticketId', 'userId', 'userName', 'userHandle', 'userEmail',
+                         'category', 'description', 'screenshotUrl', 'storagePath', 'deviceInfo',
+                         'status', 'adminReply', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidSupportTicket(incoming());
+
+      allow update: if isSupportStaff() &&
+                       isValidId(ticketId) &&
+                       incoming().ticketId == existing().ticketId &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'status', 'adminReply', 'repliedBy', 'repliedAt', 'updatedAt'
+                       ]) &&
+                       isValidSupportTicket(incoming());
+
+      allow delete: if isSignedIn() && isValidId(ticketId) && (
+        existing().userId == request.auth.uid || isMasterAdmin()
+      );
     }
   }
 }

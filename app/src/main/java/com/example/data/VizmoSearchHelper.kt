@@ -11,9 +11,11 @@ import java.util.Locale
  */
 object VizmoSearchHelper {
 
-    const val MAX_FIRESTORE_KEYWORDS = 40
-    const val MAX_KEYWORD_LENGTH = 60
-    const val MAX_SEARCHABLE_TEXT_LENGTH = 2500
+    const val MAX_KEYWORDS_TOTAL_CHARS = 500
+    const val MAX_FIRESTORE_TAGS = 250
+    const val MAX_FIRESTORE_KEYWORDS = 250
+    const val MAX_KEYWORD_LENGTH = 500
+    const val MAX_SEARCHABLE_TEXT_LENGTH = 3500
     const val FEED_PAGE_SIZE = 10L
 
     private val TOKEN_SPLIT_REGEX = Regex("""[\s,.;:!?|/\\()\[\]{}"'<>~`•·]+""")
@@ -23,6 +25,109 @@ object VizmoSearchHelper {
         val keywords: List<String>,
         val searchableText: String
     )
+
+    /**
+     * Returns the total character count of committed tags joined by commas (`tag1,tag2`),
+     * matching the Firestore security rule check `data.tags.join(',').size() <= 500`.
+     */
+    fun calculateTagsCharCount(tags: List<String>): Int {
+        if (tags.isEmpty()) return 0
+        var total = 0
+        tags.forEachIndexed { index, tag ->
+            if (index > 0) total += 1
+            total += tag.length
+        }
+        return total
+    }
+
+    /**
+     * Returns the live total character count across committed tags plus the current text
+     * being typed in the input box (including 1 separator character when both are non-empty).
+     */
+    fun calculateTotalKeywordChars(addedTags: List<String>, pendingInput: String): Int {
+        val committed = calculateTagsCharCount(addedTags)
+        val pending = pendingInput.length
+        return when {
+            committed == 0 -> pending
+            pending == 0 -> committed
+            else -> committed + 1 + pending
+        }
+    }
+
+    /**
+     * Returns how many additional characters can be typed into the pending input box
+     * before hitting [maxTotalChars] (default 500).
+     */
+    fun remainingKeywordInputBudget(
+        addedTags: List<String>,
+        maxTotalChars: Int = MAX_KEYWORDS_TOTAL_CHARS
+    ): Int {
+        val committed = calculateTagsCharCount(addedTags)
+        val separatorCost = if (committed > 0) 1 else 0
+        return (maxTotalChars - committed - separatorCost).coerceAtLeast(0)
+    }
+
+    /**
+     * Sanitizes, deduplicates (Unicode-aware), and enforces the 500-character total budget
+     * on a list of creator tags (preserving display casing unless [normalizeForStorage] is true).
+     */
+    fun sanitizeTagsWithinCharLimit(
+        rawTags: List<String>,
+        maxTotalChars: Int = MAX_KEYWORDS_TOTAL_CHARS,
+        maxCount: Int = MAX_FIRESTORE_TAGS,
+        normalizeForStorage: Boolean = false,
+        isDisallowed: (String) -> Boolean = { false }
+    ): List<String> {
+        val result = ArrayList<String>()
+        val seenNormalized = HashSet<String>()
+        var currentChars = 0
+
+        for (raw in rawTags) {
+            if (result.size >= maxCount) break
+            val cleanedBase = raw.trim().removePrefix("#").trim()
+            if (cleanedBase.isBlank() || isDisallowed(cleanedBase)) continue
+            val normalized = normalizeUnicode(cleanedBase)
+            if (normalized.isBlank() || isDisallowed(normalized)) continue
+            val candidate = if (normalizeForStorage) normalized else cleanedBase
+
+            val separatorCost = if (result.isEmpty()) 0 else 1
+            val remaining = maxTotalChars - currentChars - separatorCost
+            if (remaining <= 0) break
+
+            val fitted = if (candidate.length <= remaining) candidate else candidate.take(remaining).trim()
+            if (fitted.isBlank()) continue
+            val fittedNorm = normalizeUnicode(fitted)
+            if (fittedNorm.isBlank() || !seenNormalized.add(fittedNorm)) continue
+
+            result.add(fitted)
+            currentChars += separatorCost + fitted.length
+            if (currentChars >= maxTotalChars) break
+        }
+        return result
+    }
+
+    /**
+     * Merges already-added tag chips with any un-submitted text left in the input box
+     * (splitting on commas and newlines) while respecting the 500-character total limit.
+     */
+    fun mergeTagsWithPendingInput(
+        addedTags: List<String>,
+        pendingInput: String,
+        maxTotalChars: Int = MAX_KEYWORDS_TOTAL_CHARS,
+        normalizeForStorage: Boolean = false,
+        isDisallowed: (String) -> Boolean = { false }
+    ): List<String> {
+        val pendingSegments = pendingInput
+            .split(',', '\n', '\r')
+            .map { it.trim().removePrefix("#").trim() }
+            .filter { it.isNotBlank() }
+        return sanitizeTagsWithinCharLimit(
+            rawTags = addedTags + pendingSegments,
+            maxTotalChars = maxTotalChars,
+            normalizeForStorage = normalizeForStorage,
+            isDisallowed = isDisallowed
+        )
+    }
 
     /**
      * Normalizes Unicode text (NFC) and lowercases safely for any script (English, Bengali, Hindi, etc.)

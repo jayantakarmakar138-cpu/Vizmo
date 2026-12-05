@@ -311,11 +311,13 @@ data class FirestoreVideoRecord(
             ?.filter { it.isNotBlank() }
             ?.distinct()
             ?.take(VizmoSearchHelper.MAX_FIRESTORE_KEYWORDS)
-        val cleanTags = tags
-            ?.map { VizmoSearchHelper.normalizeUnicode(it.removePrefix("#")).take(VizmoSearchHelper.MAX_KEYWORD_LENGTH) }
-            ?.filter { it.isNotBlank() }
-            ?.distinct()
-            ?.take(VizmoSearchHelper.MAX_FIRESTORE_KEYWORDS)
+        val cleanTags = tags?.let { raw ->
+            VizmoSearchHelper.sanitizeTagsWithinCharLimit(
+                rawTags = raw,
+                maxTotalChars = VizmoSearchHelper.MAX_KEYWORDS_TOTAL_CHARS,
+                normalizeForStorage = true
+            )
+        }
         val safeTitle = title.take(200).ifBlank { "Untitled Vizmo Video" }
         val resolvedTitleLowercase = titleLowercase
             ?.let { VizmoSearchHelper.normalizeUnicode(it) }
@@ -646,6 +648,7 @@ object VizmoFirestoreCollections {
     const val COMMUNITY_POSTS = "community_posts"
     const val POSTS = "posts"
     const val POST_COMMENTS_SUBCOLLECTION = "comments"
+    const val SUPPORT_TICKETS = "support_tickets"
 }
 
 @Keep
@@ -1535,3 +1538,70 @@ data class FirestorePostComment(
         "updatedAt" to FieldValue.serverTimestamp()
     )
 }
+
+@Keep
+@IgnoreExtraProperties
+data class FirestoreSupportTicket(
+    @DocumentId val id: String = "",
+    val ticketId: String = "",
+    val userId: String = "",
+    val userName: String = "",
+    val userHandle: String = "",
+    val userEmail: String = "",
+    val category: String = com.example.data.model.SupportIssueCategory.OTHER.label,
+    val description: String = "",
+    val screenshotUrl: String = "",
+    val storagePath: String? = null,
+    val deviceInfo: String = "",
+    val status: String = com.example.data.model.SupportTicketStatus.OPEN.firestoreValue,
+    val adminReply: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    @Suppress("UNCHECKED_CAST")
+    fun toCreateMap(): Map<String, Any> {
+        val cleanCategory = com.example.data.model.SupportIssueCategory.fromLabel(category).label
+        val cleanHandle = userHandle.trim().let {
+            if (it.isBlank()) "@vizmo" else if (it.startsWith("@")) it else "@$it"
+        }.take(60)
+        return mapOf<String, Any?>(
+            "ticketId" to ticketId.trim().take(128),
+            "userId" to userId.trim().take(128),
+            "userName" to userName.trim().take(80).ifBlank { "Vizmo Creator" },
+            "userHandle" to cleanHandle,
+            "userEmail" to userEmail.trim().take(160),
+            "category" to cleanCategory,
+            "description" to description.trim().take(com.example.data.model.SUPPORT_DESCRIPTION_MAX_CHARS),
+            "screenshotUrl" to screenshotUrl.trim().take(1200),
+            "storagePath" to storagePath?.trim()?.take(500)?.takeIf { it.isNotBlank() },
+            "deviceInfo" to deviceInfo.trim().take(200).ifBlank { "Vizmo Android" },
+            "status" to com.example.data.model.SupportTicketStatus.OPEN.firestoreValue,
+            "adminReply" to "",
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        ).filterValues { it != null } as Map<String, Any>
+    }
+
+    fun toSupportTicket(): com.example.data.model.SupportTicket {
+        val resolvedId = ticketId.ifBlank { id }
+        val createdMs = createdAt?.toDate()?.time ?: System.currentTimeMillis()
+        val updatedMs = updatedAt?.toDate()?.time ?: createdMs
+        return com.example.data.model.SupportTicket(
+            ticketId = resolvedId,
+            userId = userId,
+            userName = userName.ifBlank { "Vizmo Creator" },
+            userHandle = userHandle.ifBlank { "@vizmo" },
+            userEmail = userEmail,
+            category = com.example.data.model.SupportIssueCategory.fromLabel(category),
+            description = description,
+            screenshotUrl = screenshotUrl,
+            storagePath = storagePath,
+            deviceInfo = deviceInfo,
+            status = com.example.data.model.SupportTicketStatus.fromValue(status),
+            adminReply = adminReply,
+            createdAtMillis = createdMs,
+            updatedAtMillis = updatedMs
+        )
+    }
+}
+

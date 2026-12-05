@@ -69,6 +69,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -80,6 +85,7 @@ import com.example.data.VizmoSearchHelper
 import com.example.data.model.CreatorMediaItem
 import com.example.ui.EditVideoSeoTarget
 import com.example.ui.FixFlaggedMediaTarget
+import com.example.ui.theme.VizmoActionOrange
 import com.example.ui.theme.VizmoChipSurface
 import com.example.ui.theme.VizmoDivider
 import com.example.ui.theme.VizmoLiveRed
@@ -512,13 +518,11 @@ fun FixFlaggedMediaBottomSheet(
     }
 
     val commitTagInput: () -> Unit = {
-        val parsed = tagInput.split(",", "\n")
-            .map { it.trim().removePrefix("#").take(60) }
-            .filter { it.isNotBlank() }
-        if (parsed.isNotEmpty()) {
-            addedTags = (addedTags + parsed)
-                .distinctBy { VizmoSearchHelper.normalizeUnicode(it) }
-                .take(40)
+        if (tagInput.isNotBlank()) {
+            addedTags = VizmoSearchHelper.mergeTagsWithPendingInput(
+                addedTags = addedTags,
+                pendingInput = tagInput
+            )
             tagInput = ""
         }
     }
@@ -769,26 +773,20 @@ fun FixFlaggedMediaBottomSheet(
                 addedTags = addedTags,
                 tagInput = tagInput,
                 onTagInputChange = { incoming ->
-                    if (incoming.contains(',')) {
-                        val segments = incoming.split(',')
-                        val complete = segments.dropLast(1)
-                            .map { it.trim().removePrefix("#").take(60) }
-                            .filter { it.isNotBlank() }
-                        if (complete.isNotEmpty()) {
-                            addedTags = (addedTags + complete)
-                                .distinctBy { VizmoSearchHelper.normalizeUnicode(it) }
-                                .take(40)
-                        }
-                        tagInput = segments.last().take(60)
-                    } else {
-                        tagInput = incoming.take(60)
-                    }
+                    val update = processKeywordInputChange(
+                        currentTags = addedTags,
+                        incoming = incoming
+                    )
+                    addedTags = update.updatedTags
+                    tagInput = update.updatedInput
                 },
                 onCommitTag = commitTagInput,
-                onRemoveTag = { tag -> addedTags = addedTags.filterNot { it == tag } },
+                onRemoveTag = { tag -> addedTags = addedTags.filterNot { it.equals(tag, ignoreCase = true) } },
                 enabled = !isSubmitting,
                 fieldColors = fieldColors,
-                inputTestTag = "fix_media_tags_input"
+                inputTestTag = "fix_media_tags_input",
+                addButtonTestTag = "fix_media_tags_input_add_button",
+                counterTestTag = "fix_media_tags_char_counter"
             )
 
             OutlinedTextField(
@@ -810,15 +808,10 @@ fun FixFlaggedMediaBottomSheet(
             // Primary Restore Action + Clean Delete Action
             Button(
                 onClick = {
-                    val finalTags = buildList {
-                        addAll(addedTags)
-                        if (tagInput.isNotBlank()) {
-                            tagInput.split(",", "\n")
-                                .map { it.trim().removePrefix("#").take(60) }
-                                .filter { it.isNotBlank() }
-                                .forEach { add(it) }
-                        }
-                    }.distinctBy { VizmoSearchHelper.normalizeUnicode(it) }.take(40)
+                    val finalTags = VizmoSearchHelper.mergeTagsWithPendingInput(
+                        addedTags = addedTags,
+                        pendingInput = tagInput
+                    )
                     onSubmitCorrection(
                         title,
                         description,
@@ -901,13 +894,11 @@ fun EditVideoSeoBottomSheet(
     var tagInput by remember(target.mediaId) { mutableStateOf("") }
 
     val commitTagInput: () -> Unit = {
-        val parsed = tagInput.split(",", "\n")
-            .map { it.trim().removePrefix("#").take(60) }
-            .filter { it.isNotBlank() }
-        if (parsed.isNotEmpty()) {
-            addedTags = (addedTags + parsed)
-                .distinctBy { VizmoSearchHelper.normalizeUnicode(it) }
-                .take(40)
+        if (tagInput.isNotBlank()) {
+            addedTags = VizmoSearchHelper.mergeTagsWithPendingInput(
+                addedTags = addedTags,
+                pendingInput = tagInput
+            )
             tagInput = ""
         }
     }
@@ -999,39 +990,28 @@ fun EditVideoSeoBottomSheet(
                 addedTags = addedTags,
                 tagInput = tagInput,
                 onTagInputChange = { incoming ->
-                    if (incoming.contains(',')) {
-                        val segments = incoming.split(',')
-                        val complete = segments.dropLast(1)
-                            .map { it.trim().removePrefix("#").take(60) }
-                            .filter { it.isNotBlank() }
-                        if (complete.isNotEmpty()) {
-                            addedTags = (addedTags + complete)
-                                .distinctBy { VizmoSearchHelper.normalizeUnicode(it) }
-                                .take(40)
-                        }
-                        tagInput = segments.last().take(60)
-                    } else {
-                        tagInput = incoming.take(60)
-                    }
+                    val update = processKeywordInputChange(
+                        currentTags = addedTags,
+                        incoming = incoming
+                    )
+                    addedTags = update.updatedTags
+                    tagInput = update.updatedInput
                 },
                 onCommitTag = commitTagInput,
-                onRemoveTag = { tag -> addedTags = addedTags.filterNot { it == tag } },
+                onRemoveTag = { tag -> addedTags = addedTags.filterNot { it.equals(tag, ignoreCase = true) } },
                 enabled = !isSaving,
                 fieldColors = fieldColors,
-                inputTestTag = "edit_seo_tags_input"
+                inputTestTag = "edit_seo_tags_input",
+                addButtonTestTag = "edit_seo_tags_input_add_button",
+                counterTestTag = "edit_seo_tags_char_counter"
             )
 
             Button(
                 onClick = {
-                    val finalTags = buildList {
-                        addAll(addedTags)
-                        if (tagInput.isNotBlank()) {
-                            tagInput.split(",", "\n")
-                                .map { it.trim().removePrefix("#").take(60) }
-                                .filter { it.isNotBlank() }
-                                .forEach { add(it) }
-                        }
-                    }.distinctBy { VizmoSearchHelper.normalizeUnicode(it) }.take(40)
+                    val finalTags = VizmoSearchHelper.mergeTagsWithPendingInput(
+                        addedTags = addedTags,
+                        pendingInput = tagInput
+                    )
                     onSave(title, description, finalTags)
                 },
                 enabled = !isSaving && title.isNotBlank(),
@@ -1066,9 +1046,61 @@ fun EditVideoSeoBottomSheet(
     }
 }
 
+internal data class KeywordInputUpdateResult(
+    val updatedTags: List<String>,
+    val updatedInput: String,
+    val disallowedUrlDetected: Boolean = false
+)
+
+internal fun processKeywordInputChange(
+    currentTags: List<String>,
+    incoming: String,
+    isDisallowed: (String) -> Boolean = { false }
+): KeywordInputUpdateResult {
+    if (incoming.contains(',') || incoming.contains('\n') || incoming.contains('\r')) {
+        val segments = incoming.split(',', '\n', '\r')
+        val completeSegments = segments.dropLast(1)
+            .map { it.trim().removePrefix("#").trim() }
+            .filter { it.isNotBlank() }
+
+        if (completeSegments.any { isDisallowed(it) }) {
+            val remaining = VizmoSearchHelper.remainingKeywordInputBudget(currentTags)
+            return KeywordInputUpdateResult(
+                updatedTags = currentTags,
+                updatedInput = segments.last().trimStart().take(remaining),
+                disallowedUrlDetected = true
+            )
+        }
+
+        val updatedTags = if (completeSegments.isNotEmpty()) {
+            VizmoSearchHelper.sanitizeTagsWithinCharLimit(
+                rawTags = currentTags + completeSegments,
+                maxTotalChars = VizmoSearchHelper.MAX_KEYWORDS_TOTAL_CHARS,
+                isDisallowed = isDisallowed
+            )
+        } else {
+            currentTags
+        }
+        val remainingAfter = VizmoSearchHelper.remainingKeywordInputBudget(updatedTags)
+        val trailing = segments.last().trimStart().take(remainingAfter)
+        return KeywordInputUpdateResult(
+            updatedTags = updatedTags,
+            updatedInput = trailing,
+            disallowedUrlDetected = false
+        )
+    }
+
+    val remaining = VizmoSearchHelper.remainingKeywordInputBudget(currentTags)
+    return KeywordInputUpdateResult(
+        updatedTags = currentTags,
+        updatedInput = incoming.take(remaining),
+        disallowedUrlDetected = false
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SearchKeywordsChipEditor(
+internal fun SearchKeywordsChipEditor(
     addedTags: List<String>,
     tagInput: String,
     onTagInputChange: (String) -> Unit,
@@ -1076,24 +1108,65 @@ private fun SearchKeywordsChipEditor(
     onRemoveTag: (String) -> Unit,
     enabled: Boolean,
     fieldColors: androidx.compose.material3.TextFieldColors,
-    inputTestTag: String
+    inputTestTag: String,
+    addButtonTestTag: String = "${inputTestTag}_add_button",
+    counterTestTag: String = "${inputTestTag}_char_counter",
+    modifier: Modifier = Modifier
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
+    val maxChars = VizmoSearchHelper.MAX_KEYWORDS_TOTAL_CHARS
+    val totalChars = VizmoSearchHelper.calculateTotalKeywordChars(addedTags, tagInput).coerceAtMost(maxChars)
+    val isAtLimit = totalChars >= maxChars
+    val canCommitInput = enabled && tagInput.trim().removePrefix("#").isNotBlank()
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Vertically stacked header: Title + 0/500 counter on top row, subtitle cleanly below
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Search Keywords / Tags (সার্চ কিওয়ার্ড)",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = VizmoTextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                )
+                Text(
+                    text = "$totalChars/$maxChars",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = when {
+                        isAtLimit -> VizmoLiveRed
+                        totalChars >= 450 -> VizmoActionOrange
+                        else -> VizmoTextSecondary
+                    },
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.testTag(counterTestTag)
+                )
+            }
             Text(
-                text = "Search Keywords / Tags (সার্চ কিওয়ার্ড) (${addedTags.size}/40)",
-                style = MaterialTheme.typography.labelLarge,
-                color = VizmoTextSecondary
-            )
-            Text(
-                text = "Top search rank",
-                style = MaterialTheme.typography.labelSmall,
-                color = VizmoOrange,
-                fontWeight = FontWeight.SemiBold
+                text = "Ranks in English & বাংলা search",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Medium
+                ),
+                color = VizmoActionOrange,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
@@ -1105,15 +1178,15 @@ private fun SearchKeywordsChipEditor(
             OutlinedTextField(
                 value = tagInput,
                 onValueChange = onTagInputChange,
-                label = { Text("Add keywords (comma separated)") },
-                placeholder = { Text("e.g. chicken biryani, চিকেন বিরিয়ানি, vlog") },
+                label = { Text("Add keywords / tags (comma separated)") },
+                placeholder = { Text("e.g. chicken biryani, চিকেন বিরিয়ানি, recipe") },
                 singleLine = true,
                 enabled = enabled,
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Filled.Tag,
-                        contentDescription = "Search keywords",
-                        tint = VizmoOrange
+                        contentDescription = "Search keywords and tags",
+                        tint = VizmoActionOrange
                     )
                 },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -1121,56 +1194,80 @@ private fun SearchKeywordsChipEditor(
                 colors = fieldColors,
                 modifier = Modifier
                     .weight(1f)
+                    .onPreviewKeyEvent { keyEvent ->
+                        if (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) {
+                            if (keyEvent.type == KeyEventType.KeyUp && canCommitInput) {
+                                onCommitTag()
+                                true
+                            } else {
+                                canCommitInput
+                            }
+                        } else {
+                            false
+                        }
+                    }
                     .testTag(inputTestTag)
             )
 
             Box(
                 modifier = Modifier
-                    .minimumInteractiveComponentSize()
+                    .padding(top = 6.dp)
+                    .size(52.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(if (tagInput.isNotBlank() && enabled) VizmoOrange else VizmoChipSurface)
-                    .clickable(enabled = tagInput.isNotBlank() && enabled) { onCommitTag() }
-                    .padding(horizontal = 12.dp, vertical = 14.dp)
-                    .testTag("${inputTestTag}_add_button"),
+                    .background(
+                        if (canCommitInput) VizmoActionOrange else VizmoActionOrange.copy(alpha = 0.42f)
+                    )
+                    .clickable(enabled = canCommitInput) { onCommitTag() }
+                    .testTag(addButtonTestTag),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Filled.Add,
                     contentDescription = "Add search keyword",
-                    tint = if (tagInput.isNotBlank() && enabled) Color.White else VizmoTextSecondary,
-                    modifier = Modifier.size(20.dp)
+                    tint = Color.White,
+                    modifier = Modifier.size(24.dp)
                 )
             }
         }
 
+        if (isAtLimit) {
+            Text(
+                text = "Maximum $maxChars characters reached. Remove a tag to add more.",
+                style = MaterialTheme.typography.labelSmall,
+                color = VizmoLiveRed
+            )
+        }
+
         if (addedTags.isNotEmpty()) {
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 addedTags.forEach { tag ->
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(16.dp))
-                            .background(VizmoOrange.copy(alpha = 0.14f))
-                            .border(1.dp, VizmoOrange.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                            .background(VizmoActionOrange.copy(alpha = 0.14f))
+                            .border(1.dp, VizmoActionOrange.copy(alpha = 0.48f), RoundedCornerShape(16.dp))
                             .clickable(enabled = enabled) { onRemoveTag(tag) }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
                             text = "#$tag",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                color = VizmoOrange,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                color = VizmoTextPrimary,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Icon(
                             imageVector = Icons.Filled.Close,
                             contentDescription = "Remove keyword $tag",
-                            tint = VizmoOrange,
-                            modifier = Modifier.size(12.dp)
+                            tint = VizmoActionOrange,
+                            modifier = Modifier.size(14.dp)
                         )
                     }
                 }

@@ -1,0 +1,78 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isMasterAdmin() {
+      return isSignedIn() && (
+        ('admin' in request.auth.token && request.auth.token.admin == true) ||
+        ('role' in request.auth.token && request.auth.token.role == 'master_admin') ||
+        (
+          'email_verified' in request.auth.token &&
+          request.auth.token.email_verified == true &&
+          'email' in request.auth.token &&
+          request.auth.token.email == 'karmakarsonali769@gmail.com'
+        )
+      );
+    }
+
+    function isSupportStaff() {
+      return isSignedIn() && (
+        isMasterAdmin() ||
+        ('support_staff' in request.auth.token && request.auth.token.support_staff == true) ||
+        ('role' in request.auth.token && (request.auth.token.role == 'support_staff' || request.auth.token.role == 'support'))
+      );
+    }
+
+    function isValidCompressedImage(maxBytes) {
+      return request.resource != null &&
+             request.resource.size > 0 &&
+             request.resource.size < maxBytes &&
+             request.resource.contentType != null &&
+             request.resource.contentType.matches('image/(jpeg|jpg|png|webp)');
+    }
+
+    // Support ticket screenshots: owner can upload compressed images under 500KB;
+    // owner, Master Admin, and authorized support staff can read.
+    match /support_tickets/{userId}/{fileName} {
+      allow read: if isOwner(userId) || isSupportStaff();
+      allow create, update: if isOwner(userId) && isValidCompressedImage(500 * 1024);
+      allow delete: if isOwner(userId) || isMasterAdmin();
+    }
+
+    // Creator community photo posts
+    match /community_posts/{userId}/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isOwner(userId) && isValidCompressedImage(5 * 1024 * 1024);
+      allow delete: if isOwner(userId) || isMasterAdmin();
+    }
+
+    // 7-day creator live replays & replay thumbnails
+    match /live_replays/{userId}/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isOwner(userId) &&
+                               request.resource != null &&
+                               request.resource.size > 0 &&
+                               request.resource.size <= 500 * 1024 * 1024 &&
+                               request.resource.contentType != null &&
+                               (
+                                 request.resource.contentType.matches('video/.*') ||
+                                 request.resource.contentType.matches('image/.*')
+                               );
+      allow delete: if isOwner(userId) || isMasterAdmin();
+    }
+
+    // Global safety net: deny all unmatched storage paths by default
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

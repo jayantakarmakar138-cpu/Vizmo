@@ -91,6 +91,7 @@ import com.example.ui.components.MonetizationSetupBottomSheet
 import com.example.ui.components.NotificationsBottomSheet
 import com.example.ui.components.PostCommentsBottomSheet
 import com.example.ui.components.ShortCommentsBottomSheet
+import com.example.ui.components.SupportTicketsBottomSheet
 import com.example.ui.components.VideoOptionsBottomSheet
 import com.example.ui.components.VizmoBottomBar
 import com.example.ui.components.VizmoNavigationRail
@@ -904,7 +905,10 @@ private fun VizmoAppContent(
                                 activeOwnerLiveReplays = uiState.activeOwnerLiveReplays,
                                 downloadingLiveReplayIds = uiState.downloadingLiveReplayIds,
                                 downloadedLiveReplayIds = uiState.downloadedLiveReplayIds,
-                                onDownloadLiveReplayClick = viewModel::downloadLiveReplay
+                                onDownloadLiveReplayClick = viewModel::downloadLiveReplay,
+                                supportTicketsCount = uiState.supportTickets.size,
+                                openSupportTicketsCount = uiState.openSupportTicketsCount,
+                                onOpenSupportClick = viewModel::openSupportSheet
                             )
                         }
                     }
@@ -1129,6 +1133,18 @@ private fun VizmoAppContent(
                 onMarkAllReadClick = viewModel::markAllNotificationsRead,
                 onDeleteNotificationClick = viewModel::deleteNotification,
                 onDismiss = viewModel::closeNotificationsSheet
+            )
+        }
+
+        if (uiState.isSupportSheetOpen) {
+            SupportTicketsBottomSheet(
+                tickets = uiState.supportTickets,
+                isSubmitting = uiState.isSubmittingSupportTicket,
+                uploadProgress = uiState.supportUploadProgress,
+                uploadStatusMessage = uiState.supportUploadStatusMessage,
+                onDismiss = viewModel::closeSupportSheet,
+                onSubmitTicket = viewModel::submitSupportTicket,
+                onShowMessage = viewModel::showMessage
             )
         }
 

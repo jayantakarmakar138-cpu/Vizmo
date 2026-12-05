@@ -88,6 +88,9 @@ import com.example.data.model.RevenueLedgerRecord
 import com.example.data.model.ShortItem
 import com.example.data.model.UserProfile
 import com.example.data.model.VideoItem
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material.icons.filled.SupportAgent
+import androidx.compose.material3.Surface
 import com.example.ui.components.ChannelAvatar
 import com.example.ui.components.CreatorBrandCollabsStudioCard
 import com.example.ui.components.CreatorMediaListRow
@@ -95,8 +98,10 @@ import com.example.ui.components.CreatorModerationActionCard
 import com.example.ui.components.MonetizationOnBadge
 import com.example.ui.components.SubscriptionsManageBottomSheet
 import com.example.ui.components.VideoThumbnailArtwork
+import com.example.ui.components.VizmoSettingsBottomSheet
 import com.example.ui.components.formatCompactCount
 import com.example.ui.theme.OutfitFontFamily
+import com.example.ui.theme.VizmoActionOrange
 import com.example.ui.theme.VizmoBadgeDark
 import com.example.ui.theme.VizmoBackground
 import com.example.ui.theme.VizmoChipSurface
@@ -165,11 +170,15 @@ fun YouProfileScreen(
     downloadingLiveReplayIds: Set<String> = emptySet(),
     downloadedLiveReplayIds: Set<String> = emptySet(),
     onDownloadLiveReplayClick: (CreatorMediaItem) -> Unit = {},
+    supportTicketsCount: Int = 0,
+    openSupportTicketsCount: Int = 0,
+    onOpenSupportClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedDashboardTab by remember { mutableStateOf(YouDashboardTab.PROFILE_LIBRARY) }
     var selectedUploadFilter by remember { mutableStateOf(ProfileUploadFilter.ALL) }
     var showManageSubscriptionsSheet by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
 
     val displayedUploads = remember(
         selectedUploadFilter,
@@ -372,8 +381,9 @@ fun YouProfileScreen(
                     }
                     QuickProfilePill(
                         icon = Icons.Outlined.Settings,
-                        label = "Playback settings",
-                        onClick = { onShowMessage("Auto-play HD 1080p enabled") }
+                        label = "Settings",
+                        onClick = { showSettingsSheet = true },
+                        modifier = Modifier.testTag("you_pill_settings")
                     )
                     val isGuest = userProfile.uid.isBlank() || userProfile.uid == "guest_creator"
                     QuickProfilePill(
@@ -382,6 +392,66 @@ fun YouProfileScreen(
                         onClick = onSignOutClick,
                         modifier = Modifier.testTag("sign_out_button")
                     )
+                }
+
+                // High-Contrast "Report a Problem / Support" Button inside Profile / Creator Studio Menu
+                Spacer(modifier = Modifier.height(10.dp))
+                Button(
+                    onClick = onOpenSupportClick,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = VizmoActionOrange,
+                        contentColor = Color.White
+                    ),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .testTag("profile_report_problem_support_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.SupportAgent,
+                        contentDescription = "Report a Problem or Support",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Report a Problem / Support",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (openSupportTicketsCount > 0) {
+                                "সমস্যা জানান · $openSupportTicketsCount active ticket${if (openSupportTicketsCount == 1) "" else "s"}"
+                            } else {
+                                "সমস্যা জানান · Send bug report with screenshot"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.92f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (supportTicketsCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.White.copy(alpha = 0.22f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.4f))
+                        ) {
+                            Text(
+                                text = "$supportTicketsCount",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -926,6 +996,16 @@ fun YouProfileScreen(
                             ?: onShowMessage("No liked videos yet")
                     }
                 )
+                ProfileMenuRow(
+                    icon = Icons.Filled.SupportAgent,
+                    title = "Help & Support (সমস্যা জানান)",
+                    subtitle = if (supportTicketsCount > 0) {
+                        "$supportTicketsCount submitted ticket${if (supportTicketsCount == 1) "" else "s"} · View Vizmo replies"
+                    } else {
+                        "Report a problem, upload issue, or payout query"
+                    },
+                    onClick = onOpenSupportClick
+                )
             }
         }
         }
@@ -940,6 +1020,15 @@ fun YouProfileScreen(
             },
             onToggleSubscribe = onToggleSubscribe,
             onDismiss = { showManageSubscriptionsSheet = false }
+        )
+    }
+
+    if (showSettingsSheet) {
+        VizmoSettingsBottomSheet(
+            openSupportTicketsCount = openSupportTicketsCount,
+            onDismiss = { showSettingsSheet = false },
+            onOpenSupportClick = onOpenSupportClick,
+            onShowMessage = onShowMessage
         )
     }
 }

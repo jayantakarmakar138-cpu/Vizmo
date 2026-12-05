@@ -56,7 +56,7 @@ class UploadMetadataValidationTest {
 
         @Suppress("UNCHECKED_CAST")
         val savedKeywords = map["keywords"] as List<String>
-        assertEquals(25, savedKeywords.size)
+        assertEquals(30, savedKeywords.size)
         assertEquals("tag_1", savedKeywords.first())
     }
 }

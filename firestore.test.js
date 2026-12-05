@@ -1753,7 +1753,7 @@ test("Brand collaborations enforce sender identity, creator accept/decline isola
   );
 });
 
-test("Videos support Unicode Bengali/English keywords (<=40), searchableText (<=2500), and 10-item cursor pagination", async () => {
+test("Videos support Unicode Bengali/English keywords (<=250), searchableText (<=3500), and 10-item cursor pagination", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const now = new Date(Date.now() - 2000);
@@ -1784,17 +1784,17 @@ test("Videos support Unicode Bengali/English keywords (<=40), searchableText (<=
 
   await assertSucceeds(aliceDb.collection("videos").doc("vid_bengali_1").set(bengaliVideo));
 
-  // Oversized searchableText (>2500 chars) or >40 keywords must fail
+  // Oversized searchableText (>3500 chars) or >250 keywords must fail
   await assertFails(
     aliceDb.collection("videos").doc("vid_bad_searchable").set({
       ...bengaliVideo,
-      searchableText: "a".repeat(2501),
+      searchableText: "a".repeat(3501),
     })
   );
   await assertFails(
     aliceDb.collection("videos").doc("vid_bad_keywords").set({
       ...bengaliVideo,
-      keywords: Array.from({ length: 41 }, (_, i) => `tag_${i}`),
+      keywords: Array.from({ length: 251 }, (_, i) => `tag_${i}`),
     })
   );
 
@@ -2212,4 +2212,210 @@ test("Community posts (/community_posts) enforce photo/text validation, aligned 
   await assertFails(bobDb.collection("community_posts").doc("cpost_photo_1").delete());
   await assertSucceeds(aliceDb.collection("community_posts").doc("cpost_photo_1").delete());
 });
+
+test("Video tags enforce 500-character total limit instead of 40-tag cap on create and SEO update", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+
+  // 55 short tags totaling <= 500 characters (exceeds legacy 40-tag cap) must succeed
+  const fiftyFiveTags = Array.from({ length: 55 }, (_, i) => `tag${i + 1}`);
+  const fiftyFiveJoinedLen = fiftyFiveTags.join(",").length;
+  if (fiftyFiveJoinedLen > 500) {
+    throw new Error(`Expected <= 500 chars, got ${fiftyFiveJoinedLen}`);
+  }
+  await assertSucceeds(
+    aliceDb.collection("videos").doc("vid_tags_500_ok").set(
+      validVideoPayload(ALICE_UID, {
+        tags: fiftyFiveTags,
+        keywords: fiftyFiveTags,
+      })
+    )
+  );
+
+  // SEO update with tags totaling exactly 500 characters must succeed
+  const exact500Tags = ["a".repeat(250), "b".repeat(249)]; // 250 + 1 comma + 249 = 500
+  await assertSucceeds(
+    aliceDb.collection("videos").doc("vid_tags_500_ok").update({
+      tags: exact500Tags,
+      keywords: exact500Tags,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // 120 short tags totaling <= 500 characters must also succeed cleanly
+  const oneTwentyTags = Array.from({ length: 120 }, (_, i) => `t${i}`);
+  await assertSucceeds(
+    aliceDb.collection("videos").doc("vid_tags_500_ok").update({
+      tags: oneTwentyTags,
+      keywords: oneTwentyTags,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // SEO update with tags totaling 501 characters must fail
+  const over500Tags = ["a".repeat(250), "b".repeat(250)]; // 250 + 1 comma + 250 = 501
+  await assertFails(
+    aliceDb.collection("videos").doc("vid_tags_500_ok").update({
+      tags: over500Tags,
+      keywords: over500Tags,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+});
+
+test("Support tickets allow creator submission with Bengali/English text & screenshot, isolate per-user reads, and allow Master Admin replies", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const masterDb = testEnv.authenticatedContext("master_admin_uid", {
+    email: "karmakarsonali769@gmail.com",
+    email_verified: true,
+    admin: true,
+  }).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const validTicket = {
+    ticketId: "ticket_vizmo_001",
+    userId: ALICE_UID,
+    userName: "Sonali Kitchen",
+    userHandle: "@sonalikitchen",
+    userEmail: "sonali@example.com",
+    category: "Video or Short Upload Issue",
+    description: "ভিডিও আপলোড করার সময় 80% এ আটকে যাচ্ছে। Please help fix this upload issue.",
+    screenshotUrl: "https://firebasestorage.googleapis.com/v0/b/vizmo-fa12f/o/support_tickets%2Falice_uid%2Fticket_vizmo_001.jpg?alt=media",
+    storagePath: `support_tickets/${ALICE_UID}/ticket_vizmo_001.jpg`,
+    deviceInfo: "Vizmo v1.0 (1) • Android 14 (API 34) • Pixel 8",
+    status: "open",
+    adminReply: "",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Unauthenticated access denied
+  await assertFails(unauthDb.collection("support_tickets").doc("ticket_vizmo_001").set(validTicket));
+  await assertFails(unauthDb.collection("support_tickets").where("userId", "==", ALICE_UID).get());
+
+  // Authenticated creator creates valid ticket (with optional screenshot)
+  await assertSucceeds(aliceDb.collection("support_tickets").doc("ticket_vizmo_001").set(validTicket));
+
+  // Ticket without screenshot (no storagePath) also succeeds
+  const noScreenshotTicket = {
+    ticketId: "ticket_vizmo_002",
+    userId: ALICE_UID,
+    userName: "Sonali Kitchen",
+    userHandle: "@sonalikitchen",
+    userEmail: "",
+    category: "Monetization & Payouts",
+    description: "Checking payout bank verification status.",
+    screenshotUrl: "",
+    deviceInfo: "Vizmo v1.0 (1) • Android 14 (API 34) • Pixel 8",
+    status: "open",
+    adminReply: "",
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertSucceeds(aliceDb.collection("support_tickets").doc("ticket_vizmo_002").set(noScreenshotTicket));
+
+  // Reject spoofed status, pre-filled adminReply, invalid category, or >1000 char description
+  await assertFails(
+    aliceDb.collection("support_tickets").doc("ticket_bad_status").set({
+      ...validTicket,
+      ticketId: "ticket_bad_status",
+      status: "resolved",
+    })
+  );
+  await assertFails(
+    aliceDb.collection("support_tickets").doc("ticket_bad_reply").set({
+      ...validTicket,
+      ticketId: "ticket_bad_reply",
+      adminReply: "Fake admin reply",
+    })
+  );
+  await assertFails(
+    aliceDb.collection("support_tickets").doc("ticket_bad_cat").set({
+      ...validTicket,
+      ticketId: "ticket_bad_cat",
+      category: "Random Unknown Category",
+    })
+  );
+  await assertFails(
+    aliceDb.collection("support_tickets").doc("ticket_bad_len").set({
+      ...validTicket,
+      ticketId: "ticket_bad_len",
+      description: "x".repeat(1001),
+    })
+  );
+
+  // Per-user isolation: Alice can query her own tickets; Bob cannot read Alice's or run unfiltered list
+  await assertSucceeds(aliceDb.collection("support_tickets").where("userId", "==", ALICE_UID).get());
+  await assertFails(bobDb.collection("support_tickets").doc("ticket_vizmo_001").get());
+  await assertFails(bobDb.collection("support_tickets").get());
+  await assertFails(bobDb.collection("support_tickets").where("userId", "==", ALICE_UID).get());
+
+  // Creator cannot self-update status or adminReply
+  await assertFails(
+    aliceDb.collection("support_tickets").doc("ticket_vizmo_001").update({
+      status: "resolved",
+      adminReply: "Self-resolved",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Master Admin can list all tickets and send in_progress / resolved replies
+  await assertSucceeds(masterDb.collection("support_tickets").get());
+  await assertSucceeds(
+    masterDb.collection("support_tickets").doc("ticket_vizmo_001").update({
+      status: "in_progress",
+      adminReply: "Thanks Sonali! Our engineering team is checking the upload logs now.",
+      repliedBy: "Vizmo Master Admin",
+      repliedAt: new Date(Date.now() - 400),
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Authorized support staff (via role claim) can list, read, reply to, and resolve any ticket
+  const claimStaffDb = testEnv.authenticatedContext("support_agent_claim", {
+    role: "support_staff",
+  }).firestore();
+  await assertSucceeds(claimStaffDb.collection("support_tickets").get());
+  await assertSucceeds(claimStaffDb.collection("support_tickets").doc("ticket_vizmo_001").get());
+  await assertSucceeds(
+    claimStaffDb.collection("support_tickets").doc("ticket_vizmo_001").update({
+      status: "resolved",
+      adminReply: "Fixed in the latest server rollout — please retry your upload!",
+      repliedBy: "Vizmo Support Desk",
+      repliedAt: new Date(Date.now() - 300),
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Authorized support staff (via /support_staff/{uid} registry added by Master Admin) can read & reply
+  const registryStaffUid = "support_agent_registry";
+  const registryStaffDb = testEnv.authenticatedContext(registryStaffUid).firestore();
+  // Non-admin cannot self-register into support_staff
+  await assertFails(
+    registryStaffDb.collection("support_staff").doc(registryStaffUid).set({ active: true })
+  );
+  // Master Admin registers support staff member
+  await assertSucceeds(
+    masterDb.collection("support_staff").doc(registryStaffUid).set({ active: true, name: "Support Desk 1" })
+  );
+  await assertSucceeds(registryStaffDb.collection("support_tickets").get());
+  await assertSucceeds(
+    registryStaffDb.collection("support_tickets").doc("ticket_vizmo_002").update({
+      status: "in_progress",
+      adminReply: "Checking your payout KYC verification details right now.",
+      repliedBy: "Support Desk 1",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  // Support staff cannot tamper with immutable fields (like userId or description)
+  await assertFails(
+    registryStaffDb.collection("support_tickets").doc("ticket_vizmo_002").update({
+      description: "Tampered description",
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+});
+
+
 

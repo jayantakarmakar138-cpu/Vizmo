@@ -170,10 +170,10 @@
         "uploadCategory": { "type": "string", "description": "Creator upload category label" },
         "originalFileName": { "type": "string", "description": "Original device video file display name" },
         "originalUpload": { "type": "boolean", "description": "True for direct original creator uploads (no external URL embeds)" },
-        "keywords": { "type": "array", "description": "Normalized Unicode searchable keyword tags (English, Bengali, etc.)" },
-        "tags": { "type": "array", "description": "Creator-defined SEO search tags (English, Bengali, etc.)" },
+        "keywords": { "type": "array", "description": "Normalized Unicode searchable keyword tokens (English, Bengali, etc., max 250)" },
+        "tags": { "type": "array", "description": "Creator-defined SEO search tags (English, Bengali, etc., max 500 total characters joined)" },
         "titleLowercase": { "type": "string", "description": "Normalized lowercase title for reliable search matching" },
-        "searchableText": { "type": "string", "description": "Normalized lowercase searchable text combining title, description, keywords, category, and creator" },
+        "searchableText": { "type": "string", "description": "Normalized lowercase searchable text combining title, description, keywords, category, and creator (max 3500 chars)" },
         "videoHash": { "type": "string", "description": "SHA-256 content hash used for cross-creator duplicate copyright detection (never self-copyright)" },
         "contentFingerprint": { "type": "string", "description": "Composite media fingerprint (size, duration, resolution, metadata) for cross-creator originality verification" },
         "moderationStatus": { "type": "string", "enum": ["CLEAN", "FLAGGED", "UNDER_REVIEW", "STRIKE_LOCKED"], "description": "Automated AI moderation and correction window state" },
@@ -726,7 +726,7 @@
         "storagePath": { "type": "string", "description": "Firebase Storage object path (community_posts/{userId}/{postId}.jpg)" },
         "imageAspectRatio": { "type": "number", "description": "Uploaded image natural aspect ratio (width/height) for clean feed rendering" },
         "caption": { "type": "string", "description": "Creator caption or update text mirroring text (max 2000 chars)" },
-        "keywords": { "type": "array", "description": "Normalized Unicode search keywords/tags (max 40)" },
+        "keywords": { "type": "array", "description": "Normalized Unicode search keywords/tags (max 250)" },
         "searchableText": { "type": "string", "description": "Normalized searchable text for English & Bengali search" },
         "linkedVideoId": { "type": "string", "description": "Optional Vizmo video ID promoted below the photo post" },
         "linkedVideoTitle": { "type": "string", "description": "Optional linked video title snapshot" },
@@ -776,6 +776,53 @@
         "commentId", "postId", "userId", "authorName", "authorInitials",
         "authorColorHex", "text", "likesCount", "createdAt", "updatedAt"
       ]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Creator or viewer technical support report with optional compressed screenshot and Vizmo team reply",
+      "type": "object",
+      "properties": {
+        "ticketId": { "type": "string" },
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "userHandle": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "category": {
+          "type": "string",
+          "enum": [
+            "App Bug / Crash",
+            "Video or Short Upload Issue",
+            "Monetization & Payouts",
+            "Live Stream Issue",
+            "Account / Profile Issue",
+            "Other"
+          ]
+        },
+        "description": { "type": "string", "description": "Problem description in Bengali or English (up to 1000 characters)" },
+        "screenshotUrl": { "type": "string", "description": "Optional compressed screenshot URL (<200KB, max 720px width)" },
+        "storagePath": { "type": "string", "description": "Optional Firebase Storage path support_tickets/{userId}/{ticketId}.jpg" },
+        "deviceInfo": { "type": "string", "description": "App version, Android OS version, and device model" },
+        "status": { "type": "string", "enum": ["open", "in_progress", "resolved"] },
+        "adminReply": { "type": "string", "description": "Support reply sent by Vizmo Master team or authorized support staff" },
+        "repliedBy": { "type": "string", "description": "Optional identifier/name of Master Admin or support staff who replied" },
+        "repliedAt": { "type": "string", "format": "date-time", "description": "Optional server timestamp of last support reply" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ticketId", "userId", "userName", "userHandle", "userEmail",
+        "category", "description", "screenshotUrl", "deviceInfo",
+        "status", "adminReply", "createdAt", "updatedAt"
+      ]
+    },
+    "SupportStaff": {
+      "title": "SupportStaff",
+      "description": "Authorized Vizmo support staff registry managed by Master Admin",
+      "type": "object",
+      "properties": {
+        "active": { "type": "boolean" },
+        "name": { "type": "string" }
+      }
     }
   },
   "firestore": {
@@ -906,6 +953,14 @@
     "/community_posts/{postId}/comments/{commentId}": {
       "schema": { "$ref": "#/entities/PostComment" },
       "description": "Real-time comment thread for a Vizmo community post"
+    },
+    "/support_tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SupportTicket" },
+      "description": "User and creator technical support tickets with optional compressed screenshot and Vizmo team replies"
+    },
+    "/support_staff/{staffUid}": {
+      "schema": { "$ref": "#/entities/SupportStaff" },
+      "description": "Authorized support staff registry managed exclusively by Master Admin"
     }
   }
 }
