@@ -27,6 +27,16 @@
         android:name="android.permission.ACCESS_ADSERVICES_TOPICS"
         tools:node="remove" />
 
+    <queries>
+        <package android:name="com.google.android.apps.nbu.paisa.user" />
+        <package android:name="com.phonepe.app" />
+        <package android:name="net.one97.paytm" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="upi" />
+        </intent>
+    </queries>
+
     <application
         android:name=".VizmoApplication"
         android:allowBackup="true"

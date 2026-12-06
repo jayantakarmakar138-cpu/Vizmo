@@ -93,6 +93,10 @@ service cloud.firestore {
       );
     }
 
+    function isValidPayoutStatus(status) {
+      return status is string && status in ['unverified', 'pending', 'verified', 'rejected'];
+    }
+
     function isValidUserCreator(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              (!('uid' in data) || (data.uid is string && data.uid == data.userId)) &&
@@ -116,15 +120,21 @@ service cloud.firestore {
              (!('monetizationSetupCompleted' in data) || data.monetizationSetupCompleted is bool) &&
              (!('monetizationSetupStatus' in data) || isValidSetupStatus(data.monetizationSetupStatus)) &&
              (!('monetizationStatus' in data) || data.monetizationStatus in ['not_monetized', 'pending', 'approved', 'rejected', 'suspended']) &&
+             (!('payoutStatus' in data) || isValidPayoutStatus(data.payoutStatus)) &&
              (!('streetAddress' in data) || (data.streetAddress is string && data.streetAddress.size() <= 200)) &&
              (!('cityDistrict' in data) || (data.cityDistrict is string && data.cityDistrict.size() <= 80)) &&
              (!('state' in data) || (data.state is string && data.state.size() <= 80)) &&
              (!('pinCode' in data) || isValidIndianPin(data.pinCode)) &&
              (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.size() <= 15)) &&
              (!('fullAddress' in data) || (data.fullAddress is string && data.fullAddress.size() <= 400)) &&
+             (!('creatorWallet' in data) || isNonNegNumber(data.creatorWallet)) &&
              (!('creatorBalanceUsd' in data) || isNonNegNumber(data.creatorBalanceUsd)) &&
+             (!('adRevenueBalance' in data) || isNonNegNumber(data.adRevenueBalance)) &&
+             (!('fanFundingBalance' in data) || isNonNegNumber(data.fanFundingBalance)) &&
+             (!('fanFundingBalanceUsd' in data) || isNonNegNumber(data.fanFundingBalanceUsd)) &&
              (!('lifetimeCreatorEarningsUsd' in data) || isNonNegNumber(data.lifetimeCreatorEarningsUsd)) &&
              (!('totalPaidOutUsd' in data) || isNonNegNumber(data.totalPaidOutUsd)) &&
+             (!('totalPaidOutInr' in data) || isNonNegNumber(data.totalPaidOutInr)) &&
              (!('payoutThresholdUsd' in data) || (isNonNegNumber(data.payoutThresholdUsd) && data.payoutThresholdUsd == 50.0)) &&
              (!('adSenseProfileStatus' in data) || (data.adSenseProfileStatus is string && data.adSenseProfileStatus.size() >= 1 && data.adSenseProfileStatus.size() <= 64)) &&
              (!('bio' in data) || (data.bio is string && data.bio.size() <= 500)) &&
@@ -281,6 +291,7 @@ service cloud.firestore {
              (!('isBoosted' in data) || data.isBoosted is bool) &&
              (!('boostExpiresAt' in data) || data.boostExpiresAt is timestamp) &&
              (!('boostPackageId' in data) || (data.boostPackageId is string && data.boostPackageId.size() <= 40)) &&
+             (!('boostPaymentId' in data) || (data.boostPaymentId is string && data.boostPaymentId.size() <= 128)) &&
              (!('paidPartnership' in data) || data.paidPartnership is bool) &&
              (!('sponsorBrandName' in data) || (data.sponsorBrandName is string && data.sponsorBrandName.size() <= 80)) &&
              (!('isLiveReplay' in data) || data.isLiveReplay is bool) &&
@@ -403,29 +414,62 @@ service cloud.firestore {
       return data.creatorId is string && data.creatorId.size() >= 1 && data.creatorId.size() <= 128 &&
              data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.creatorId == data.userId &&
+             (!('creatorWallet' in data) || isNonNegNumber(data.creatorWallet)) &&
              isNonNegNumber(data.balanceUsd) &&
+             (!('adRevenueBalance' in data) || isNonNegNumber(data.adRevenueBalance)) &&
+             (!('fanFundingBalance' in data) || isNonNegNumber(data.fanFundingBalance)) &&
+             (!('fanFundingBalanceUsd' in data) || isNonNegNumber(data.fanFundingBalanceUsd)) &&
              isNonNegNumber(data.lifetimeEarningsUsd) &&
              isNonNegNumber(data.shortsEarningsUsd) &&
              isNonNegNumber(data.longFormatEarningsUsd) &&
+             (!('liveCheerEarningsUsd' in data) || isNonNegNumber(data.liveCheerEarningsUsd)) &&
+             (!('membershipEarningsUsd' in data) || isNonNegNumber(data.membershipEarningsUsd)) &&
              isNonNegNumber(data.totalPaidOutUsd) &&
+             (!('totalPaidOutInr' in data) || isNonNegNumber(data.totalPaidOutInr)) &&
              isNonNegNumber(data.payoutThresholdUsd) && data.payoutThresholdUsd == 50.0 &&
+             (!('fanFundingThresholdInr' in data) || (isNonNegNumber(data.fanFundingThresholdInr) && data.fanFundingThresholdInr == 2000.0)) &&
              data.shortsMonetized is bool &&
              data.longFormatMonetized is bool &&
              data.adSenseProfileStatus is string && data.adSenseProfileStatus.size() >= 1 && data.adSenseProfileStatus.size() <= 64 &&
              (!('monetizationSetupStatus' in data) || isValidSetupStatus(data.monetizationSetupStatus)) &&
+             (!('payoutStatus' in data) || isValidPayoutStatus(data.payoutStatus)) &&
              (!('readyForPayout' in data) || data.readyForPayout is bool) &&
              (!('shortsSplitPercent' in data) || data.shortsSplitPercent == 70) &&
              (!('longSplitPercent' in data) || data.longSplitPercent == 65);
     }
 
     function isValidPayoutRequest(data) {
+      let stream = data.get('payoutStream', 'ad_revenue');
+      let isFan = stream == 'fan_funding';
       return data.requestId is string && data.requestId.size() >= 1 && data.requestId.size() <= 128 &&
              data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              (!('uid' in data) || (data.uid is string && data.uid == data.userId)) &&
              data.creatorId is string && data.creatorId.size() >= 1 && data.creatorId.size() <= 128 &&
              data.creatorId == data.userId &&
-             isNonNegNumber(data.amountUsd) && data.amountUsd >= 50.0 &&
-             (!('transferAmountUsd' in data) || (isNonNegNumber(data.transferAmountUsd) && data.transferAmountUsd >= 50.0)) &&
+             (!('payoutStream' in data) || data.payoutStream in ['ad_revenue', 'fan_funding']) &&
+             (!('scheduleDay' in data) || data.scheduleDay in [5, 15]) &&
+             (!('currency' in data) || data.currency in ['USD', 'INR']) &&
+             (!('amountInr' in data) || isNonNegNumber(data.amountInr)) &&
+             (!('billingCycle' in data) || (data.billingCycle is string && data.billingCycle.size() <= 16)) &&
+             (!('autoTriggered' in data) || data.autoTriggered is bool) &&
+             (!('payoutStatusSnapshot' in data) || isValidPayoutStatus(data.payoutStatusSnapshot)) &&
+             (!('batchId' in data) || (data.batchId is string && data.batchId.size() <= 80)) &&
+             (
+               isFan
+                 ? (
+                     data.get('scheduleDay', 15) == 15 &&
+                     data.get('currency', 'INR') == 'INR' &&
+                     ('amountInr' in data) && isNonNegNumber(data.amountInr) && data.amountInr >= 2000.0 &&
+                     isNonNegNumber(data.amountUsd) && data.amountUsd >= 23.0 &&
+                     (!('transferAmountUsd' in data) || (isNonNegNumber(data.transferAmountUsd) && data.transferAmountUsd >= 23.0))
+                   )
+                 : (
+                     data.get('scheduleDay', 5) == 5 &&
+                     data.get('currency', 'USD') == 'USD' &&
+                     isNonNegNumber(data.amountUsd) && data.amountUsd >= 50.0 &&
+                     (!('transferAmountUsd' in data) || (isNonNegNumber(data.transferAmountUsd) && data.transferAmountUsd >= 50.0))
+                   )
+             ) &&
              (!('shortsSplitPercent' in data) || data.shortsSplitPercent == 70) &&
              (!('longSplitPercent' in data) || data.longSplitPercent == 65) &&
              data.paymentMethod is string && (data.paymentMethod == 'GOOGLE_ADSENSE_ADMOB' || data.paymentMethod == 'BANK_TRANSFER_NEFT_IMPS') &&
@@ -447,13 +491,31 @@ service cloud.firestore {
     }
 
     function isValidPayoutTransaction(data) {
+      let stream = data.get('payoutStream', 'ad_revenue');
+      let isFan = stream == 'fan_funding';
       return data.transactionId is string && data.transactionId.size() >= 1 && data.transactionId.size() <= 128 &&
              data.requestId is string && data.requestId.size() >= 1 && data.requestId.size() <= 128 &&
              data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.creatorId is string && data.creatorId.size() >= 1 && data.creatorId.size() <= 128 &&
              data.creatorId == data.userId &&
-             isNonNegNumber(data.amountUsd) && data.amountUsd >= 50.0 &&
-             (!('transferAmountUsd' in data) || (isNonNegNumber(data.transferAmountUsd) && data.transferAmountUsd >= 50.0)) &&
+             (!('payoutStream' in data) || data.payoutStream in ['ad_revenue', 'fan_funding']) &&
+             (!('scheduleDay' in data) || data.scheduleDay in [5, 15]) &&
+             (!('currency' in data) || data.currency in ['USD', 'INR']) &&
+             (!('amountInr' in data) || isNonNegNumber(data.amountInr)) &&
+             (!('billingCycle' in data) || (data.billingCycle is string && data.billingCycle.size() <= 16)) &&
+             (!('batchId' in data) || (data.batchId is string && data.batchId.size() <= 80)) &&
+             (
+               isFan
+                 ? (
+                     ('amountInr' in data) && isNonNegNumber(data.amountInr) && data.amountInr >= 2000.0 &&
+                     isNonNegNumber(data.amountUsd) && data.amountUsd >= 23.0 &&
+                     (!('transferAmountUsd' in data) || (isNonNegNumber(data.transferAmountUsd) && data.transferAmountUsd >= 23.0))
+                   )
+                 : (
+                     isNonNegNumber(data.amountUsd) && data.amountUsd >= 50.0 &&
+                     (!('transferAmountUsd' in data) || (isNonNegNumber(data.transferAmountUsd) && data.transferAmountUsd >= 50.0))
+                   )
+             ) &&
              data.paymentMethod is string && (data.paymentMethod == 'GOOGLE_ADSENSE_ADMOB' || data.paymentMethod == 'BANK_TRANSFER_NEFT_IMPS') &&
              data.linkedEmail is string && data.linkedEmail.size() >= 1 && data.linkedEmail.size() <= 160 &&
              (!('utrReference' in data) || (data.utrReference is string && data.utrReference.size() <= 128)) &&
@@ -489,7 +551,13 @@ service cloud.firestore {
              (data.creatorShareUsd + data.platformCommissionUsd) <= data.grossAmountUsd + 0.01 &&
              data.creatorShareUsd >= (data.grossAmountUsd * 0.70) - 0.01 &&
              data.creatorShareUsd <= (data.grossAmountUsd * 0.70) + 0.01 &&
-             (!('message' in data) || (data.message is string && data.message.size() <= 140));
+             (!('message' in data) || (data.message is string && data.message.size() <= 140)) &&
+             (!('paymentId' in data) || (data.paymentId is string && data.paymentId.size() <= 128)) &&
+             (!('orderId' in data) || (data.orderId is string && data.orderId.size() <= 128)) &&
+             (!('paymentGateway' in data) || (data.paymentGateway is string && data.paymentGateway.size() <= 48)) &&
+             (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 80)) &&
+             (!('voucherNumber' in data) || (data.voucherNumber is string && data.voucherNumber.size() <= 64)) &&
+             (!('paymentStatus' in data) || (data.paymentStatus is string && data.paymentStatus.size() <= 32));
     }
 
     function isValidChannelMembership(data) {
@@ -514,7 +582,13 @@ service cloud.firestore {
              (data.creatorShareUsd + data.platformCommissionUsd) <= data.monthlyPriceUsd + 0.01 &&
              data.creatorShareUsd >= (data.monthlyPriceUsd * 0.70) - 0.01 &&
              data.creatorShareUsd <= (data.monthlyPriceUsd * 0.70) + 0.01 &&
-             data.status is string && (data.status == 'ACTIVE' || data.status == 'CANCELLED');
+             data.status is string && (data.status == 'ACTIVE' || data.status == 'CANCELLED') &&
+             (!('paymentId' in data) || (data.paymentId is string && data.paymentId.size() <= 128)) &&
+             (!('orderId' in data) || (data.orderId is string && data.orderId.size() <= 128)) &&
+             (!('paymentGateway' in data) || (data.paymentGateway is string && data.paymentGateway.size() <= 48)) &&
+             (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 80)) &&
+             (!('voucherNumber' in data) || (data.voucherNumber is string && data.voucherNumber.size() <= 64)) &&
+             (!('paymentStatus' in data) || (data.paymentStatus is string && data.paymentStatus.size() <= 32));
     }
 
     function isValidBoostRequest(data) {
@@ -524,6 +598,7 @@ service cloud.firestore {
              data.formatType is string && (data.formatType == 'LONG_FORMAT' || data.formatType == 'SHORTS') &&
              data.creatorId is string && data.creatorId.size() >= 1 && data.creatorId.size() <= 128 &&
              data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             (!('uid' in data) || (data.uid is string && data.uid == data.userId)) &&
              data.creatorId == data.userId &&
              data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 80 &&
              data.creatorHandle is string && data.creatorHandle.size() >= 1 && data.creatorHandle.size() <= 60 &&
@@ -537,21 +612,21 @@ service cloud.firestore {
              data.durationHours is int && data.durationHours >= 1 && data.durationHours <= 720 &&
              data.estimatedReachLabel is string && data.estimatedReachLabel.size() >= 1 && data.estimatedReachLabel.size() <= 60 &&
              isNonNegNumber(data.amountInr) && data.amountInr > 0 && data.amountInr <= 100000 &&
-             data.utrNumber is string && data.utrNumber.size() >= 6 && data.utrNumber.size() <= 64 &&
-             data.utrNumber.matches('^[A-Za-z0-9_\\-\\/]+$') &&
+             (!('amountUsd' in data) || (isNonNegNumber(data.amountUsd) && data.amountUsd > 0 && data.amountUsd <= 2000)) &&
+             (!('utrNumber' in data) || (data.utrNumber is string && data.utrNumber.size() >= 6 && data.utrNumber.size() <= 128)) &&
+             (!('paymentId' in data) || (data.paymentId is string && data.paymentId.size() >= 6 && data.paymentId.size() <= 128)) &&
+             (!('orderId' in data) || (data.orderId is string && data.orderId.size() <= 128)) &&
+             (!('paymentGateway' in data) || (data.paymentGateway is string && data.paymentGateway.size() <= 48)) &&
+             (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 80)) &&
+             (!('voucherNumber' in data) || (data.voucherNumber is string && data.voucherNumber.size() <= 64)) &&
+             (!('paymentStatus' in data) || data.paymentStatus in ['captured', 'CAPTURED', 'verified']) &&
              (!('fundingBankName' in data) || (data.fundingBankName is string && data.fundingBankName.size() <= 100)) &&
              (!('fundingBankAccount' in data) || (data.fundingBankAccount is string && data.fundingBankAccount.size() <= 32)) &&
              (!('fundingIfscCode' in data) || (data.fundingIfscCode is string && data.fundingIfscCode.size() <= 16)) &&
              (!('reviewNotes' in data) || (data.reviewNotes is string && data.reviewNotes.size() <= 500)) &&
              (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 160)) &&
-             (!('boostExpiresAt' in data) || data.boostExpiresAt is timestamp || (data.boostExpiresAt is int && data.boostExpiresAt >= 0)) &&
-             data.status is string && (
-               data.status == 'PENDING' ||
-               data.status == 'APPROVED' ||
-               data.status == 'ACTIVE' ||
-               data.status == 'REJECTED' ||
-               data.status == 'EXPIRED'
-             );
+             (!('boostExpiresAt' in data) || data.boostExpiresAt is timestamp) &&
+             data.status is string && data.status in ['active', 'ACTIVE', 'APPROVED', 'EXPIRED', 'REJECTED'];
     }
 
     function isValidBrandCollab(data) {
@@ -679,7 +754,7 @@ service cloud.firestore {
 
     function isValidAdminNotification(data) {
       return (!('notificationId' in data) || (data.notificationId is string && data.notificationId.size() >= 1 && data.notificationId.size() <= 128)) &&
-             data.type in ['new_user', 'new_upload', 'ai_strike', 'support_ticket', 'payout_request', 'kyc_request'] &&
+             data.type in ['new_user', 'new_upload', 'ai_strike', 'support_ticket', 'payout_request', 'kyc_request', 'automated_payment'] &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
              data.message is string && data.message.size() <= 600 &&
              data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
@@ -691,6 +766,70 @@ service cloud.firestore {
              (!('strikeId' in data) || (data.strikeId is string && data.strikeId.size() <= 128)) &&
              (!('reportId' in data) || (data.reportId is string && data.reportId.size() <= 128)) &&
              (!('requestId' in data) || (data.requestId is string && data.requestId.size() <= 128));
+    }
+
+    function isValidCreatorWallet(data) {
+      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+             data.creatorId is string && data.creatorId == data.uid &&
+             isNonNegNumber(data.creatorWallet) &&
+             isNonNegNumber(data.balanceUsd) &&
+             (!('fanFundingBalance' in data) || isNonNegNumber(data.fanFundingBalance)) &&
+             (!('fanFundingBalanceUsd' in data) || isNonNegNumber(data.fanFundingBalanceUsd)) &&
+             isNonNegNumber(data.lifetimeEarningsUsd) &&
+             (!('liveCheerEarningsUsd' in data) || isNonNegNumber(data.liveCheerEarningsUsd)) &&
+             (!('membershipEarningsUsd' in data) || isNonNegNumber(data.membershipEarningsUsd)) &&
+             isNonNegNumber(data.totalPaidOutUsd) &&
+             isNonNegNumber(data.payoutThresholdUsd) && data.payoutThresholdUsd == 50.0;
+    }
+
+    function isValidPaymentVoucher(data) {
+      return data.voucherId is string && data.voucherId.size() >= 1 && data.voucherId.size() <= 128 &&
+             data.voucherNumber is string && data.voucherNumber.size() >= 4 && data.voucherNumber.size() <= 64 &&
+             data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+             data.payerUserId is string && data.payerUserId == data.uid &&
+             data.payerName is string && data.payerName.size() >= 1 && data.payerName.size() <= 80 &&
+             (!('payerEmail' in data) || (data.payerEmail is string && data.payerEmail.size() <= 160)) &&
+             data.creatorId is string && data.creatorId.size() >= 1 && data.creatorId.size() <= 128 &&
+             data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 80 &&
+             data.actionType in ['live_cheer', 'channel_membership', 'video_boost'] &&
+             data.targetId is string && data.targetId.size() <= 128 &&
+             data.itemTitle is string && data.itemTitle.size() >= 1 && data.itemTitle.size() <= 160 &&
+             (!('itemSubtitle' in data) || (data.itemSubtitle is string && data.itemSubtitle.size() <= 240)) &&
+             isNonNegNumber(data.grossAmountUsd) && data.grossAmountUsd > 0.0 && data.grossAmountUsd <= 2000.0 &&
+             isNonNegNumber(data.grossAmountInr) && data.grossAmountInr >= 1.0 && data.grossAmountInr <= 100000.0 &&
+             isNonNegNumber(data.creatorShareUsd) &&
+             isNonNegNumber(data.platformCommissionUsd) &&
+             (data.creatorShareUsd + data.platformCommissionUsd) >= data.grossAmountUsd - 0.02 &&
+             (data.creatorShareUsd + data.platformCommissionUsd) <= data.grossAmountUsd + 0.02 &&
+             data.paymentGateway is string && data.paymentGateway.size() >= 1 && data.paymentGateway.size() <= 48 &&
+             data.paymentId is string && data.paymentId.size() >= 6 && data.paymentId.size() <= 128 &&
+             (!('orderId' in data) || (data.orderId is string && data.orderId.size() <= 128)) &&
+             data.paymentMethod is string && data.paymentMethod.size() >= 1 && data.paymentMethod.size() <= 80 &&
+             data.paymentStatus == 'captured' &&
+             data.fulfillmentStatus in ['delivered', 'active'];
+    }
+
+    function isValidPlatformRevenueEntry(data) {
+      return data.revenueId is string && data.revenueId.size() >= 1 && data.revenueId.size() <= 128 &&
+             data.sourceType in ['live_cheer', 'channel_membership', 'video_boost'] &&
+             data.payerUid is string && data.payerUid.size() >= 1 && data.payerUid.size() <= 128 &&
+             data.payerName is string && data.payerName.size() >= 1 && data.payerName.size() <= 80 &&
+             data.creatorId is string && data.creatorId.size() >= 1 && data.creatorId.size() <= 128 &&
+             data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 80 &&
+             data.targetId is string && data.targetId.size() <= 128 &&
+             data.itemTitle is string && data.itemTitle.size() >= 1 && data.itemTitle.size() <= 160 &&
+             isNonNegNumber(data.grossAmountUsd) && data.grossAmountUsd > 0.0 && data.grossAmountUsd <= 2000.0 &&
+             isNonNegNumber(data.grossAmountInr) && data.grossAmountInr >= 1.0 && data.grossAmountInr <= 100000.0 &&
+             isNonNegNumber(data.creatorShareUsd) &&
+             isNonNegNumber(data.platformCommissionUsd) &&
+             (data.creatorShareUsd + data.platformCommissionUsd) >= data.grossAmountUsd - 0.02 &&
+             (data.creatorShareUsd + data.platformCommissionUsd) <= data.grossAmountUsd + 0.02 &&
+             data.paymentGateway is string && data.paymentGateway.size() >= 1 && data.paymentGateway.size() <= 48 &&
+             data.paymentId is string && data.paymentId.size() >= 6 && data.paymentId.size() <= 128 &&
+             (!('orderId' in data) || (data.orderId is string && data.orderId.size() <= 128)) &&
+             data.voucherNumber is string && data.voucherNumber.size() >= 4 && data.voucherNumber.size() <= 64 &&
+             data.paymentMethod is string && data.paymentMethod.size() >= 1 && data.paymentMethod.size() <= 80 &&
+             data.status == 'captured';
     }
 
     function isValidStrikeRecord(data) {
@@ -789,6 +928,7 @@ service cloud.firestore {
                        isOwner(userId) &&
                        incoming().userId == request.auth.uid &&
                        (!('monetizationSetupStatus' in incoming()) || incoming().monetizationSetupStatus == 'NOT_SUBMITTED') &&
+                       (!('payoutStatus' in incoming()) || incoming().payoutStatus == 'unverified') &&
                        incoming().keys().hasAll([
                          'userId', 'displayName', 'handle', 'avatarInitials', 'avatarColorHex',
                          'subscriberCount', 'totalViews', 'shortsViews', 'watchHours',
@@ -801,9 +941,10 @@ service cloud.firestore {
                          'bio', 'avatarPhotoUri', 'coverPhotoUri',
                          'subscriberCount', 'subscribersCount', 'totalViews', 'shortsViews', 'watchHours',
                          'shortsMonetized', 'longFormatMonetized', 'publicCreator',
-                         'monetizationSetupCompleted', 'monetizationSetupStatus', 'monetizationStatus',
+                         'monetizationSetupCompleted', 'monetizationSetupStatus', 'monetizationStatus', 'payoutStatus',
                          'streetAddress', 'cityDistrict', 'state', 'pinCode', 'contactPhone', 'fullAddress',
-                         'creatorBalanceUsd', 'lifetimeCreatorEarningsUsd', 'totalPaidOutUsd',
+                         'creatorWallet', 'creatorBalanceUsd', 'adRevenueBalance', 'fanFundingBalance', 'fanFundingBalanceUsd',
+                         'lifetimeCreatorEarningsUsd', 'totalPaidOutUsd', 'totalPaidOutInr',
                          'adSenseProfileStatus', 'payoutThresholdUsd',
                          'strikeCount', 'monetizationEnabled', 'accountSuspended', 'suspensionReason', 'lastStrikeReason',
                          'createdAt', 'updatedAt'
@@ -814,75 +955,119 @@ service cloud.firestore {
                        isValidTimestamp(incoming().updatedAt) &&
                        isValidUserCreator(incoming());
 
+      function canOwnerUpdateUser(userId) {
+        let affected = request.resource.data.diff(resource.data).affectedKeys();
+        let cur = resource.data;
+        let next = request.resource.data;
+        return isOwner(userId) &&
+               next.get('strikeCount', 0) >= cur.get('strikeCount', 0) &&
+               (cur.get('accountSuspended', false) == false || next.get('accountSuspended', false) == true) &&
+               (
+                 !('monetizationSetupStatus' in next) ||
+                 next.monetizationSetupStatus == 'NOT_SUBMITTED' ||
+                 next.monetizationSetupStatus == 'PENDING' ||
+                 (('monetizationSetupStatus' in cur) && next.monetizationSetupStatus == cur.monetizationSetupStatus)
+               ) &&
+               (
+                 !('payoutStatus' in next) ||
+                 next.payoutStatus == 'unverified' ||
+                 next.payoutStatus == 'pending' ||
+                 (('payoutStatus' in cur) && next.payoutStatus == cur.payoutStatus)
+               ) &&
+               affected.hasOnly([
+                 'uid', 'displayName', 'name', 'handle', 'email', 'avatar',
+                 'avatarInitials', 'avatarColorHex',
+                 'bio', 'avatarPhotoUri', 'coverPhotoUri',
+                 'subscriberCount', 'subscribersCount', 'totalViews', 'shortsViews', 'watchHours',
+                 'shortsMonetized', 'longFormatMonetized', 'publicCreator',
+                 'monetizationSetupCompleted', 'monetizationSetupStatus', 'monetizationStatus', 'payoutStatus',
+                 'streetAddress', 'cityDistrict', 'state', 'pinCode', 'contactPhone', 'fullAddress',
+                 'creatorWallet', 'creatorBalanceUsd', 'adRevenueBalance', 'fanFundingBalance', 'fanFundingBalanceUsd',
+                 'lifetimeCreatorEarningsUsd', 'totalPaidOutUsd', 'totalPaidOutInr',
+                 'adSenseProfileStatus', 'payoutThresholdUsd',
+                 'strikeCount', 'monetizationEnabled', 'accountSuspended', 'suspensionReason', 'lastStrikeReason',
+                 'updatedAt'
+               ]);
+      }
+
+      function canNonOwnerFanCredit(affected, cur, next) {
+        let cwNext = next.get('creatorWallet', 0.0);
+        let cwCur = cur.get('creatorWallet', 0.0);
+        let cbNext = next.get('creatorBalanceUsd', 0.0);
+        let cbCur = cur.get('creatorBalanceUsd', 0.0);
+        let ffNext = next.get('fanFundingBalance', 0.0);
+        let ffCur = cur.get('fanFundingBalance', 0.0);
+        let ffUsdNext = next.get('fanFundingBalanceUsd', 0.0);
+        let ffUsdCur = cur.get('fanFundingBalanceUsd', 0.0);
+        let lifeNext = next.get('lifetimeCreatorEarningsUsd', 0.0);
+        let lifeCur = cur.get('lifetimeCreatorEarningsUsd', 0.0);
+        return affected.hasOnly([
+          'creatorWallet', 'creatorBalanceUsd', 'fanFundingBalance', 'fanFundingBalanceUsd',
+          'lifetimeCreatorEarningsUsd', 'updatedAt'
+        ]) &&
+        cwNext >= cwCur && cwNext <= cwCur + 36.0 &&
+        cbNext >= cbCur && cbNext <= cbCur + 36.0 &&
+        ffNext >= ffCur && ffNext <= ffCur + 3050.0 &&
+        ffUsdNext >= ffUsdCur && ffUsdNext <= ffUsdCur + 36.0 &&
+        lifeNext >= lifeCur && lifeNext <= lifeCur + 36.0;
+      }
+
+      function canNonOwnerSubUpdate(affected, cur, next) {
+        return cur.publicCreator == true &&
+               affected.hasOnly(['subscriberCount', 'subscribersCount', 'shortsMonetized', 'longFormatMonetized', 'updatedAt']) &&
+               next.subscriberCount is int && next.subscriberCount >= 0 &&
+               (next.subscriberCount == cur.subscriberCount + 1 || next.subscriberCount == cur.subscriberCount - 1) &&
+               (!('subscribersCount' in next) || next.subscribersCount == next.subscriberCount) &&
+               next.shortsMonetized is bool && next.longFormatMonetized is bool &&
+               (!next.shortsMonetized || (next.subscriberCount >= 500 && (next.totalViews >= 100000 || next.shortsViews >= 100000))) &&
+               (!next.longFormatMonetized || (next.subscriberCount >= 1000 && next.watchHours >= 2000));
+      }
+
+      function canNonOwnerViewUpdate(affected, cur, next) {
+        let cbNext = next.get('creatorBalanceUsd', 0.0);
+        let cbCur = cur.get('creatorBalanceUsd', 0.0);
+        let adNext = next.get('adRevenueBalance', 0.0);
+        let adCur = cur.get('adRevenueBalance', 0.0);
+        let lifeNext = next.get('lifetimeCreatorEarningsUsd', 0.0);
+        let lifeCur = cur.get('lifetimeCreatorEarningsUsd', 0.0);
+        return cur.publicCreator == true &&
+               affected.hasOnly([
+                 'totalViews', 'shortsViews', 'watchHours',
+                 'shortsMonetized', 'longFormatMonetized',
+                 'creatorBalanceUsd', 'adRevenueBalance', 'lifetimeCreatorEarningsUsd',
+                 'adSenseProfileStatus', 'payoutThresholdUsd', 'updatedAt'
+               ]) &&
+               next.totalViews is int && next.totalViews >= cur.totalViews && next.totalViews <= cur.totalViews + 1 &&
+               next.shortsViews is int && next.shortsViews >= cur.shortsViews && next.shortsViews <= cur.shortsViews + 1 &&
+               isNonNegNumber(next.watchHours) && next.watchHours >= cur.watchHours && next.watchHours <= cur.watchHours + 1.0 &&
+               cbNext >= cbCur && cbNext <= cbCur + 0.10 &&
+               adNext >= adCur && adNext <= adCur + 0.10 &&
+               lifeNext >= lifeCur && lifeNext <= lifeCur + 0.10 &&
+               next.shortsMonetized is bool && next.longFormatMonetized is bool &&
+               (!next.shortsMonetized || (next.subscriberCount >= 500 && (next.totalViews >= 100000 || next.shortsViews >= 100000))) &&
+               (!next.longFormatMonetized || (next.subscriberCount >= 1000 && next.watchHours >= 2000));
+      }
+
       allow update: if isSignedIn() &&
+                       isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       canOwnerUpdateUser(userId) &&
+                       isValidUserCreator(incoming());
+
+      allow update: if isSignedIn() &&
+                       !isOwner(userId) &&
                        isValidId(userId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        isValidTimestamp(incoming().updatedAt) &&
                        (
-                         (
-                           isOwner(userId) &&
-                           incoming().get('strikeCount', 0) >= existing().get('strikeCount', 0) &&
-                           (existing().get('accountSuspended', false) == false || incoming().get('accountSuspended', false) == true) &&
-                           (
-                             !('monetizationSetupStatus' in incoming()) ||
-                             incoming().monetizationSetupStatus == 'NOT_SUBMITTED' ||
-                             incoming().monetizationSetupStatus == 'PENDING' ||
-                             (('monetizationSetupStatus' in existing()) && incoming().monetizationSetupStatus == existing().monetizationSetupStatus)
-                           ) &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'uid', 'displayName', 'name', 'handle', 'email', 'avatar',
-                             'avatarInitials', 'avatarColorHex',
-                             'bio', 'avatarPhotoUri', 'coverPhotoUri',
-                             'subscriberCount', 'subscribersCount', 'totalViews', 'shortsViews', 'watchHours',
-                             'shortsMonetized', 'longFormatMonetized', 'publicCreator',
-                             'monetizationSetupCompleted', 'monetizationSetupStatus', 'monetizationStatus',
-                             'streetAddress', 'cityDistrict', 'state', 'pinCode', 'contactPhone', 'fullAddress',
-                             'creatorBalanceUsd', 'lifetimeCreatorEarningsUsd', 'totalPaidOutUsd',
-                             'adSenseProfileStatus', 'payoutThresholdUsd',
-                             'strikeCount', 'monetizationEnabled', 'accountSuspended', 'suspensionReason', 'lastStrikeReason',
-                             'updatedAt'
-                           ])
-                         ) ||
-                         (
-                           !isOwner(userId) &&
-                           existing().publicCreator == true &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'subscriberCount', 'subscribersCount', 'shortsMonetized', 'longFormatMonetized', 'updatedAt'
-                           ]) &&
-                           (
-                             incoming().subscriberCount == existing().subscriberCount + 1 ||
-                             incoming().subscriberCount == existing().subscriberCount - 1
-                           ) &&
-                           (!('subscribersCount' in incoming()) || incoming().subscribersCount == incoming().subscriberCount)
-                         ) ||
-                         (
-                           !isOwner(userId) &&
-                           existing().publicCreator == true &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'totalViews', 'shortsViews', 'watchHours',
-                             'shortsMonetized', 'longFormatMonetized',
-                             'creatorBalanceUsd', 'lifetimeCreatorEarningsUsd',
-                             'adSenseProfileStatus', 'payoutThresholdUsd', 'updatedAt'
-                           ]) &&
-                           incoming().totalViews >= existing().totalViews &&
-                           incoming().totalViews <= existing().totalViews + 1 &&
-                           incoming().shortsViews >= existing().shortsViews &&
-                           incoming().shortsViews <= existing().shortsViews + 1 &&
-                           incoming().watchHours >= existing().watchHours &&
-                           incoming().watchHours <= existing().watchHours + 1.0 &&
-                           (!('creatorBalanceUsd' in incoming()) || (
-                             incoming().creatorBalanceUsd >= (('creatorBalanceUsd' in existing()) ? existing().creatorBalanceUsd : 0.0) &&
-                             incoming().creatorBalanceUsd <= (('creatorBalanceUsd' in existing()) ? existing().creatorBalanceUsd : 0.0) + 0.10
-                           )) &&
-                           (!('lifetimeCreatorEarningsUsd' in incoming()) || (
-                             incoming().lifetimeCreatorEarningsUsd >= (('lifetimeCreatorEarningsUsd' in existing()) ? existing().lifetimeCreatorEarningsUsd : 0.0) &&
-                             incoming().lifetimeCreatorEarningsUsd <= (('lifetimeCreatorEarningsUsd' in existing()) ? existing().lifetimeCreatorEarningsUsd : 0.0) + 0.10
-                           ))
-                         ) ||
-                         isMasterAdmin()
-                       ) &&
-                       isValidUserCreator(incoming());
+                         canNonOwnerFanCredit(request.resource.data.diff(resource.data).affectedKeys(), resource.data, request.resource.data) ||
+                         canNonOwnerSubUpdate(request.resource.data.diff(resource.data).affectedKeys(), resource.data, request.resource.data) ||
+                         canNonOwnerViewUpdate(request.resource.data.diff(resource.data).affectedKeys(), resource.data, request.resource.data)
+                       );
 
       allow delete: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isMasterAdmin());
 
@@ -1372,6 +1557,7 @@ service cloud.firestore {
                        (isOwner(creatorId) || isMasterAdmin()) &&
                        incoming().creatorId == creatorId &&
                        incoming().userId == creatorId &&
+                       (isMasterAdmin() || !('payoutStatus' in incoming()) || incoming().payoutStatus in ['unverified', 'pending']) &&
                        incoming().keys().hasAll([
                          'creatorId', 'userId', 'balanceUsd', 'lifetimeEarningsUsd',
                          'shortsEarningsUsd', 'longFormatEarningsUsd', 'totalPaidOutUsd',
@@ -1379,10 +1565,12 @@ service cloud.firestore {
                          'adSenseProfileStatus', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'creatorId', 'userId', 'balanceUsd', 'lifetimeEarningsUsd',
-                         'shortsEarningsUsd', 'longFormatEarningsUsd', 'totalPaidOutUsd',
-                         'payoutThresholdUsd', 'shortsMonetized', 'longFormatMonetized',
-                         'monetizationSetupStatus', 'readyForPayout', 'shortsSplitPercent', 'longSplitPercent',
+                         'creatorId', 'userId', 'creatorWallet', 'balanceUsd',
+                         'adRevenueBalance', 'fanFundingBalance', 'fanFundingBalanceUsd',
+                         'lifetimeEarningsUsd', 'shortsEarningsUsd', 'longFormatEarningsUsd',
+                         'liveCheerEarningsUsd', 'membershipEarningsUsd', 'totalPaidOutUsd', 'totalPaidOutInr',
+                         'payoutThresholdUsd', 'fanFundingThresholdInr', 'shortsMonetized', 'longFormatMonetized',
+                         'monetizationSetupStatus', 'payoutStatus', 'readyForPayout', 'shortsSplitPercent', 'longSplitPercent',
                          'adSenseProfileStatus', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidTimestamp(incoming().createdAt) &&
@@ -1399,10 +1587,17 @@ service cloud.firestore {
                        (
                          (
                            isOwner(creatorId) &&
+                           (
+                             !('payoutStatus' in incoming()) ||
+                             incoming().payoutStatus in ['unverified', 'pending'] ||
+                             (('payoutStatus' in existing()) && incoming().payoutStatus == existing().payoutStatus)
+                           ) &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
-                             'balanceUsd', 'lifetimeEarningsUsd', 'shortsEarningsUsd',
-                             'longFormatEarningsUsd', 'totalPaidOutUsd', 'payoutThresholdUsd',
-                             'shortsMonetized', 'longFormatMonetized', 'monetizationSetupStatus',
+                             'creatorWallet', 'balanceUsd', 'adRevenueBalance', 'fanFundingBalance', 'fanFundingBalanceUsd',
+                             'lifetimeEarningsUsd', 'shortsEarningsUsd', 'longFormatEarningsUsd',
+                             'liveCheerEarningsUsd', 'membershipEarningsUsd',
+                             'totalPaidOutUsd', 'totalPaidOutInr', 'payoutThresholdUsd', 'fanFundingThresholdInr',
+                             'shortsMonetized', 'longFormatMonetized', 'monetizationSetupStatus', 'payoutStatus',
                              'readyForPayout', 'shortsSplitPercent', 'longSplitPercent',
                              'adSenseProfileStatus', 'updatedAt'
                            ])
@@ -1410,15 +1605,41 @@ service cloud.firestore {
                          isMasterAdmin() ||
                          (
                            incoming().diff(existing()).affectedKeys().hasOnly([
-                             'balanceUsd', 'lifetimeEarningsUsd', 'shortsEarningsUsd',
-                             'longFormatEarningsUsd', 'shortsMonetized', 'longFormatMonetized',
+                             'creatorWallet', 'balanceUsd', 'adRevenueBalance', 'fanFundingBalance', 'fanFundingBalanceUsd',
+                             'lifetimeEarningsUsd', 'shortsEarningsUsd', 'longFormatEarningsUsd',
+                             'liveCheerEarningsUsd', 'membershipEarningsUsd',
+                             'shortsMonetized', 'longFormatMonetized',
                              'readyForPayout', 'shortsSplitPercent', 'longSplitPercent',
                              'adSenseProfileStatus', 'payoutThresholdUsd', 'updatedAt'
                            ]) &&
                            incoming().balanceUsd >= existing().balanceUsd &&
-                           incoming().balanceUsd <= existing().balanceUsd + 0.10 &&
+                           incoming().balanceUsd <= existing().balanceUsd + 36.0 &&
                            incoming().lifetimeEarningsUsd >= existing().lifetimeEarningsUsd &&
-                           incoming().lifetimeEarningsUsd <= existing().lifetimeEarningsUsd + 0.10 &&
+                           incoming().lifetimeEarningsUsd <= existing().lifetimeEarningsUsd + 36.0 &&
+                           (!('creatorWallet' in incoming()) || (
+                             incoming().creatorWallet >= existing().get('creatorWallet', 0.0) &&
+                             incoming().creatorWallet <= existing().get('creatorWallet', 0.0) + 36.0
+                           )) &&
+                           (!('adRevenueBalance' in incoming()) || (
+                             incoming().adRevenueBalance >= existing().get('adRevenueBalance', 0.0) &&
+                             incoming().adRevenueBalance <= existing().get('adRevenueBalance', 0.0) + 0.10
+                           )) &&
+                           (!('fanFundingBalance' in incoming()) || (
+                             incoming().fanFundingBalance >= existing().get('fanFundingBalance', 0.0) &&
+                             incoming().fanFundingBalance <= existing().get('fanFundingBalance', 0.0) + 3050.0
+                           )) &&
+                           (!('fanFundingBalanceUsd' in incoming()) || (
+                             incoming().fanFundingBalanceUsd >= existing().get('fanFundingBalanceUsd', 0.0) &&
+                             incoming().fanFundingBalanceUsd <= existing().get('fanFundingBalanceUsd', 0.0) + 36.0
+                           )) &&
+                           (!('liveCheerEarningsUsd' in incoming()) || (
+                             incoming().liveCheerEarningsUsd >= existing().get('liveCheerEarningsUsd', 0.0) &&
+                             incoming().liveCheerEarningsUsd <= existing().get('liveCheerEarningsUsd', 0.0) + 36.0
+                           )) &&
+                           (!('membershipEarningsUsd' in incoming()) || (
+                             incoming().membershipEarningsUsd >= existing().get('membershipEarningsUsd', 0.0) &&
+                             incoming().membershipEarningsUsd <= existing().get('membershipEarningsUsd', 0.0) + 36.0
+                           )) &&
                            incoming().shortsEarningsUsd >= existing().shortsEarningsUsd &&
                            incoming().shortsEarningsUsd <= existing().shortsEarningsUsd + 0.10 &&
                            incoming().longFormatEarningsUsd >= existing().longFormatEarningsUsd &&
@@ -1449,7 +1670,9 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'requestId', 'uid', 'userId', 'creatorId', 'creatorName', 'creatorHandle',
-                         'amountUsd', 'transferAmountUsd', 'shortsSplitPercent', 'longSplitPercent',
+                         'payoutStream', 'scheduleDay', 'currency', 'amountUsd', 'amountInr', 'transferAmountUsd',
+                         'billingCycle', 'autoTriggered', 'payoutStatusSnapshot', 'batchId',
+                         'shortsSplitPercent', 'longSplitPercent',
                          'paymentMethod', 'linkedEmail', 'accountHolderName', 'bankName',
                          'ifscCode', 'maskedAccountNumber', 'panNumber',
                          'status', 'createdAt', 'updatedAt'
@@ -1467,7 +1690,7 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        isValidTimestamp(incoming().updatedAt) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'status', 'transferAmountUsd', 'transactionRef', 'reviewNotes', 'processedBy', 'updatedAt'
+                         'status', 'transferAmountUsd', 'batchId', 'transactionRef', 'reviewNotes', 'processedBy', 'updatedAt'
                        ]);
 
       allow delete: if isMasterAdmin();
@@ -1489,7 +1712,9 @@ service cloud.firestore {
                          'paymentMethod', 'linkedEmail', 'status', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'transactionId', 'requestId', 'userId', 'creatorId', 'amountUsd', 'transferAmountUsd',
+                         'transactionId', 'requestId', 'userId', 'creatorId',
+                         'payoutStream', 'scheduleDay', 'currency', 'amountUsd', 'amountInr', 'transferAmountUsd',
+                         'billingCycle', 'batchId',
                          'paymentMethod', 'linkedEmail', 'status', 'utrReference', 'processedBy',
                          'createdAt', 'updatedAt'
                        ]) &&
@@ -1549,11 +1774,27 @@ service cloud.firestore {
                                existing().userId == request.auth.uid &&
                                !incoming().diff(existing()).affectedKeys().hasAny([
                                  'userId', 'creatorId', 'createdAt', 'isBoosted',
-                                 'boostExpiresAt', 'boostPackageId', 'youtubeVideoId', 'originalUpload'
+                                 'boostExpiresAt', 'boostPackageId', 'boostPaymentId',
+                                 'youtubeVideoId', 'originalUpload'
                                ])
                              ) ||
                              isMasterAdmin()
                            ) &&
+                           isValidVideo(incoming())
+                         ) ||
+                         (
+                           existing().userId == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'isBoosted', 'boostExpiresAt', 'boostPackageId', 'boostPaymentId', 'updatedAt'
+                           ]) &&
+                           incoming().isBoosted == true &&
+                           incoming().boostExpiresAt is timestamp &&
+                           incoming().boostExpiresAt > request.time &&
+                           incoming().boostExpiresAt <= request.time + duration.value(31, 'd') &&
+                           incoming().boostPackageId in ['STARTER_24H', 'GROWTH_3D', 'VIRAL_7D', 'MAX_14D'] &&
+                           incoming().boostPaymentId is string &&
+                           incoming().boostPaymentId.size() >= 6 &&
+                           incoming().boostPaymentId.size() <= 128 &&
                            isValidVideo(incoming())
                          ) ||
                          (
@@ -1617,11 +1858,27 @@ service cloud.firestore {
                                existing().userId == request.auth.uid &&
                                !incoming().diff(existing()).affectedKeys().hasAny([
                                  'userId', 'creatorId', 'createdAt', 'isBoosted',
-                                 'boostExpiresAt', 'boostPackageId', 'youtubeVideoId', 'originalUpload'
+                                 'boostExpiresAt', 'boostPackageId', 'boostPaymentId',
+                                 'youtubeVideoId', 'originalUpload'
                                ])
                              ) ||
                              isMasterAdmin()
                            ) &&
+                           isValidVideo(incoming())
+                         ) ||
+                         (
+                           existing().userId == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'isBoosted', 'boostExpiresAt', 'boostPackageId', 'boostPaymentId', 'updatedAt'
+                           ]) &&
+                           incoming().isBoosted == true &&
+                           incoming().boostExpiresAt is timestamp &&
+                           incoming().boostExpiresAt > request.time &&
+                           incoming().boostExpiresAt <= request.time + duration.value(31, 'd') &&
+                           incoming().boostPackageId in ['STARTER_24H', 'GROWTH_3D', 'VIRAL_7D', 'MAX_14D'] &&
+                           incoming().boostPaymentId is string &&
+                           incoming().boostPaymentId.size() >= 6 &&
+                           incoming().boostPaymentId.size() <= 128 &&
                            isValidVideo(incoming())
                          ) ||
                          (
@@ -1761,7 +2018,8 @@ service cloud.firestore {
                          'cheerId', 'videoId', 'creatorId', 'creatorName', 'senderUserId', 'senderName',
                          'senderColorHex', 'giftId', 'giftName', 'giftEmoji', 'coinsAmount', 'grossAmountUsd',
                          'creatorSharePercent', 'platformSharePercent', 'creatorShareUsd', 'platformCommissionUsd',
-                         'message', 'createdAt', 'updatedAt'
+                         'message', 'paymentId', 'orderId', 'paymentGateway', 'paymentMethod',
+                         'voucherNumber', 'paymentStatus', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTimestamp(incoming().updatedAt) &&
@@ -1796,7 +2054,9 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'membershipId', 'creatorId', 'creatorName', 'creatorHandle', 'memberUserId', 'memberName',
                          'tierId', 'tierName', 'monthlyPriceUsd', 'creatorSharePercent', 'platformSharePercent',
-                         'creatorShareUsd', 'platformCommissionUsd', 'status', 'createdAt', 'updatedAt'
+                         'creatorShareUsd', 'platformCommissionUsd', 'status',
+                         'paymentId', 'orderId', 'paymentGateway', 'paymentMethod',
+                         'voucherNumber', 'paymentStatus', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTimestamp(incoming().updatedAt) &&
@@ -1814,7 +2074,9 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'creatorName', 'creatorHandle', 'memberName', 'tierId', 'tierName',
                          'monthlyPriceUsd', 'creatorSharePercent', 'platformSharePercent',
-                         'creatorShareUsd', 'platformCommissionUsd', 'status', 'updatedAt'
+                         'creatorShareUsd', 'platformCommissionUsd', 'status',
+                         'paymentId', 'orderId', 'paymentGateway', 'paymentMethod',
+                         'voucherNumber', 'paymentStatus', 'updatedAt'
                        ]);
 
       allow delete: if isMasterAdmin();
@@ -1844,18 +2106,26 @@ service cloud.firestore {
                        incoming().requestId == requestId &&
                        incoming().userId == request.auth.uid &&
                        incoming().creatorId == request.auth.uid &&
-                       incoming().status == 'PENDING' &&
+                       incoming().status in ['active', 'ACTIVE'] &&
+                       incoming().paymentStatus == 'captured' &&
+                       incoming().paymentId is string &&
+                       incoming().paymentId.size() >= 6 &&
+                       incoming().paymentId.size() <= 128 &&
+                       incoming().boostExpiresAt is timestamp &&
+                       incoming().boostExpiresAt > request.time &&
+                       incoming().boostExpiresAt <= request.time + duration.value(31, 'd') &&
                        incoming().keys().hasAll([
                          'requestId', 'videoId', 'mediaTitle', 'formatType', 'creatorId', 'userId',
                          'creatorName', 'creatorHandle', 'packageId', 'packageName', 'durationHours',
-                         'estimatedReachLabel', 'amountInr', 'utrNumber', 'status', 'createdAt', 'updatedAt'
+                         'estimatedReachLabel', 'amountInr', 'paymentId', 'paymentStatus',
+                         'boostExpiresAt', 'status', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'requestId', 'videoId', 'mediaTitle', 'formatType', 'creatorId', 'userId',
+                         'requestId', 'videoId', 'mediaTitle', 'formatType', 'creatorId', 'userId', 'uid',
                          'creatorName', 'creatorHandle', 'packageId', 'packageName', 'durationHours',
-                         'estimatedReachLabel', 'amountInr', 'utrNumber',
-                         'fundingBankName', 'fundingBankAccount', 'fundingIfscCode',
-                         'status', 'createdAt', 'updatedAt'
+                         'estimatedReachLabel', 'amountInr', 'amountUsd', 'utrNumber',
+                         'paymentId', 'orderId', 'paymentGateway', 'paymentMethod', 'voucherNumber', 'paymentStatus',
+                         'boostExpiresAt', 'status', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTimestamp(incoming().updatedAt) &&
@@ -2497,6 +2767,301 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'title', 'message', 'read', 'updatedAt'
                        ]);
+
+      allow delete: if isMasterAdmin();
+    }
+
+    match /creator_wallets/{creatorId} {
+      allow get: if isSignedIn() && isValidId(creatorId) && (isOwner(creatorId) || isMasterAdmin());
+      allow list: if isSignedIn() && (isMasterAdmin() || existing().uid == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+                       isValidId(creatorId) &&
+                       incoming().uid == creatorId &&
+                       incoming().creatorId == creatorId &&
+                       incoming().keys().hasAll([
+                         'uid', 'creatorId', 'creatorWallet', 'balanceUsd', 'lifetimeEarningsUsd',
+                         'totalPaidOutUsd', 'payoutThresholdUsd', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'uid', 'creatorId', 'creatorWallet', 'balanceUsd',
+                         'fanFundingBalance', 'fanFundingBalanceUsd', 'lifetimeEarningsUsd',
+                         'liveCheerEarningsUsd', 'membershipEarningsUsd', 'totalPaidOutUsd',
+                         'payoutThresholdUsd', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidCreatorWallet(incoming()) &&
+                       (
+                         isOwner(creatorId) ||
+                         isMasterAdmin() ||
+                         (
+                           incoming().creatorWallet <= 36.0 &&
+                           incoming().balanceUsd <= 36.0 &&
+                           incoming().get('fanFundingBalance', 0.0) <= 3050.0 &&
+                           incoming().get('fanFundingBalanceUsd', 0.0) <= 36.0 &&
+                           incoming().lifetimeEarningsUsd <= 36.0 &&
+                           incoming().totalPaidOutUsd == 0.0
+                         )
+                       );
+
+      allow update: if isSignedIn() &&
+                       isValidId(creatorId) &&
+                       isValidCreatorWallet(incoming()) &&
+                       incoming().uid == existing().uid &&
+                       incoming().creatorId == existing().creatorId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       (
+                         isMasterAdmin() ||
+                         (
+                           isOwner(creatorId) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'creatorWallet', 'balanceUsd', 'fanFundingBalance', 'fanFundingBalanceUsd',
+                             'lifetimeEarningsUsd', 'liveCheerEarningsUsd', 'membershipEarningsUsd',
+                             'totalPaidOutUsd', 'payoutThresholdUsd', 'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'creatorWallet', 'balanceUsd', 'fanFundingBalance', 'fanFundingBalanceUsd',
+                             'lifetimeEarningsUsd', 'liveCheerEarningsUsd', 'membershipEarningsUsd', 'updatedAt'
+                           ]) &&
+                           incoming().creatorWallet >= existing().creatorWallet &&
+                           incoming().creatorWallet <= existing().creatorWallet + 36.0 &&
+                           incoming().balanceUsd >= existing().balanceUsd &&
+                           incoming().balanceUsd <= existing().balanceUsd + 36.0 &&
+                           incoming().get('fanFundingBalance', 0.0) >= existing().get('fanFundingBalance', 0.0) &&
+                           incoming().get('fanFundingBalance', 0.0) <= existing().get('fanFundingBalance', 0.0) + 3050.0 &&
+                           incoming().get('fanFundingBalanceUsd', 0.0) >= existing().get('fanFundingBalanceUsd', 0.0) &&
+                           incoming().get('fanFundingBalanceUsd', 0.0) <= existing().get('fanFundingBalanceUsd', 0.0) + 36.0 &&
+                           incoming().lifetimeEarningsUsd >= existing().lifetimeEarningsUsd &&
+                           incoming().lifetimeEarningsUsd <= existing().lifetimeEarningsUsd + 36.0 &&
+                           (!('liveCheerEarningsUsd' in incoming()) || (
+                             incoming().liveCheerEarningsUsd >= existing().get('liveCheerEarningsUsd', 0.0) &&
+                             incoming().liveCheerEarningsUsd <= existing().get('liveCheerEarningsUsd', 0.0) + 36.0
+                           )) &&
+                           (!('membershipEarningsUsd' in incoming()) || (
+                             incoming().membershipEarningsUsd >= existing().get('membershipEarningsUsd', 0.0) &&
+                             incoming().membershipEarningsUsd <= existing().get('membershipEarningsUsd', 0.0) + 36.0
+                           ))
+                         )
+                       );
+
+      allow delete: if isMasterAdmin();
+    }
+
+    match /payment_vouchers/{voucherId} {
+      allow get: if isSignedIn() && isValidId(voucherId) && (
+        isMasterAdmin() ||
+        resource == null ||
+        existing().uid == request.auth.uid ||
+        existing().payerUserId == request.auth.uid ||
+        existing().creatorId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isMasterAdmin() ||
+        existing().uid == request.auth.uid ||
+        existing().payerUserId == request.auth.uid ||
+        existing().creatorId == request.auth.uid
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(voucherId) &&
+                       incoming().voucherId == voucherId &&
+                       incoming().uid == request.auth.uid &&
+                       incoming().payerUserId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'voucherId', 'voucherNumber', 'uid', 'payerUserId', 'payerName',
+                         'creatorId', 'creatorName', 'actionType', 'targetId', 'itemTitle',
+                         'grossAmountUsd', 'grossAmountInr', 'creatorShareUsd', 'platformCommissionUsd',
+                         'paymentGateway', 'paymentId', 'paymentMethod', 'paymentStatus', 'fulfillmentStatus',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'voucherId', 'voucherNumber', 'uid', 'payerUserId', 'payerName', 'payerEmail',
+                         'creatorId', 'creatorName', 'actionType', 'targetId', 'itemTitle', 'itemSubtitle',
+                         'grossAmountUsd', 'grossAmountInr', 'creatorShareUsd', 'platformCommissionUsd',
+                         'paymentGateway', 'paymentId', 'orderId', 'paymentMethod',
+                         'paymentStatus', 'fulfillmentStatus', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidPaymentVoucher(incoming());
+
+      allow update, delete: if isMasterAdmin();
+    }
+
+    match /platform_revenue/{revenueId} {
+      allow get: if isSignedIn() && isValidId(revenueId) && (
+        isMasterAdmin() ||
+        resource == null ||
+        existing().payerUid == request.auth.uid ||
+        existing().creatorId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isMasterAdmin() ||
+        existing().payerUid == request.auth.uid ||
+        existing().creatorId == request.auth.uid
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(revenueId) &&
+                       incoming().revenueId == revenueId &&
+                       incoming().payerUid == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'revenueId', 'sourceType', 'payerUid', 'payerName',
+                         'creatorId', 'creatorName', 'targetId', 'itemTitle',
+                         'grossAmountUsd', 'grossAmountInr', 'creatorShareUsd', 'platformCommissionUsd',
+                         'paymentGateway', 'paymentId', 'voucherNumber', 'paymentMethod', 'status',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'revenueId', 'sourceType', 'payerUid', 'payerName',
+                         'creatorId', 'creatorName', 'targetId', 'itemTitle',
+                         'grossAmountUsd', 'grossAmountInr', 'creatorShareUsd', 'platformCommissionUsd',
+                         'paymentGateway', 'paymentId', 'orderId', 'voucherNumber', 'paymentMethod', 'status',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidPlatformRevenueEntry(incoming());
+
+      allow update, delete: if isMasterAdmin();
+    }
+
+    match /ad_campaigns/{campaignId} {
+      function isActiveCampaign(data) {
+        return data.status in ['active', 'ACTIVE', 'approved', 'APPROVED'];
+      }
+
+      allow get: if isSignedIn() && isValidId(campaignId) && (
+        isMasterAdmin() ||
+        resource == null ||
+        isActiveCampaign(existing())
+      );
+      allow list: if isSignedIn() && (
+        isMasterAdmin() ||
+        isActiveCampaign(existing())
+      );
+
+      allow create, delete: if isMasterAdmin();
+
+      allow update: if isMasterAdmin() || (
+        isSignedIn() &&
+        isValidId(campaignId) &&
+        isActiveCampaign(existing()) &&
+        isValidTimestamp(incoming().updatedAt) &&
+        (
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['impressionsCount', 'impressions', 'updatedAt']) &&
+            incoming().get('impressionsCount', 0) >= existing().get('impressionsCount', 0) &&
+            incoming().get('impressionsCount', 0) <= existing().get('impressionsCount', 0) + 1 &&
+            incoming().get('impressions', 0) >= existing().get('impressions', 0) &&
+            incoming().get('impressions', 0) <= existing().get('impressions', 0) + 1
+          ) || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['clicksCount', 'clicks', 'updatedAt']) &&
+            incoming().get('clicksCount', 0) >= existing().get('clicksCount', 0) &&
+            incoming().get('clicksCount', 0) <= existing().get('clicksCount', 0) + 1 &&
+            incoming().get('clicks', 0) >= existing().get('clicks', 0) &&
+            incoming().get('clicks', 0) <= existing().get('clicks', 0) + 1
+          )
+        )
+      );
+    }
+
+    match /ad_network_events/{eventId} {
+      function isValidAdNetworkEvent(data) {
+        return data.eventId == eventId &&
+               data.uid == request.auth.uid &&
+               data.adUnitKey == 'vizmo_pub_jfwixlnrtwq' &&
+               data.campaignId is string && data.campaignId.size() >= 1 && data.campaignId.size() <= 128 &&
+               data.advertiserName is string && data.advertiserName.size() <= 100 &&
+               data.eventType in ['impression', 'click'] &&
+               data.placement in ['home_video_feed', 'shorts_interval', 'video_watch_banner', 'video_watch_interstitial'] &&
+               data.adFormat in ['native', 'banner', 'interstitial', 'all'] &&
+               data.countryCode is string && data.countryCode.size() >= 2 && data.countryCode.size() <= 8 &&
+               !(data.countryCode in ['PK', 'PAK', 'PAKISTAN']) &&
+               data.landingUrl is string && data.landingUrl.size() >= 8 && data.landingUrl.size() <= 500 &&
+               data.revenueRule == 'VIZMO_OWNED_100_PERCENT' &&
+               data.vizmoOwnedRevenuePercent == 100 &&
+               data.platformCommissionPercent == 0 &&
+               isNonNegNumber(data.estimatedRevenueUsd) && data.estimatedRevenueUsd <= 2.0;
+      }
+
+      allow get: if isSignedIn() && isValidId(eventId) && (
+        isMasterAdmin() ||
+        resource == null ||
+        existing().uid == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isMasterAdmin() ||
+        existing().uid == request.auth.uid
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(eventId) &&
+                       incoming().keys().hasAll([
+                         'eventId', 'uid', 'adUnitKey', 'campaignId', 'advertiserName',
+                         'eventType', 'placement', 'adFormat', 'countryCode', 'landingUrl',
+                         'revenueRule', 'vizmoOwnedRevenuePercent', 'platformCommissionPercent',
+                         'estimatedRevenueUsd', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'eventId', 'uid', 'adUnitKey', 'campaignId', 'advertiserName',
+                         'eventType', 'placement', 'adFormat', 'countryCode', 'landingUrl',
+                         'revenueRule', 'vizmoOwnedRevenuePercent', 'platformCommissionPercent',
+                         'estimatedRevenueUsd', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidAdNetworkEvent(incoming());
+
+      allow update, delete: if isMasterAdmin();
+    }
+
+    match /ad_network_stats/{adUnitKey} {
+      allow get: if isSignedIn() && isValidId(adUnitKey) && (
+        isMasterAdmin() || adUnitKey == 'vizmo_pub_jfwixlnrtwq'
+      );
+      allow list: if isMasterAdmin();
+
+      allow create: if isMasterAdmin() || (
+        isSignedIn() &&
+        adUnitKey == 'vizmo_pub_jfwixlnrtwq' &&
+        incoming().adUnitKey == 'vizmo_pub_jfwixlnrtwq' &&
+        incoming().networkName == 'Vizmo AdNetwork' &&
+        incoming().revenueRule == 'VIZMO_OWNED_100_PERCENT' &&
+        incoming().vizmoOwnedRevenuePercent == 100 &&
+        incoming().impressionsCount is int && incoming().impressionsCount >= 0 && incoming().impressionsCount <= 1 &&
+        incoming().clicksCount is int && incoming().clicksCount >= 0 && incoming().clicksCount <= 1 &&
+        isNonNegNumber(incoming().vizmoOwnedRevenueUsd) && incoming().vizmoOwnedRevenueUsd <= 2.0 &&
+        isValidTimestamp(incoming().updatedAt) &&
+        incoming().keys().hasOnly([
+          'adUnitKey', 'networkName', 'revenueRule', 'vizmoOwnedRevenuePercent',
+          'impressionsCount', 'clicksCount', 'vizmoOwnedRevenueUsd', 'updatedAt'
+        ])
+      );
+
+      allow update: if isMasterAdmin() || (
+        isSignedIn() &&
+        adUnitKey == 'vizmo_pub_jfwixlnrtwq' &&
+        incoming().adUnitKey == 'vizmo_pub_jfwixlnrtwq' &&
+        incoming().networkName == 'Vizmo AdNetwork' &&
+        incoming().revenueRule == 'VIZMO_OWNED_100_PERCENT' &&
+        incoming().vizmoOwnedRevenuePercent == 100 &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'adUnitKey', 'networkName', 'revenueRule', 'vizmoOwnedRevenuePercent',
+          'impressionsCount', 'clicksCount', 'vizmoOwnedRevenueUsd', 'updatedAt'
+        ]) &&
+        incoming().get('impressionsCount', 0) >= existing().get('impressionsCount', 0) &&
+        incoming().get('impressionsCount', 0) <= existing().get('impressionsCount', 0) + 1 &&
+        incoming().get('clicksCount', 0) >= existing().get('clicksCount', 0) &&
+        incoming().get('clicksCount', 0) <= existing().get('clicksCount', 0) + 1 &&
+        incoming().get('vizmoOwnedRevenueUsd', 0.0) >= existing().get('vizmoOwnedRevenueUsd', 0.0) &&
+        incoming().get('vizmoOwnedRevenueUsd', 0.0) <= existing().get('vizmoOwnedRevenueUsd', 0.0) + 2.0 &&
+        isValidTimestamp(incoming().updatedAt)
+      );
 
       allow delete: if isMasterAdmin();
     }

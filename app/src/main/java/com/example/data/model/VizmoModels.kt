@@ -494,9 +494,25 @@ data class NotificationItem(
 data class PayoutRecord(
     val id: String,
     val amountUsd: Double,
-    val paymentMethod: String = "GOOGLE_ADSENSE_ADMOB",
+    val amountInr: Double = 0.0,
+    val currency: String = "USD",
+    val payoutStream: String = "ad_revenue",
+    val scheduleDay: Int = 5,
+    val billingCycle: String = "",
+    val autoTriggered: Boolean = false,
+    val batchId: String = "",
+    val creatorId: String = "",
+    val creatorName: String = "",
+    val creatorHandle: String = "",
+    val accountHolderName: String = "",
+    val bankName: String = "",
+    val maskedAccountNumber: String = "",
+    val ifscCode: String = "",
+    val panNumber: String = "",
+    val payoutStatusSnapshot: String = "verified",
+    val paymentMethod: String = "BANK_TRANSFER_NEFT_IMPS",
     val linkedEmail: String = "",
-    val status: String = "AUTO_COMPLETED",
+    val status: String = "pending",
     val timeAgoLabel: String = "Just now"
 )
 
@@ -574,17 +590,26 @@ data class UserProfile(
     val longFormatMonetized: Boolean = false,
     val monetizationSetupCompleted: Boolean = false,
     val monetizationSetupStatus: MonetizationSetupStatus = MonetizationSetupStatus.NOT_SUBMITTED,
+    val payoutStatus: String = "unverified",
     val payoutKycSummary: CreatorPayoutKycSummary? = null,
     val revenueGrowthLabel: String = "Ready",
     val creatorBalanceUsd: Double = 0.0,
+    val adRevenueBalanceUsd: Double = 0.0,
+    val fanFundingBalanceInr: Double = 0.0,
+    val fanFundingBalanceUsd: Double = 0.0,
     val lifetimeCreatorEarningsUsd: Double = 0.0,
     val totalPaidOutUsd: Double = 0.0,
+    val totalPaidOutInr: Double = 0.0,
     val adSenseProfileStatus: String = "LINKED_GOOGLE_PROFILE",
     val strikeCount: Int = 0,
     val monetizationEnabled: Boolean = true,
     val accountSuspended: Boolean = false,
     val suspensionReason: String = "",
     val lastStrikeReason: String = ""
-)
+) {
+    val isPayoutVerified: Boolean
+        get() = payoutStatus.equals("verified", ignoreCase = true) ||
+            monetizationSetupStatus == MonetizationSetupStatus.APPROVED
+}
 
 

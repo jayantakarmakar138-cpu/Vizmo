@@ -7,7 +7,70 @@ import com.example.data.model.UserProfile
 import com.example.data.model.VideoFormatType
 import com.example.data.model.VideoItem
 import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Locale
+
+enum class PayoutStream(
+    val firestoreValue: String,
+    val scheduleDay: Int,
+    val currency: String,
+    val minThreshold: Double,
+    val displayTitle: String
+) {
+    AD_REVENUE(
+        firestoreValue = "ad_revenue",
+        scheduleDay = 5,
+        currency = "USD",
+        minThreshold = 50.0,
+        displayTitle = "Ad Revenue"
+    ),
+    FAN_FUNDING(
+        firestoreValue = "fan_funding",
+        scheduleDay = 15,
+        currency = "INR",
+        minThreshold = 2000.0,
+        displayTitle = "Gifts & Memberships"
+    );
+
+    companion object {
+        fun fromFirestoreValue(raw: String?): PayoutStream {
+            return when (raw?.trim()?.lowercase(Locale.US)) {
+                "fan_funding", "gifts_memberships", "gifts_and_memberships" -> FAN_FUNDING
+                else -> AD_REVENUE
+            }
+        }
+    }
+}
+
+enum class PayoutVerificationStatus(val firestoreValue: String, val displayLabel: String) {
+    UNVERIFIED("unverified", "Not Verified"),
+    PENDING("pending", "Pending Verification"),
+    VERIFIED("verified", "Verified (One-Time)"),
+    REJECTED("rejected", "Action Needed");
+
+    companion object {
+        fun fromFirestoreValue(raw: String?, fallbackSetup: MonetizationSetupStatus = MonetizationSetupStatus.NOT_SUBMITTED): PayoutVerificationStatus {
+            return when (raw?.trim()?.lowercase(Locale.US)) {
+                "verified", "approved" -> VERIFIED
+                "pending" -> PENDING
+                "rejected" -> REJECTED
+                "unverified", "not_submitted" -> when (fallbackSetup) {
+                    MonetizationSetupStatus.APPROVED -> VERIFIED
+                    MonetizationSetupStatus.PENDING -> PENDING
+                    MonetizationSetupStatus.REJECTED -> REJECTED
+                    MonetizationSetupStatus.NOT_SUBMITTED -> UNVERIFIED
+                }
+                else -> when (fallbackSetup) {
+                    MonetizationSetupStatus.APPROVED -> VERIFIED
+                    MonetizationSetupStatus.PENDING -> PENDING
+                    MonetizationSetupStatus.REJECTED -> REJECTED
+                    MonetizationSetupStatus.NOT_SUBMITTED -> UNVERIFIED
+                }
+            }
+        }
+    }
+}
 
 enum class RevenueBeneficiary(val badgeLabel: String) {
     CREATOR_PARTNER("Partner Monetized"),
@@ -670,8 +733,86 @@ object MonetizationEngine {
         return maxOf(profile.lifetimeCreatorEarningsUsd, estimatedFromViews)
     }
 
+    const val AD_REVENUE_PAYOUT_DAY = 5
+    const val AD_REVENUE_MIN_THRESHOLD_USD = 50.0
+    const val FAN_FUNDING_PAYOUT_DAY = 15
+    const val FAN_FUNDING_MIN_THRESHOLD_INR = 2000.0
+    const val USD_TO_INR_RATE = 84.0
+    const val MASTER_ADMIN_EMAIL = "karmakarsonali769@gmail.com"
+
+    fun isMasterAdminEmail(email: String?): Boolean {
+        return email?.trim()?.equals(MASTER_ADMIN_EMAIL, ignoreCase = true) == true
+    }
+
+    fun usdToInr(amountUsd: Double): Double {
+        return kotlin.math.round(amountUsd.coerceAtLeast(0.0) * USD_TO_INR_RATE * 100.0) / 100.0
+    }
+
+    fun inrToUsd(amountInr: Double): Double {
+        return roundMicroUsd(amountInr.coerceAtLeast(0.0) / USD_TO_INR_RATE)
+    }
+
     fun isPayoutThresholdReached(balanceUsd: Double): Boolean {
         return balanceUsd + 1e-6 >= PAYOUT_THRESHOLD_USD
+    }
+
+    fun isAdRevenueThresholdReached(adRevenueUsd: Double): Boolean {
+        return adRevenueUsd + 1e-6 >= AD_REVENUE_MIN_THRESHOLD_USD
+    }
+
+    fun adRevenueProgress(adRevenueUsd: Double): Float {
+        return (adRevenueUsd / AD_REVENUE_MIN_THRESHOLD_USD).toFloat().coerceIn(0f, 1f)
+    }
+
+    fun remainingAdRevenueUsd(adRevenueUsd: Double): Double {
+        return (AD_REVENUE_MIN_THRESHOLD_USD - adRevenueUsd).coerceAtLeast(0.0)
+    }
+
+    fun isFanFundingThresholdReached(fanFundingInr: Double): Boolean {
+        return fanFundingInr + 1e-6 >= FAN_FUNDING_MIN_THRESHOLD_INR
+    }
+
+    fun fanFundingProgress(fanFundingInr: Double): Float {
+        return (fanFundingInr / FAN_FUNDING_MIN_THRESHOLD_INR).toFloat().coerceIn(0f, 1f)
+    }
+
+    fun remainingFanFundingInr(fanFundingInr: Double): Double {
+        return (FAN_FUNDING_MIN_THRESHOLD_INR - fanFundingInr).coerceAtLeast(0.0)
+    }
+
+    fun currentBillingCycleKey(nowMillis: Long = System.currentTimeMillis()): String {
+        val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+        val year = cal.get(Calendar.YEAR)
+        val month = cal.get(Calendar.MONTH) + 1
+        return String.format(Locale.US, "%04d-%02d", year, month)
+    }
+
+    fun isTodayScheduleDay(scheduleDay: Int, nowMillis: Long = System.currentTimeMillis()): Boolean {
+        val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+        return cal.get(Calendar.DAY_OF_MONTH) == scheduleDay
+    }
+
+    fun nextMonthlyPayoutDateLabel(
+        scheduleDay: Int,
+        rolloverToNextMonth: Boolean = false,
+        nowMillis: Long = System.currentTimeMillis()
+    ): String {
+        val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+        val todayDay = cal.get(Calendar.DAY_OF_MONTH)
+        if (rolloverToNextMonth || todayDay > scheduleDay) {
+            cal.add(Calendar.MONTH, 1)
+        }
+        val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+        cal.set(Calendar.DAY_OF_MONTH, scheduleDay.coerceAtMost(maxDay))
+        val formatter = SimpleDateFormat("d MMM yyyy", Locale.US)
+        return formatter.format(cal.time)
+    }
+
+    fun automatedPayoutRequestId(uid: String, stream: PayoutStream, billingCycle: String = currentBillingCycleKey()): String {
+        val safeUid = uid.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(48)
+        val safeCycle = billingCycle.replace("-", "")
+        val prefix = if (stream == PayoutStream.FAN_FUNDING) "auto_fan" else "auto_ad"
+        return "${prefix}_${safeUid}_${safeCycle}"
     }
 
     fun payoutProgress(balanceUsd: Double): Float {
@@ -689,6 +830,12 @@ object MonetizationEngine {
     fun formatUsd(amountUsd: Double): String {
         val formatter = NumberFormat.getCurrencyInstance(Locale.US)
         return formatter.format(amountUsd.coerceAtLeast(0.0))
+    }
+
+    fun formatInr(amountInr: Double): String {
+        val rounded = kotlin.math.round(amountInr.coerceAtLeast(0.0)).toLong()
+        val nf = NumberFormat.getNumberInstance(Locale("en", "IN"))
+        return "₹${nf.format(rounded)}"
     }
 
     fun subscriberProgress(profile: UserProfile): Float {

@@ -28,17 +28,24 @@
         "monetizationSetupCompleted": { "type": "boolean", "description": "True once the creator submits the one-time Monetization, Bank, PAN & Address setup form" },
         "monetizationSetupStatus": { "type": "string", "enum": ["NOT_SUBMITTED", "PENDING", "APPROVED", "REJECTED"], "description": "Verification state reviewed in Vizmo Master" },
         "monetizationStatus": { "type": "string", "enum": ["not_monetized", "pending", "approved", "rejected", "suspended"], "description": "Standardized lowercase monetization status synced to Vizmo Master" },
+        "payoutStatus": { "type": "string", "enum": ["unverified", "pending", "verified", "rejected"], "description": "One-time Bank & KYC payout verification status; once set to 'verified' by Vizmo Master, monthly 5th and 15th payouts run automatically" },
         "streetAddress": { "type": "string", "description": "Creator street/village/house address" },
         "cityDistrict": { "type": "string", "description": "Creator city or district" },
         "state": { "type": "string", "description": "Creator state" },
         "pinCode": { "type": "string", "description": "6-digit Indian PIN code" },
         "contactPhone": { "type": "string", "description": "10-digit contact phone number" },
         "fullAddress": { "type": "string", "description": "Formatted full address synced for KYC and administration" },
-        "creatorBalanceUsd": { "type": "number", "description": "Unpaid accrued creator share awaiting $50 USD minimum payout" },
+        "creatorWallet": { "type": "number", "description": "Automated creator wallet balance credited immediately from Live Cheers & Channel Memberships (70% split)" },
+        "creatorBalanceUsd": { "type": "number", "description": "Combined unpaid accrued creator share in USD" },
+        "adRevenueBalance": { "type": "number", "description": "Stream A unpaid Ad Revenue balance in USD (automated 5th monthly payout when >= $50 USD)" },
+        "fanFundingBalance": { "type": "number", "description": "Stream B unpaid Live Gifts & Channel Join Membership 70% creator share in INR (automated 15th monthly payout when >= ₹2,000 INR)" },
+        "fanFundingBalanceUsd": { "type": "number", "description": "Stream B unpaid fan funding balance in USD equivalent" },
         "lifetimeCreatorEarningsUsd": { "type": "number", "description": "Cumulative lifetime creator ad share accrued across Shorts (70%) and Long-format (65%)" },
-        "totalPaidOutUsd": { "type": "number", "description": "Cumulative payouts settled" },
+        "totalPaidOutUsd": { "type": "number", "description": "Cumulative payouts settled in USD" },
+        "totalPaidOutInr": { "type": "number", "description": "Cumulative Stream B payouts settled in INR" },
         "adSenseProfileStatus": { "type": "string", "description": "Linked payout readiness status" },
-        "payoutThresholdUsd": { "type": "number", "description": "Minimum payout threshold ($50 USD)" },
+        "payoutThresholdUsd": { "type": "number", "description": "Stream A minimum payout threshold ($50 USD)" },
+        "fanFundingThresholdInr": { "type": "number", "description": "Stream B minimum payout threshold (₹2,000 INR)" },
         "strikeCount": { "type": "integer", "description": "Cumulative AI safety & copyright violation strikes (0-10; >= 3 auto-disables monetization and suspends account)" },
         "monetizationEnabled": { "type": "boolean", "description": "Whether creator monetization is allowed (automatically set to false when strikeCount >= 3)" },
         "accountSuspended": { "type": "boolean", "description": "True automatically when strikeCount >= 3 or suspended by Vizmo Master" },
@@ -189,9 +196,10 @@
         "strikeLocked": { "type": "boolean", "description": "True only after the correction window expires unfixed and the strike is permanently recorded" },
         "appealNote": { "type": "string", "description": "Optional creator correction or appeal note submitted for AI re-verification" },
         "audioMutedTrimmed": { "type": "boolean", "description": "True when creator trimmed or muted copyrighted audio segment during correction" },
-        "isBoosted": { "type": "boolean", "description": "True when an active paid Boost promotion is enabled by Vizmo Master" },
-        "boostExpiresAt": { "type": "string", "format": "date-time", "description": "Boost expiry timestamp (or epoch millis) after which promoted priority expires" },
-        "boostPackageId": { "type": "string", "description": "Optional active boost package tier ID" },
+        "isBoosted": { "type": "boolean", "description": "True when an active paid Boost promotion is activated automatically upon payment capture" },
+        "boostExpiresAt": { "type": "string", "format": "date-time", "description": "Valid Firestore Timestamp after which promoted priority expires" },
+        "boostPackageId": { "type": "string", "description": "Active boost package tier ID" },
+        "boostPaymentId": { "type": "string", "description": "Automated gateway payment ID that activated this boost instantly" },
         "paidPartnership": { "type": "boolean", "description": "True when the creator discloses the video or Short as a Paid Partnership / sponsored promotion" },
         "sponsorBrandName": { "type": "string", "description": "Optional sponsor or brand partner name disclosed by the creator (max 80 chars)" },
         "isLiveReplay": { "type": "boolean", "description": "True when a live broadcast has ended and is saved as a 7-day temporary live replay" },
@@ -380,17 +388,26 @@
     },
     "CreatorEarnings": {
       "title": "CreatorEarnings",
-      "description": "Real-time accrued earnings summary per creator across Shorts (70/30) and Long-Format (65/35)",
+      "description": "Real-time accrued earnings summary per creator across Stream A Ad Revenue (5th, Min $50 USD) and Stream B Live Gifts & Memberships (15th, Min ₹2,000 INR)",
       "type": "object",
       "properties": {
         "creatorId": { "type": "string" },
         "userId": { "type": "string" },
+        "payoutStatus": { "type": "string", "enum": ["unverified", "pending", "verified", "rejected"] },
+        "creatorWallet": { "type": "number", "description": "Automated creator wallet balance synced across Live Cheers, Memberships, and Ad revenue" },
         "balanceUsd": { "type": "number" },
+        "adRevenueBalance": { "type": "number", "description": "Stream A unpaid Ad Revenue balance in USD (5th monthly payout, Min $50 USD)" },
+        "fanFundingBalance": { "type": "number", "description": "Stream B unpaid Live Gifts & Join Membership 70% share in INR (15th monthly payout, Min ₹2,000 INR)" },
+        "fanFundingBalanceUsd": { "type": "number", "description": "Stream B unpaid balance in USD equivalent" },
         "lifetimeEarningsUsd": { "type": "number" },
         "shortsEarningsUsd": { "type": "number" },
         "longFormatEarningsUsd": { "type": "number" },
+        "liveCheerEarningsUsd": { "type": "number", "description": "Cumulative 70% creator share from automated Live Cheer Gifts" },
+        "membershipEarningsUsd": { "type": "number", "description": "Cumulative 70% creator share from automated Channel Memberships" },
         "totalPaidOutUsd": { "type": "number" },
+        "totalPaidOutInr": { "type": "number" },
         "payoutThresholdUsd": { "type": "number" },
+        "fanFundingThresholdInr": { "type": "number" },
         "shortsMonetized": { "type": "boolean" },
         "longFormatMonetized": { "type": "boolean" },
         "adSenseProfileStatus": { "type": "string" },
@@ -405,7 +422,7 @@
     },
     "PayoutRequest": {
       "title": "PayoutRequest",
-      "description": "Creator payout request created once balance reaches the $50 USD threshold, synced to Vizmo Master",
+      "description": "Automated dual-schedule creator payout queued on the 5th (Ad Revenue >= $50 USD) or 15th (Gifts & Memberships >= ₹2,000 INR) for verified accounts in Vizmo Master",
       "type": "object",
       "properties": {
         "requestId": { "type": "string" },
@@ -413,8 +430,16 @@
         "creatorId": { "type": "string" },
         "creatorName": { "type": "string" },
         "creatorHandle": { "type": "string" },
+        "payoutStream": { "type": "string", "enum": ["ad_revenue", "fan_funding"], "description": "Stream A (ad_revenue, 5th, $50+ USD) or Stream B (fan_funding, 15th, ₹2,000+ INR)" },
+        "scheduleDay": { "type": "integer", "enum": [5, 15], "description": "Scheduled monthly payout day (5 or 15)" },
+        "currency": { "type": "string", "enum": ["USD", "INR"] },
         "amountUsd": { "type": "number" },
+        "amountInr": { "type": "number" },
         "transferAmountUsd": { "type": "number" },
+        "billingCycle": { "type": "string", "description": "Monthly billing cycle key (yyyy-MM)" },
+        "autoTriggered": { "type": "boolean", "description": "True when automatically queued on the 5th/15th without manual creator submission" },
+        "payoutStatusSnapshot": { "type": "string", "enum": ["unverified", "pending", "verified", "rejected"] },
+        "batchId": { "type": "string", "description": "Batch disbursement identifier assigned by Vizmo Master one-click disburse" },
         "shortsSplitPercent": { "type": "integer" },
         "longSplitPercent": { "type": "integer" },
         "paymentMethod": { "type": "string", "enum": ["BANK_TRANSFER_NEFT_IMPS", "GOOGLE_ADSENSE_ADMOB"] },
@@ -435,15 +460,20 @@
     },
     "PayoutTransaction": {
       "title": "PayoutTransaction",
-      "description": "Completed payout transaction settlement record linked to a payout request",
+      "description": "Completed payout transaction settlement record linked to a 5th Ad Revenue or 15th Gifts & Memberships batch payout",
       "type": "object",
       "properties": {
         "transactionId": { "type": "string" },
         "requestId": { "type": "string" },
         "userId": { "type": "string" },
         "creatorId": { "type": "string" },
+        "payoutStream": { "type": "string", "enum": ["ad_revenue", "fan_funding"] },
+        "scheduleDay": { "type": "integer", "enum": [5, 15] },
+        "currency": { "type": "string", "enum": ["USD", "INR"] },
         "amountUsd": { "type": "number" },
+        "amountInr": { "type": "number" },
         "transferAmountUsd": { "type": "number" },
+        "batchId": { "type": "string" },
         "paymentMethod": { "type": "string", "enum": ["BANK_TRANSFER_NEFT_IMPS", "GOOGLE_ADSENSE_ADMOB"] },
         "linkedEmail": { "type": "string" },
         "status": { "type": "string", "enum": ["PAID", "AUTO_COMPLETED"] },
@@ -577,6 +607,12 @@
         "creatorShareUsd": { "type": "number" },
         "platformCommissionUsd": { "type": "number" },
         "message": { "type": "string", "description": "Optional short viewer cheer message (max 140 chars)" },
+        "paymentId": { "type": "string", "description": "Automated gateway payment ID" },
+        "orderId": { "type": "string" },
+        "paymentGateway": { "type": "string" },
+        "paymentMethod": { "type": "string" },
+        "voucherNumber": { "type": "string" },
+        "paymentStatus": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -606,6 +642,12 @@
         "creatorShareUsd": { "type": "number" },
         "platformCommissionUsd": { "type": "number" },
         "status": { "type": "string", "enum": ["ACTIVE", "CANCELLED"] },
+        "paymentId": { "type": "string", "description": "Automated gateway payment ID" },
+        "orderId": { "type": "string" },
+        "paymentGateway": { "type": "string" },
+        "paymentMethod": { "type": "string" },
+        "voucherNumber": { "type": "string" },
+        "paymentStatus": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -633,7 +675,7 @@
     },
     "BoostRequest": {
       "title": "BoostRequest",
-      "description": "Creator Video or Short Boost promotion request with selected package tier and payment UTR / Transaction ID",
+      "description": "100% automated Video or Short Boost campaign activated instantly upon Razorpay / Play Billing payment capture with zero manual UTR or admin approval",
       "type": "object",
       "properties": {
         "requestId": { "type": "string" },
@@ -642,6 +684,7 @@
         "formatType": { "type": "string", "enum": ["LONG_FORMAT", "SHORTS"] },
         "creatorId": { "type": "string" },
         "userId": { "type": "string" },
+        "uid": { "type": "string" },
         "creatorName": { "type": "string" },
         "creatorHandle": { "type": "string" },
         "packageId": { "type": "string", "enum": ["STARTER_24H", "GROWTH_3D", "VIRAL_7D", "MAX_14D"] },
@@ -649,13 +692,14 @@
         "durationHours": { "type": "integer" },
         "estimatedReachLabel": { "type": "string" },
         "amountInr": { "type": "number" },
-        "utrNumber": { "type": "string" },
-        "fundingBankName": { "type": "string" },
-        "fundingBankAccount": { "type": "string" },
-        "fundingIfscCode": { "type": "string" },
-        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "ACTIVE", "REJECTED", "EXPIRED"] },
-        "reviewNotes": { "type": "string" },
-        "reviewedBy": { "type": "string" },
+        "amountUsd": { "type": "number" },
+        "paymentId": { "type": "string" },
+        "orderId": { "type": "string" },
+        "paymentGateway": { "type": "string" },
+        "paymentMethod": { "type": "string" },
+        "voucherNumber": { "type": "string" },
+        "paymentStatus": { "type": "string", "enum": ["captured"] },
+        "status": { "type": "string", "enum": ["active", "ACTIVE", "EXPIRED"] },
         "boostExpiresAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -663,7 +707,8 @@
       "required": [
         "requestId", "videoId", "mediaTitle", "formatType", "creatorId", "userId",
         "creatorName", "creatorHandle", "packageId", "packageName", "durationHours",
-        "estimatedReachLabel", "amountInr", "utrNumber", "status", "createdAt", "updatedAt"
+        "estimatedReachLabel", "amountInr", "paymentId", "paymentStatus",
+        "boostExpiresAt", "status", "createdAt", "updatedAt"
       ]
     },
     "FlaggedComment": {
@@ -830,7 +875,7 @@
       "type": "object",
       "properties": {
         "notificationId": { "type": "string" },
-        "type": { "type": "string", "enum": ["new_user", "new_upload", "ai_strike", "support_ticket", "payout_request", "kyc_request"] },
+        "type": { "type": "string", "enum": ["new_user", "new_upload", "ai_strike", "support_ticket", "payout_request", "kyc_request", "automated_payment"] },
         "title": { "type": "string" },
         "message": { "type": "string" },
         "uid": { "type": "string" },
@@ -928,6 +973,171 @@
         "active": { "type": "boolean" },
         "name": { "type": "string" }
       }
+    },
+    "CreatorWallet": {
+      "title": "CreatorWallet",
+      "description": "Real-time automated creator earnings wallet credited immediately upon 70% Live Cheer and Channel Membership payment capture (Stream B 15th monthly payout, Min ₹2,000 INR)",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "creatorId": { "type": "string" },
+        "creatorWallet": { "type": "number" },
+        "balanceUsd": { "type": "number" },
+        "fanFundingBalance": { "type": "number", "description": "Unpaid Stream B 70% creator share in INR (Min ₹2,000 for 15th monthly payout)" },
+        "fanFundingBalanceUsd": { "type": "number", "description": "Unpaid Stream B 70% creator share in USD equivalent" },
+        "lifetimeEarningsUsd": { "type": "number" },
+        "liveCheerEarningsUsd": { "type": "number" },
+        "membershipEarningsUsd": { "type": "number" },
+        "totalPaidOutUsd": { "type": "number" },
+        "totalPaidOutInr": { "type": "number" },
+        "payoutThresholdUsd": { "type": "number" },
+        "fanFundingThresholdInr": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "creatorId", "creatorWallet", "balanceUsd", "lifetimeEarningsUsd", "totalPaidOutUsd", "payoutThresholdUsd", "createdAt", "updatedAt"]
+    },
+    "PaymentVoucher": {
+      "title": "PaymentVoucher",
+      "description": "Auto-generated immutable digital payment voucher/receipt issued on automated Razorpay / Google Play Billing payment_success callback",
+      "type": "object",
+      "properties": {
+        "voucherId": { "type": "string" },
+        "voucherNumber": { "type": "string" },
+        "uid": { "type": "string" },
+        "payerUserId": { "type": "string" },
+        "payerName": { "type": "string" },
+        "payerEmail": { "type": "string" },
+        "creatorId": { "type": "string" },
+        "creatorName": { "type": "string" },
+        "actionType": { "type": "string", "enum": ["live_cheer", "channel_membership", "video_boost"] },
+        "targetId": { "type": "string" },
+        "itemTitle": { "type": "string" },
+        "itemSubtitle": { "type": "string" },
+        "grossAmountUsd": { "type": "number" },
+        "grossAmountInr": { "type": "number" },
+        "creatorShareUsd": { "type": "number" },
+        "platformCommissionUsd": { "type": "number" },
+        "paymentGateway": { "type": "string" },
+        "paymentId": { "type": "string" },
+        "orderId": { "type": "string" },
+        "paymentMethod": { "type": "string" },
+        "paymentStatus": { "type": "string", "enum": ["captured"] },
+        "fulfillmentStatus": { "type": "string", "enum": ["delivered", "active"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "voucherId", "voucherNumber", "uid", "payerUserId", "payerName", "creatorId", "creatorName",
+        "actionType", "targetId", "itemTitle", "grossAmountUsd", "grossAmountInr",
+        "creatorShareUsd", "platformCommissionUsd", "paymentGateway", "paymentId",
+        "paymentMethod", "paymentStatus", "fulfillmentStatus", "createdAt", "updatedAt"
+      ]
+    },
+    "PlatformRevenueEntry": {
+      "title": "PlatformRevenueEntry",
+      "description": "Immutable live platform revenue ledger entry synced automatically to Vizmo Master revenue counters (30% on Live Cheers & Memberships, 100% on Video Boosts)",
+      "type": "object",
+      "properties": {
+        "revenueId": { "type": "string" },
+        "sourceType": { "type": "string", "enum": ["live_cheer", "channel_membership", "video_boost"] },
+        "payerUid": { "type": "string" },
+        "payerName": { "type": "string" },
+        "creatorId": { "type": "string" },
+        "creatorName": { "type": "string" },
+        "targetId": { "type": "string" },
+        "itemTitle": { "type": "string" },
+        "grossAmountUsd": { "type": "number" },
+        "grossAmountInr": { "type": "number" },
+        "creatorShareUsd": { "type": "number" },
+        "platformCommissionUsd": { "type": "number" },
+        "paymentGateway": { "type": "string" },
+        "paymentId": { "type": "string" },
+        "orderId": { "type": "string" },
+        "voucherNumber": { "type": "string" },
+        "paymentMethod": { "type": "string" },
+        "status": { "type": "string", "enum": ["captured"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "revenueId", "sourceType", "payerUid", "payerName", "creatorId", "creatorName",
+        "targetId", "itemTitle", "grossAmountUsd", "grossAmountInr", "creatorShareUsd",
+        "platformCommissionUsd", "paymentGateway", "paymentId", "voucherNumber",
+        "paymentMethod", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "AdCampaign": {
+      "title": "AdCampaign",
+      "description": "Active, approved Vizmo AdNetwork campaign fetched for Ad Unit Key vizmo_pub_jfwixlnrtwq (strictly geo-blocked for Pakistan / PK)",
+      "type": "object",
+      "properties": {
+        "campaignId": { "type": "string" },
+        "adUnitKey": { "type": "string", "description": "Target publisher Ad Unit Key (vizmo_pub_jfwixlnrtwq)" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "advertiserName": { "type": "string" },
+        "callToAction": { "type": "string" },
+        "creativeUrl": { "type": "string" },
+        "landingUrl": { "type": "string" },
+        "format": { "type": "string", "enum": ["native", "banner", "interstitial", "all"] },
+        "status": { "type": "string", "enum": ["active", "ACTIVE", "approved", "APPROVED", "paused", "rejected"] },
+        "approvalStatus": { "type": "string", "enum": ["approved", "pending", "rejected"] },
+        "blockedCountries": { "type": "array", "description": "Always includes PK (Pakistan)" },
+        "cpmUsd": { "type": "number" },
+        "cpcUsd": { "type": "number" },
+        "priority": { "type": "integer" },
+        "impressionsCount": { "type": "integer" },
+        "clicksCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["campaignId", "adUnitKey", "title", "landingUrl", "status", "createdAt", "updatedAt"]
+    },
+    "AdNetworkEvent": {
+      "title": "AdNetworkEvent",
+      "description": "Immutable real-time impression or click event tracked back to Vizmo AdNetwork for vizmo_pub_jfwixlnrtwq under the 100% Vizmo-Owned App revenue rule",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string" },
+        "uid": { "type": "string" },
+        "adUnitKey": { "type": "string", "enum": ["vizmo_pub_jfwixlnrtwq"] },
+        "campaignId": { "type": "string" },
+        "advertiserName": { "type": "string" },
+        "eventType": { "type": "string", "enum": ["impression", "click"] },
+        "placement": { "type": "string", "enum": ["home_video_feed", "shorts_interval", "video_watch_banner", "video_watch_interstitial"] },
+        "adFormat": { "type": "string", "enum": ["native", "banner", "interstitial", "all"] },
+        "countryCode": { "type": "string", "description": "ISO country code (PK strictly blocked)" },
+        "landingUrl": { "type": "string" },
+        "revenueRule": { "type": "string", "enum": ["VIZMO_OWNED_100_PERCENT"] },
+        "vizmoOwnedRevenuePercent": { "type": "integer", "enum": [100] },
+        "platformCommissionPercent": { "type": "integer", "enum": [0] },
+        "estimatedRevenueUsd": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "eventId", "uid", "adUnitKey", "campaignId", "advertiserName", "eventType",
+        "placement", "adFormat", "countryCode", "landingUrl", "revenueRule",
+        "vizmoOwnedRevenuePercent", "platformCommissionPercent", "estimatedRevenueUsd",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "AdNetworkStats": {
+      "title": "AdNetworkStats",
+      "description": "Real-time aggregate impressions, clicks, and 100% Vizmo-Owned App revenue for Ad Unit Key vizmo_pub_jfwixlnrtwq",
+      "type": "object",
+      "properties": {
+        "adUnitKey": { "type": "string", "enum": ["vizmo_pub_jfwixlnrtwq"] },
+        "networkName": { "type": "string" },
+        "revenueRule": { "type": "string", "enum": ["VIZMO_OWNED_100_PERCENT"] },
+        "vizmoOwnedRevenuePercent": { "type": "integer", "enum": [100] },
+        "impressionsCount": { "type": "integer" },
+        "clicksCount": { "type": "integer" },
+        "vizmoOwnedRevenueUsd": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["adUnitKey", "networkName", "revenueRule", "vizmoOwnedRevenuePercent", "impressionsCount", "clicksCount", "vizmoOwnedRevenueUsd", "updatedAt"]
     }
   },
   "firestore": {
@@ -1085,7 +1295,31 @@
     },
     "/admin_notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/AdminNotification" },
-      "description": "Real-time activity alerts (new_user, new_upload, ai_strike, support_ticket, payout_request, kyc_request) for Vizmo Master"
+      "description": "Real-time activity alerts (new_user, new_upload, ai_strike, support_ticket, payout_request, kyc_request, automated_payment) for Vizmo Master"
+    },
+    "/creator_wallets/{creatorId}": {
+      "schema": { "$ref": "#/entities/CreatorWallet" },
+      "description": "Real-time automated creator earnings wallet credited immediately on Live Cheer and Channel Membership payment capture"
+    },
+    "/payment_vouchers/{voucherId}": {
+      "schema": { "$ref": "#/entities/PaymentVoucher" },
+      "description": "Auto-generated immutable digital payment vouchers visible to payer, creator, and Vizmo Master"
+    },
+    "/platform_revenue/{revenueId}": {
+      "schema": { "$ref": "#/entities/PlatformRevenueEntry" },
+      "description": "Live automated platform commission and boost revenue entries powering Vizmo Master revenue counters"
+    },
+    "/ad_campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/AdCampaign" },
+      "description": "Vizmo AdNetwork active & approved campaigns served for vizmo_pub_jfwixlnrtwq with strict Pakistan (PK) geo-blocking"
+    },
+    "/ad_network_events/{eventId}": {
+      "schema": { "$ref": "#/entities/AdNetworkEvent" },
+      "description": "Real-time immutable impression and click events for Vizmo AdNetwork (100% Vizmo-Owned App revenue rule)"
+    },
+    "/ad_network_stats/{adUnitKey}": {
+      "schema": { "$ref": "#/entities/AdNetworkStats" },
+      "description": "Live aggregate impressions, clicks, and 100% Vizmo-Owned revenue totals for vizmo_pub_jfwixlnrtwq"
     }
   }
 }

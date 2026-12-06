@@ -42,6 +42,8 @@ credentials = "1.5.0"
 googleid = "1.1.1"
 media3 = "1.5.1"
 playServicesAds = "23.6.0"
+razorpayCheckout = "1.6.41"
+playBilling = "7.1.1"
 
 
 [libraries]
@@ -104,6 +106,8 @@ androidx-media3-exoplayer = { group = "androidx.media3", name = "media3-exoplaye
 androidx-media3-exoplayer-ima = { group = "androidx.media3", name = "media3-exoplayer-ima", version.ref = "media3" }
 androidx-media3-ui = { group = "androidx.media3", name = "media3-ui", version.ref = "media3" }
 play-services-ads = { group = "com.google.android.gms", name = "play-services-ads", version.ref = "playServicesAds" }
+razorpay-checkout = { group = "com.razorpay", name = "checkout", version.ref = "razorpayCheckout" }
+play-billing-ktx = { group = "com.android.billingclient", name = "billing-ktx", version.ref = "playBilling" }
 
 
 [plugins]

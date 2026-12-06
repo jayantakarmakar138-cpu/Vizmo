@@ -60,6 +60,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ads.VizmoAdNetworkFormat
+import com.example.ads.VizmoAdNetworkInterstitialOverlay
+import com.example.ads.VizmoAdNetworkPlacement
 import com.example.ads.VizmoInterstitialAdController
 import com.example.ads.VizmoShortsNativeAdController
 import com.example.ai.configureAppCheck
@@ -70,6 +73,7 @@ import com.example.data.MonetizationEngine
 import com.example.data.VizmoAdFormat
 import com.example.data.VizmoAdSurface
 import com.example.data.VizmoFirestoreRepository
+import com.example.data.VizmoPaymentGatewayManager
 import com.example.data.VizmoShareFormatter
 import com.example.data.model.VideoCategory
 import com.example.data.model.VideoFormatType
@@ -82,6 +86,7 @@ import com.example.ui.components.BrandCollabRequestBottomSheet
 import com.example.ui.components.ChannelMembershipBottomSheet
 import com.example.ui.components.CreateChannelBottomSheet
 import com.example.ui.components.CreateContentBottomSheet
+import com.example.ui.components.DigitalPaymentVoucherDialog
 import com.example.ui.components.EditProfileBottomSheet
 import com.example.ui.components.EditThumbnailBottomSheet
 import com.example.ui.components.EditVideoSeoBottomSheet
@@ -97,8 +102,11 @@ import com.example.ui.components.SupportTicketsBottomSheet
 import com.example.ui.components.VideoOptionsBottomSheet
 import com.example.ui.components.VizmoBottomBar
 import com.example.ui.components.VizmoNavigationRail
+import com.example.ui.components.VizmoPaymentCheckoutSheet
 import com.example.ui.components.VizmoPlayerOverlay
 import com.example.ui.components.VizmoTopBar
+import com.razorpay.PaymentData
+import com.razorpay.PaymentResultWithDataListener
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CreatorChannelScreen
 import com.example.ui.screens.HomeScreen
@@ -118,13 +126,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class MainActivity : ComponentActivity() {
+class MainActivity : ComponentActivity(), PaymentResultWithDataListener {
     private var deepLinkVideoId by mutableStateOf<String?>(null)
     private var deepLinkChannelId by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
+        VizmoPaymentGatewayManager.preload(this)
         runCatching { extractDeepLinks(intent) }
         runCatching {
             enableEdgeToEdge(
@@ -150,6 +159,14 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onPaymentSuccess(razorpayPaymentId: String?, paymentData: PaymentData?) {
+        VizmoPaymentGatewayManager.handleRazorpayPaymentSuccess(razorpayPaymentId, paymentData)
+    }
+
+    override fun onPaymentError(code: Int, response: String?, paymentData: PaymentData?) {
+        VizmoPaymentGatewayManager.handleRazorpayPaymentError(code, response, paymentData)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -419,7 +436,9 @@ private fun VizmoAppContent(
         uiState.activePostCommentsId != null ||
         uiState.activeLiveBroadcast != null ||
         uiState.editingThumbnailTarget != null ||
-        uiState.brandCollabTargetChannel != null
+        uiState.brandCollabTargetChannel != null ||
+        uiState.activeCheckoutRequest != null ||
+        uiState.latestPaymentVoucher != null
     val isLongPlayerActive = !showSplash &&
         !isBlockingBrowseOrModal &&
         uiState.activeVideo != null &&
@@ -457,6 +476,7 @@ private fun VizmoAppContent(
 
     // Trigger pre-roll video interstitial ONLY when opening a YouTube-backed Long-Format stream
     // (ExoPlayer streams natively use Google Media3 IMA SDK ImaAdsLoader inside the player viewport).
+    // Tries Google AdMob first, falling back seamlessly to Vizmo AdNetwork interstitial if AdMob did not fill.
     LaunchedEffect(uiState.activeVideoId, isLongPlayerActive) {
         val video = uiState.activeVideo
         if (video != null && isLongPlayerActive && !video.youtubeVideoId.isNullOrBlank()) {
@@ -465,7 +485,7 @@ private fun VizmoAppContent(
                 formatType = video.formatType,
                 viewCount = video.viewCount
             )
-            interstitialAdController.maybeShowAdForStream(
+            val showedAdMob = interstitialAdController.maybeShowAdForStream(
                 activity = activity,
                 surface = VizmoAdSurface.LONG_FORMAT_PLAYER,
                 isPlayerExpanded = true,
@@ -486,6 +506,12 @@ private fun VizmoAppContent(
                 },
                 onAfterAdDismissed = { isPausedForAd = false }
             )
+            if (!showedAdMob) {
+                viewModel.maybeTriggerVizmoAdNetworkInterstitial(
+                    placement = VizmoAdNetworkPlacement.VIDEO_WATCH_INTERSTITIAL,
+                    contextKey = "preroll_${video.id}"
+                )
+            }
         }
     }
 
@@ -740,7 +766,24 @@ private fun VizmoAppContent(
                                 onTogglePostLike = viewModel::toggleLikeCommunityPost,
                                 onOpenPostComments = viewModel::openPostComments,
                                 onSharePost = shareCommunityPost,
-                                onDeletePost = viewModel::deleteCommunityPost
+                                onDeletePost = viewModel::deleteCommunityPost,
+                                vizmoAdNetworkCampaigns = uiState.vizmoAdNetworkCampaigns,
+                                onVizmoFeedAdImpression = { campaign, slotKey ->
+                                    viewModel.trackVizmoAdImpression(
+                                        campaign = campaign,
+                                        placement = VizmoAdNetworkPlacement.HOME_VIDEO_FEED,
+                                        adFormat = VizmoAdNetworkFormat.NATIVE,
+                                        dedupeKey = slotKey
+                                    )
+                                },
+                                onVizmoFeedAdClick = { campaign ->
+                                    viewModel.onVizmoAdClicked(
+                                        context = context,
+                                        campaign = campaign,
+                                        placement = VizmoAdNetworkPlacement.HOME_VIDEO_FEED,
+                                        adFormat = VizmoAdNetworkFormat.NATIVE
+                                    )
+                                }
                             )
                         }
 
@@ -761,7 +804,7 @@ private fun VizmoAppContent(
                                 onChannelClick = { channelId ->
                                     viewModel.openCreatorChannel(channelId)
                                 },
-                                isPausedForAd = isPausedForAd,
+                                isPausedForAd = isPausedForAd || uiState.activeVizmoAdNetworkInterstitial != null,
                                 sponsoredNativeAd = shortsNativeAdController.loadedNativeAd,
                                 isShowingSponsoredAd = isShowingSponsoredShortAd,
                                 onSponsoredAdImpression = { shortItem ->
@@ -783,7 +826,7 @@ private fun VizmoAppContent(
                                 },
                                 onShortViewed = { shortItem, scrollCount ->
                                     viewModel.recordShortView(shortItem.id)
-                                    if (isShortsFeedActive && !isShowingSponsoredShortAd) {
+                                    if (isShortsFeedActive && !isShowingSponsoredShortAd && uiState.activeVizmoAdNetworkInterstitial == null) {
                                         val beneficiary = MonetizationEngine.evaluateRevenueBeneficiary(
                                             creator = shortItem.creator,
                                             formatType = VideoFormatType.SHORTS,
@@ -811,19 +854,30 @@ private fun VizmoAppContent(
                                             },
                                             onAfterAdDismissed = { isPausedForAd = false }
                                         )
-                                        if (!showedInterstitial &&
-                                            scrollCount >= 2 &&
-                                            scrollCount % 3 == 2 &&
-                                            MonetizationEngine.canDisplayAdOnSurface(
-                                                surface = VizmoAdSurface.SHORTS_VERTICAL_FEED,
-                                                isPlayerExpanded = true,
-                                                isActivelyPlaying = true,
-                                                formatType = VideoFormatType.SHORTS,
-                                                viewCount = shortItem.viewCount,
-                                                shortsScrollCount = scrollCount
-                                            )
-                                        ) {
-                                            isShowingSponsoredShortAd = true
+                                        if (!showedInterstitial && scrollCount >= 2 && scrollCount % 3 == 2) {
+                                            // Smart rotation/fallback: serve Vizmo AdNetwork interstitial on alternating intervals
+                                            // or whenever AdMob native/interstitial did not fill.
+                                            val preferVizmoNetwork = (scrollCount % 6 == 2) || shortsNativeAdController.loadedNativeAd == null
+                                            val showedVizmoAd = if (preferVizmoNetwork) {
+                                                viewModel.maybeTriggerVizmoAdNetworkInterstitial(
+                                                    placement = VizmoAdNetworkPlacement.SHORTS_INTERVAL,
+                                                    contextKey = "short_${shortItem.id}_$scrollCount"
+                                                )
+                                            } else {
+                                                false
+                                            }
+                                            if (!showedVizmoAd &&
+                                                MonetizationEngine.canDisplayAdOnSurface(
+                                                    surface = VizmoAdSurface.SHORTS_VERTICAL_FEED,
+                                                    isPlayerExpanded = true,
+                                                    isActivelyPlaying = true,
+                                                    formatType = VideoFormatType.SHORTS,
+                                                    viewCount = shortItem.viewCount,
+                                                    shortsScrollCount = scrollCount
+                                                )
+                                            ) {
+                                                isShowingSponsoredShortAd = true
+                                            }
                                         }
                                     }
                                 },
@@ -920,7 +974,18 @@ private fun VizmoAppContent(
                                 onDownloadLiveReplayClick = viewModel::downloadLiveReplay,
                                 supportTicketsCount = uiState.supportTickets.size,
                                 openSupportTicketsCount = uiState.openSupportTicketsCount,
-                                onOpenSupportClick = viewModel::openSupportSheet
+                                onOpenSupportClick = viewModel::openSupportSheet,
+                                paymentVouchers = uiState.paymentVouchers,
+                                onOpenVoucher = viewModel::openPaymentVoucher,
+                                isMasterAdmin = uiState.isMasterAdmin,
+                                masterPendingAdPayoutCount = uiState.masterAdPayoutQueue.count {
+                                    it.status.equals("pending", ignoreCase = true)
+                                },
+                                masterPendingFanPayoutCount = uiState.masterFanPayoutQueue.count {
+                                    it.status.equals("pending", ignoreCase = true)
+                                },
+                                masterPendingKycCount = uiState.masterPendingKycRequests.size,
+                                onOpenMasterPayoutPanel = viewModel::openMasterPayoutSheet
                             )
                         }
                     }
@@ -984,7 +1049,7 @@ private fun VizmoAppContent(
                     onChannelClick = { channelId -> viewModel.openCreatorChannel(channelId) },
                     userInitials = uiState.userProfile.avatarInitials,
                     isCloudSynced = uiState.userProfile.uid.isNotBlank() && uiState.userProfile.uid != "guest_creator",
-                    isPausedForAd = isPausedForAd,
+                    isPausedForAd = isPausedForAd || uiState.activeVizmoAdNetworkInterstitial != null,
                     onTriggerMidRollAd = { video ->
                         if (isLongPlayerActive) {
                             val beneficiary = MonetizationEngine.evaluateRevenueBeneficiary(
@@ -992,7 +1057,7 @@ private fun VizmoAppContent(
                                 formatType = video.formatType,
                                 viewCount = video.viewCount
                             )
-                            interstitialAdController.maybeShowAdForStream(
+                            val showedAdMob = interstitialAdController.maybeShowAdForStream(
                                 activity = activity,
                                 surface = VizmoAdSurface.LONG_FORMAT_PLAYER,
                                 isPlayerExpanded = true,
@@ -1013,6 +1078,12 @@ private fun VizmoAppContent(
                                 },
                                 onAfterAdDismissed = { isPausedForAd = false }
                             )
+                            if (!showedAdMob) {
+                                viewModel.maybeTriggerVizmoAdNetworkInterstitial(
+                                    placement = VizmoAdNetworkPlacement.VIDEO_WATCH_INTERSTITIAL,
+                                    contextKey = "midroll_${video.id}"
+                                )
+                            }
                         }
                     },
                     onVideoAdImpression = { video, adFormat ->
@@ -1034,7 +1105,27 @@ private fun VizmoAppContent(
                     isPostingComment = uiState.isCheckingCommentSafety,
                     onSignInPrompt = onSignOutClick,
                     onOpenLiveGiftPicker = { viewModel.openLiveGiftPicker(activeVideo.id) },
-                    onOpenMembershipSheet = { viewModel.openChannelMembershipSheet(activeVideo.channel.id) }
+                    onOpenMembershipSheet = { viewModel.openChannelMembershipSheet(activeVideo.channel.id) },
+                    vizmoAdNetworkWatchCampaign = viewModel.pickVizmoAdCampaignForSlot(
+                        format = VizmoAdNetworkFormat.BANNER,
+                        slotIndex = activeVideo.id.hashCode()
+                    ),
+                    onVizmoWatchAdImpression = { campaign, dedupeKey ->
+                        viewModel.trackVizmoAdImpression(
+                            campaign = campaign,
+                            placement = VizmoAdNetworkPlacement.VIDEO_WATCH_BANNER,
+                            adFormat = VizmoAdNetworkFormat.BANNER,
+                            dedupeKey = dedupeKey
+                        )
+                    },
+                    onVizmoWatchAdClick = { campaign ->
+                        viewModel.onVizmoAdClicked(
+                            context = context,
+                            campaign = campaign,
+                            placement = VizmoAdNetworkPlacement.VIDEO_WATCH_BANNER,
+                            adFormat = VizmoAdNetworkFormat.BANNER
+                        )
+                    }
                 )
             }
         }
@@ -1308,7 +1399,7 @@ private fun VizmoAppContent(
                 hostName = hostName,
                 streamTitle = streamTitle,
                 recentCheers = uiState.activeLiveCheers.filter { it.videoId == giftPickerVideoId },
-                onSendGift = { gift, msg -> viewModel.sendLiveCheer(giftPickerVideoId, gift, msg) },
+                onSendGift = { gift, msg -> viewModel.initiateLiveCheerCheckout(giftPickerVideoId, gift, msg) },
                 onDismiss = viewModel::closeLiveGiftPicker
             )
         }
@@ -1321,7 +1412,7 @@ private fun VizmoAppContent(
                 activeMembership = uiState.activeMembershipsByCreatorId[membershipSheetChannel.id],
                 isOwnChannel = membershipSheetChannel.id == ownUid,
                 onConfirmMembership = { tier ->
-                    viewModel.joinOrUpgradeMembership(membershipSheetChannel.id, tier)
+                    viewModel.initiateMembershipCheckout(membershipSheetChannel.id, tier)
                 },
                 onCancelMembership = {
                     viewModel.cancelChannelMembership(membershipSheetChannel.id)
@@ -1334,15 +1425,53 @@ private fun VizmoAppContent(
         if (boostTarget != null) {
             BoostPromoteBottomSheet(
                 target = boostTarget,
-                fundingBank = uiState.platformFundingBank,
-                isLoadingFundingBank = uiState.isLoadingPlatformFundingBank,
                 isSubmitting = uiState.isSubmittingBoostRequest,
                 existingRequestsForMedia = uiState.userBoostRequests.filter { it.videoId == boostTarget.mediaId },
-                onRefreshFundingBank = viewModel::refreshPlatformFundingBankConfig,
-                onSubmitBoostRequest = { pkg, utr ->
-                    viewModel.submitBoostRequest(boostTarget, pkg, utr)
+                onSelectPackageForCheckout = { pkg ->
+                    viewModel.initiateBoostCheckout(boostTarget, pkg)
                 },
                 onDismiss = viewModel::closeBoostSheet
+            )
+        }
+
+        val checkoutRequest = uiState.activeCheckoutRequest
+        if (checkoutRequest != null) {
+            VizmoPaymentCheckoutSheet(
+                request = checkoutRequest,
+                isProcessing = uiState.isProcessingCheckout,
+                errorMessage = uiState.checkoutErrorMessage,
+                onPayNow = { method, methodSummary, upiVpa ->
+                    val hostActivity = activity
+                    if (hostActivity == null) {
+                        viewModel.onAutomatedPaymentFailed("Unable to launch payment sheet on this screen.")
+                    } else {
+                        viewModel.setCheckoutProcessing(true)
+                        VizmoPaymentGatewayManager.startAutomatedCheckout(
+                            activity = hostActivity,
+                            request = checkoutRequest,
+                            method = method,
+                            methodSummary = methodSummary,
+                            customerName = uiState.userProfile.name,
+                            customerEmail = uiState.userProfile.email,
+                            upiVpa = upiVpa,
+                            onSuccess = { callback ->
+                                viewModel.handleAutomatedPaymentSuccess(callback)
+                            },
+                            onFailure = { err ->
+                                viewModel.onAutomatedPaymentFailed(err)
+                            }
+                        )
+                    }
+                },
+                onDismiss = viewModel::closeCheckoutSheet
+            )
+        }
+
+        val latestVoucher = uiState.latestPaymentVoucher
+        if (latestVoucher != null) {
+            DigitalPaymentVoucherDialog(
+                voucher = latestVoucher,
+                onDismiss = viewModel::dismissPaymentVoucher
             )
         }
 
@@ -1625,6 +1754,57 @@ private fun VizmoAppContent(
                     }
                 },
                 modifier = Modifier.testTag("comment_safety_warning_dialog")
+            )
+        }
+
+        if (uiState.isMasterAdmin && uiState.isMasterPayoutSheetOpen) {
+            com.example.ui.components.MasterPayoutManagementSheet(
+                adPayoutQueue = uiState.masterAdPayoutQueue,
+                fanPayoutQueue = uiState.masterFanPayoutQueue,
+                pendingKycRequests = uiState.masterPendingKycRequests,
+                isBatchDisbursing = uiState.isMasterBatchDisbursing,
+                approvingKycUid = uiState.masterApprovingKycUid,
+                onBatchDisburseStream = viewModel::batchDisburseMasterPayoutStream,
+                onApproveKyc = viewModel::approveMasterCreatorKyc,
+                onDismiss = viewModel::closeMasterPayoutSheet
+            )
+        }
+
+        val activeVizmoInterstitial = uiState.activeVizmoAdNetworkInterstitial
+        if (activeVizmoInterstitial != null && !uiState.isVizmoAdNetworkGeoBlocked) {
+            BackHandler {
+                viewModel.dismissVizmoAdNetworkInterstitial()
+            }
+            val placement = uiState.activeVizmoAdNetworkInterstitialPlacement
+            val placementLabel = if (placement == VizmoAdNetworkPlacement.SHORTS_INTERVAL) {
+                "Shorts Break"
+            } else {
+                "Video Break"
+            }
+            VizmoAdNetworkInterstitialOverlay(
+                campaign = activeVizmoInterstitial,
+                placementLabel = placementLabel,
+                dedupeKey = uiState.activeVizmoAdNetworkInterstitialKey,
+                onImpression = { campaign, dedupeKey ->
+                    viewModel.trackVizmoAdImpression(
+                        campaign = campaign,
+                        placement = placement,
+                        adFormat = VizmoAdNetworkFormat.INTERSTITIAL,
+                        dedupeKey = dedupeKey
+                    )
+                },
+                onClick = { campaign ->
+                    viewModel.onVizmoAdClicked(
+                        context = context,
+                        campaign = campaign,
+                        placement = placement,
+                        adFormat = VizmoAdNetworkFormat.INTERSTITIAL
+                    )
+                },
+                onDismiss = viewModel::dismissVizmoAdNetworkInterstitial,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(95f)
             )
         }
     }

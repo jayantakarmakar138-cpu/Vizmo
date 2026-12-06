@@ -295,6 +295,13 @@ fun ChannelMembershipBottomSheet(
                         )
                     )
                 }
+                Text(
+                    text = "Instant UPI (GPay, PhonePe, Paytm), Cards, Net Banking & Play Billing · Badge & digital voucher unlock immediately.",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        color = VizmoTextSecondary,
+                        lineHeight = 15.sp
+                    )
+                )
             }
 
             if (isOwnChannel) {
@@ -306,7 +313,7 @@ fun ChannelMembershipBottomSheet(
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     Text(
-                        text = "Channel Memberships are active on your channel. Viewers can join any tier above and 70% of each monthly membership is credited to your creator earnings.",
+                        text = "Channel Memberships are active on your channel. Viewers join instantly via automated checkout and 70% of each membership is auto-credited to your creatorWallet.",
                         style = MaterialTheme.typography.bodySmall.copy(
                             color = VizmoTextPrimary,
                             lineHeight = 17.sp
@@ -339,8 +346,8 @@ fun ChannelMembershipBottomSheet(
                     Text(
                         text = when {
                             isCurrentSelected -> "Current Plan · ${selectedTier.displayName}"
-                            activeMembership?.isActive == true -> "Switch to ${selectedTier.displayName} · ${MonetizationEngine.formatUsd(selectedTier.monthlyPriceUsd)}/mo"
-                            else -> "Join ${selectedTier.displayName} · ${MonetizationEngine.formatUsd(selectedTier.monthlyPriceUsd)}/mo"
+                            activeMembership?.isActive == true -> "Pay & Switch to ${selectedTier.displayName} · ${MonetizationEngine.formatUsd(selectedTier.monthlyPriceUsd)}/mo"
+                            else -> "Pay & Join ${selectedTier.displayName} · ${MonetizationEngine.formatUsd(selectedTier.monthlyPriceUsd)}/mo"
                         },
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,

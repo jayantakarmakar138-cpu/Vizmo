@@ -1233,7 +1233,7 @@ test("Channel memberships enforce member/creator isolation, tier validation, and
   );
 });
 
-test("Boost system enforces platform_settings read-only for creators, boost_requests isolation, and admin-only video boost activation", async () => {
+test("Automated Boost system enforces zero-UTR instant active creation, bounded boostExpiresAt, isolation, and verified paymentId", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
@@ -1243,26 +1243,7 @@ test("Boost system enforces platform_settings read-only for creators, boost_requ
     admin: true,
   }).firestore();
   const now = new Date(Date.now() - 1500);
-
-  const bankConfig = {
-    accountHolderName: "Vizmo Digital Media Pvt Ltd",
-    bankName: "HDFC Bank",
-    accountNumber: "50200012345678",
-    ifscCode: "HDFC0001234",
-    branchName: "Kolkata Salt Lake",
-    upiId: "vizmo.boost@hdfcbank",
-    paymentInstructions: "Transfer exact package amount via IMPS/NEFT/UPI and submit your UTR.",
-    active: true,
-    updatedAt: now,
-  };
-
-  // Creators cannot write platform_settings; Master Admin can
-  await assertFails(aliceDb.collection("platform_settings").doc("funding_bank").set(bankConfig));
-  await assertSucceeds(masterDb.collection("platform_settings").doc("funding_bank").set(bankConfig));
-
-  // Unauthenticated cannot read; signed-in creators can read platform funding bank details
-  await assertFails(unauthDb.collection("platform_settings").doc("funding_bank").get());
-  await assertSucceeds(aliceDb.collection("platform_settings").doc("funding_bank").get());
+  const futureExpiry = new Date(Date.now() + 72 * 3600 * 1000);
 
   // Alice uploads a video (cannot self-set isBoosted on create)
   const videoBase = {
@@ -1272,7 +1253,7 @@ test("Boost system enforces platform_settings read-only for creators, boost_requ
     creatorHandle: "@alice_vizmo",
     creatorAvatarColorHex: 0xffff6600,
     title: "Boost Candidate Video",
-    description: "Original upload ready for promotion",
+    description: "Original upload ready for automated boost",
     videoUrl: "https://storage.googleapis.com/exoplayer-test-media-0/BigBuckBunny_320x180.mp4",
     fallbackStreamUrl: "https://storage.googleapis.com/exoplayer-test-media-0/BigBuckBunny_320x180.mp4",
     formatType: "LONG_FORMAT",
@@ -1294,14 +1275,15 @@ test("Boost system enforces platform_settings read-only for creators, boost_requ
   );
   await assertSucceeds(aliceDb.collection("videos").doc("vid_boost_1").set(videoBase));
 
-  // Alice submits a valid boost request with UTR
-  const validBoostReq = {
-    requestId: "boost_req_001",
+  // Automated instant boost record created strictly on payment_success callback
+  const validAutomatedBoost = {
+    requestId: "boost_auto_001",
     videoId: "vid_boost_1",
     mediaTitle: "Boost Candidate Video",
     formatType: "LONG_FORMAT",
     creatorId: ALICE_UID,
     userId: ALICE_UID,
+    uid: ALICE_UID,
     creatorName: "Alice Studio",
     creatorHandle: "@alice_vizmo",
     packageId: "GROWTH_3D",
@@ -1309,72 +1291,72 @@ test("Boost system enforces platform_settings read-only for creators, boost_requ
     durationHours: 72,
     estimatedReachLabel: "8K - 18K views",
     amountInr: 299,
-    utrNumber: "UTR411229988776",
-    fundingBankName: "HDFC Bank",
-    fundingBankAccount: "50200012345678",
-    fundingIfscCode: "HDFC0001234",
-    status: "PENDING",
+    amountUsd: 3.56,
+    utrNumber: "pay_RzpAutoBoost987654",
+    paymentId: "pay_RzpAutoBoost987654",
+    orderId: "order_vizmo_boost_001",
+    paymentGateway: "razorpay",
+    paymentMethod: "Google Pay (UPI)",
+    voucherNumber: "VZM-2026-BOOST1",
+    paymentStatus: "captured",
+    boostExpiresAt: futureExpiry,
+    status: "active",
     createdAt: now,
     updatedAt: now,
   };
 
-  // Unauthenticated, self-approved status, or short invalid UTR are denied
-  await assertFails(unauthDb.collection("boost_requests").doc("boost_req_001").set(validBoostReq));
+  // Unauthenticated, legacy PENDING status, or short/invalid paymentId are denied
+  await assertFails(unauthDb.collection("boost_requests").doc("boost_auto_001").set(validAutomatedBoost));
   await assertFails(
-    aliceDb.collection("boost_requests").doc("boost_req_bad_status").set({
-      ...validBoostReq,
-      requestId: "boost_req_bad_status",
-      status: "ACTIVE",
+    aliceDb.collection("boost_requests").doc("boost_bad_pending").set({
+      ...validAutomatedBoost,
+      requestId: "boost_bad_pending",
+      status: "PENDING",
     })
   );
   await assertFails(
-    aliceDb.collection("boost_requests").doc("boost_req_short_utr").set({
-      ...validBoostReq,
-      requestId: "boost_req_short_utr",
-      utrNumber: "123",
+    aliceDb.collection("boost_requests").doc("boost_short_pay").set({
+      ...validAutomatedBoost,
+      requestId: "boost_short_pay",
+      paymentId: "123",
     })
   );
 
-  // Valid PENDING boost request succeeds
-  await assertSucceeds(aliceDb.collection("boost_requests").doc("boost_req_001").set(validBoostReq));
+  // Valid automated active boost succeeds immediately with ZERO manual admin approval
+  await assertSucceeds(aliceDb.collection("boost_requests").doc("boost_auto_001").set(validAutomatedBoost));
 
   // Owner & Master Admin can query/read; Bob is denied
   await assertSucceeds(aliceDb.collection("boost_requests").where("userId", "==", ALICE_UID).get());
-  await assertSucceeds(masterDb.collection("boost_requests").doc("boost_req_001").get());
-  await assertFails(bobDb.collection("boost_requests").doc("boost_req_001").get());
+  await assertSucceeds(masterDb.collection("boost_requests").doc("boost_auto_001").get());
+  await assertFails(bobDb.collection("boost_requests").doc("boost_auto_001").get());
 
-  // Creator cannot self-approve boost request or self-boost video
-  const futureExpiry = new Date(Date.now() + 72 * 3600 * 1000);
-  await assertFails(
-    aliceDb.collection("boost_requests").doc("boost_req_001").update({
-      status: "APPROVED",
-      updatedAt: new Date(Date.now() - 400),
-    })
-  );
+  // Unverified video boost without boostPaymentId or by another user (Bob) FAILS
   await assertFails(
     aliceDb.collection("videos").doc("vid_boost_1").update({
       isBoosted: true,
       boostExpiresAt: futureExpiry,
+      boostPackageId: "GROWTH_3D",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(
+    bobDb.collection("videos").doc("vid_boost_1").update({
+      isBoosted: true,
+      boostExpiresAt: futureExpiry,
+      boostPackageId: "GROWTH_3D",
+      boostPaymentId: "pay_RzpAutoBoost987654",
       updatedAt: new Date(Date.now() - 400),
     })
   );
 
-  // Master Admin approves boost request and activates isBoosted + boostExpiresAt on the video
+  // Owner instant video boost activation with captured boostPaymentId & valid future Timestamp SUCCEEDS
   await assertSucceeds(
-    masterDb.collection("boost_requests").doc("boost_req_001").update({
-      status: "ACTIVE",
-      reviewedBy: "karmakarsonali769@gmail.com",
-      reviewNotes: "UTR verified",
-      boostExpiresAt: futureExpiry,
-      updatedAt: new Date(Date.now() - 300),
-    })
-  );
-  await assertSucceeds(
-    masterDb.collection("videos").doc("vid_boost_1").update({
+    aliceDb.collection("videos").doc("vid_boost_1").update({
       isBoosted: true,
       boostExpiresAt: futureExpiry,
       boostPackageId: "GROWTH_3D",
-      updatedAt: new Date(Date.now() - 200),
+      boostPaymentId: "pay_RzpAutoBoost987654",
+      updatedAt: new Date(Date.now() - 300),
     })
   );
 });
@@ -2671,6 +2653,697 @@ test("Unified Vizmo Main <-> Vizmo Master collections enforce strict Timestamps,
   );
   await assertSucceeds(masterDb.collection("admin_notifications").doc("adm_alert_001").delete());
 });
+
+test("Automated payment-to-delivery enforces instant Live Cheer, Membership, and Boost fulfillment, 70/30 creatorWallet credits, immutable vouchers, platform_revenue, and zero-trust isolation", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const masterDb = testEnv.authenticatedContext("master_admin_uid", {
+    email: "karmakarsonali769@gmail.com",
+    email_verified: true,
+    admin: true,
+  }).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Seed Alice's creator user profile & creator_earnings doc
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set(
+      validCreatorPayload(ALICE_UID, {
+        uid: ALICE_UID,
+        creatorWallet: 0.0,
+        creatorBalanceUsd: 0.0,
+        lifetimeCreatorEarningsUsd: 0.0,
+      })
+    )
+  );
+  await assertSucceeds(
+    aliceDb.collection("creator_earnings").doc(ALICE_UID).set({
+      creatorId: ALICE_UID,
+      userId: ALICE_UID,
+      creatorWallet: 0.0,
+      balanceUsd: 0.0,
+      lifetimeEarningsUsd: 0.0,
+      shortsEarningsUsd: 0.0,
+      longFormatEarningsUsd: 0.0,
+      liveCheerEarningsUsd: 0.0,
+      membershipEarningsUsd: 0.0,
+      totalPaidOutUsd: 0.0,
+      payoutThresholdUsd: 50.0,
+      shortsMonetized: false,
+      longFormatMonetized: false,
+      adSenseProfileStatus: "PLATFORM_ADMOB_PRE_ELIGIBILITY",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 1. Bob sends an automated Live Cheer ($9.99 -> $6.993 creator 70% / $2.997 platform 30%)
+  await assertSucceeds(
+    bobDb.collection("live_cheers").doc("cheer_auto_001").set({
+      cheerId: "cheer_auto_001",
+      videoId: "vid_live_99",
+      creatorId: ALICE_UID,
+      creatorName: "Alice Studio",
+      senderUserId: BOB_UID,
+      senderName: "Bob Viewer",
+      senderColorHex: 0xff1e88e5,
+      giftId: "GOLDEN_MIC",
+      giftName: "Golden Mic",
+      giftEmoji: "🎤",
+      coinsAmount: 1000,
+      grossAmountUsd: 9.99,
+      creatorSharePercent: 70,
+      platformSharePercent: 30,
+      creatorShareUsd: 6.993,
+      platformCommissionUsd: 2.997,
+      message: "Amazing stream!",
+      paymentId: "pay_RzpCheer123456",
+      orderId: "order_cheer_123456",
+      paymentGateway: "razorpay",
+      paymentMethod: "PhonePe (UPI)",
+      voucherNumber: "VZM-2026-CHEER1",
+      paymentStatus: "captured",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Automated 70% wallet credit to creator_wallets, creator_earnings, and users/{creatorId}
+  await assertSucceeds(
+    bobDb.collection("creator_wallets").doc(ALICE_UID).set({
+      uid: ALICE_UID,
+      creatorId: ALICE_UID,
+      creatorWallet: 6.993,
+      balanceUsd: 6.993,
+      lifetimeEarningsUsd: 6.993,
+      liveCheerEarningsUsd: 6.993,
+      membershipEarningsUsd: 0.0,
+      totalPaidOutUsd: 0.0,
+      payoutThresholdUsd: 50.0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  // Bob CANNOT read Alice's private creator_wallets document; Alice & Master Admin CAN
+  await assertFails(bobDb.collection("creator_wallets").doc(ALICE_UID).get());
+  await assertSucceeds(aliceDb.collection("creator_wallets").doc(ALICE_UID).get());
+  await assertSucceeds(masterDb.collection("creator_wallets").doc(ALICE_UID).get());
+
+  // Bob's automated 70% credit updates creator_earnings & users/{ALICE_UID} cleanly
+  await assertSucceeds(
+    bobDb.collection("creator_earnings").doc(ALICE_UID).update({
+      creatorWallet: 6.993,
+      balanceUsd: 6.993,
+      lifetimeEarningsUsd: 6.993,
+      liveCheerEarningsUsd: 6.993,
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("users").doc(ALICE_UID).update({
+      creatorWallet: 6.993,
+      creatorBalanceUsd: 6.993,
+      lifetimeCreatorEarningsUsd: 6.993,
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+
+  // Excessive non-owner wallet tampering (+$100) MUST FAIL
+  await assertFails(
+    bobDb.collection("creator_wallets").doc(ALICE_UID).update({
+      creatorWallet: 106.993,
+      balanceUsd: 106.993,
+      lifetimeEarningsUsd: 106.993,
+      updatedAt: new Date(Date.now() - 700),
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).update({
+      creatorWallet: 106.993,
+      creatorBalanceUsd: 106.993,
+      lifetimeCreatorEarningsUsd: 106.993,
+      updatedAt: new Date(Date.now() - 700),
+    })
+  );
+
+  // 2. Auto-generated digital payment voucher & Vizmo Master platform_revenue + admin_notifications
+  const validVoucher = {
+    voucherId: "vch_auto_001",
+    voucherNumber: "VZM-2026-CHEER1",
+    uid: BOB_UID,
+    payerUserId: BOB_UID,
+    payerName: "Bob Viewer",
+    payerEmail: "bob@vizmo.app",
+    creatorId: ALICE_UID,
+    creatorName: "Alice Studio",
+    actionType: "live_cheer",
+    targetId: "vid_live_99",
+    itemTitle: "Golden Mic Live Cheer",
+    itemSubtitle: "1000 Coins · Instant Live Chat Delivery",
+    grossAmountUsd: 9.99,
+    grossAmountInr: 839.0,
+    creatorShareUsd: 6.993,
+    platformCommissionUsd: 2.997,
+    paymentGateway: "razorpay",
+    paymentId: "pay_RzpCheer123456",
+    orderId: "order_cheer_123456",
+    paymentMethod: "PhonePe (UPI)",
+    paymentStatus: "captured",
+    fulfillmentStatus: "delivered",
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertFails(unauthDb.collection("payment_vouchers").doc("vch_auto_001").set(validVoucher));
+  await assertSucceeds(bobDb.collection("payment_vouchers").doc("vch_auto_001").set(validVoucher));
+  // Spoofing another payer's voucher fails; payer mutating issued voucher fails
+  await assertFails(
+    aliceDb.collection("payment_vouchers").doc("vch_spoof_001").set({
+      ...validVoucher,
+      voucherId: "vch_spoof_001",
+    })
+  );
+  await assertFails(
+    bobDb.collection("payment_vouchers").doc("vch_auto_001").update({
+      grossAmountUsd: 0.01,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  // Payer, Creator, and Master Admin can read voucher
+  await assertSucceeds(bobDb.collection("payment_vouchers").where("uid", "==", BOB_UID).get());
+  await assertSucceeds(aliceDb.collection("payment_vouchers").doc("vch_auto_001").get());
+  await assertSucceeds(masterDb.collection("payment_vouchers").get());
+
+  const validRevenue = {
+    revenueId: "rev_auto_001",
+    sourceType: "live_cheer",
+    payerUid: BOB_UID,
+    payerName: "Bob Viewer",
+    creatorId: ALICE_UID,
+    creatorName: "Alice Studio",
+    targetId: "vid_live_99",
+    itemTitle: "Golden Mic Live Cheer",
+    grossAmountUsd: 9.99,
+    grossAmountInr: 839.0,
+    creatorShareUsd: 6.993,
+    platformCommissionUsd: 2.997,
+    paymentGateway: "razorpay",
+    paymentId: "pay_RzpCheer123456",
+    orderId: "order_cheer_123456",
+    voucherNumber: "VZM-2026-CHEER1",
+    paymentMethod: "PhonePe (UPI)",
+    status: "captured",
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertSucceeds(bobDb.collection("platform_revenue").doc("rev_auto_001").set(validRevenue));
+  await assertFails(
+    bobDb.collection("platform_revenue").doc("rev_auto_001").update({
+      platformCommissionUsd: 0.0,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertSucceeds(masterDb.collection("platform_revenue").get());
+
+  await assertSucceeds(
+    bobDb.collection("admin_notifications").doc("adm_pay_001").set({
+      notificationId: "adm_pay_001",
+      type: "automated_payment",
+      title: "Auto-Captured: Golden Mic Live Cheer",
+      message: "Bob Viewer paid ₹839 via PhonePe (UPI) · Voucher VZM-2026-CHEER1",
+      uid: BOB_UID,
+      creatorName: "Alice Studio",
+      contentType: "live_cheer",
+      contentId: "vid_live_99",
+      requestId: "vch_auto_001",
+      read: false,
+      createdAt: now,
+    })
+  );
+
+  // 3. Automated Channel Membership + 70% creatorWallet credit
+  await assertSucceeds(
+    bobDb.collection("channel_memberships").doc(`${ALICE_UID}_${BOB_UID}`).set({
+      membershipId: `${ALICE_UID}_${BOB_UID}`,
+      creatorId: ALICE_UID,
+      creatorName: "Alice Studio",
+      creatorHandle: "@alice_vizmo",
+      memberUserId: BOB_UID,
+      memberName: "Bob Viewer",
+      tierId: "INSIDER",
+      tierName: "Channel Insider",
+      monthlyPriceUsd: 4.99,
+      creatorSharePercent: 70,
+      platformSharePercent: 30,
+      creatorShareUsd: 3.493,
+      platformCommissionUsd: 1.497,
+      status: "ACTIVE",
+      paymentId: "pay_RzpMember654321",
+      orderId: "order_mem_654321",
+      paymentGateway: "google_play_billing",
+      paymentMethod: "Google Play Billing",
+      voucherNumber: "VZM-2026-MEM001",
+      paymentStatus: "captured",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("creator_wallets").doc(ALICE_UID).update({
+      creatorWallet: 10.486,
+      balanceUsd: 10.486,
+      lifetimeEarningsUsd: 10.486,
+      membershipEarningsUsd: 3.493,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // 4. Outbound creator payout requests remain strictly >= $50 and Master Admin-only approval
+  await assertFails(
+    aliceDb.collection("payout_requests").doc("payout_below_min").set({
+      requestId: "payout_below_min",
+      uid: ALICE_UID,
+      userId: ALICE_UID,
+      creatorId: ALICE_UID,
+      amountUsd: 10.48,
+      paymentMethod: "BANK_TRANSFER_NEFT_IMPS",
+      linkedEmail: "alice@vizmo.app",
+      status: "pending",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("payout_requests").doc("payout_valid_50").set({
+      requestId: "payout_valid_50",
+      uid: ALICE_UID,
+      userId: ALICE_UID,
+      creatorId: ALICE_UID,
+      amountUsd: 55.0,
+      paymentMethod: "BANK_TRANSFER_NEFT_IMPS",
+      linkedEmail: "alice@vizmo.app",
+      status: "pending",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  // Creator cannot self-approve outbound payout; Master Admin CAN
+  await assertFails(
+    aliceDb.collection("payout_requests").doc("payout_valid_50").update({
+      status: "PAID",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertSucceeds(
+    masterDb.collection("payout_requests").doc("payout_valid_50").update({
+      status: "PAID",
+      transactionRef: "UTR_PAYOUT_998877",
+      processedBy: "karmakarsonali769@gmail.com",
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+});
+
+test("Dual-schedule automated payouts enforce one-time KYC payoutStatus lock, 5th ($50+ USD) & 15th (₹2,000+ INR) thresholds, and Master Admin batch disburse", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const masterDb = testEnv.authenticatedContext("master_admin_uid", {
+    email: "karmakarsonali769@gmail.com",
+    email_verified: true,
+    admin: true,
+  }).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // 1. Creator creates profile with payoutStatus: unverified; CANNOT self-verify on create or update
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set(
+      validCreatorPayload(ALICE_UID, {
+        payoutStatus: "unverified",
+        adRevenueBalance: 0.0,
+        fanFundingBalance: 0.0,
+        fanFundingBalanceUsd: 0.0,
+        totalPaidOutInr: 0.0,
+      })
+    )
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      payoutStatus: "verified",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Creator submits one-time KYC -> payoutStatus: pending succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      payoutStatus: "pending",
+      monetizationSetupStatus: "PENDING",
+      monetizationSetupCompleted: true,
+      updatedAt: new Date(Date.now() - 900),
+    })
+  );
+
+  // Master Admin approves one-time KYC -> payoutStatus: verified succeeds
+  await assertSucceeds(
+    masterDb.collection("users").doc(ALICE_UID).update({
+      payoutStatus: "verified",
+      monetizationSetupStatus: "APPROVED",
+      monetizationStatus: "approved",
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+
+  // 2. Non-owner fan payment credits Stream B fanFundingBalance (INR) bounded; oversized credit fails
+  await assertSucceeds(
+    bobDb.collection("users").doc(ALICE_UID).update({
+      creatorWallet: 25.0,
+      creatorBalanceUsd: 25.0,
+      fanFundingBalance: 2100.0,
+      fanFundingBalanceUsd: 25.0,
+      lifetimeCreatorEarningsUsd: 25.0,
+      updatedAt: new Date(Date.now() - 700),
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).update({
+      creatorWallet: 500.0,
+      creatorBalanceUsd: 500.0,
+      fanFundingBalance: 42000.0,
+      fanFundingBalanceUsd: 500.0,
+      lifetimeCreatorEarningsUsd: 500.0,
+      updatedAt: new Date(Date.now() - 650),
+    })
+  );
+
+  // 3. Stream A (5th of Month, Ad Revenue) rejects < $50 USD and accepts >= $50 USD
+  await assertFails(
+    aliceDb.collection("payout_requests").doc(`auto_ad_${ALICE_UID}_202612_low`).set({
+      requestId: `auto_ad_${ALICE_UID}_202612_low`,
+      uid: ALICE_UID,
+      userId: ALICE_UID,
+      creatorId: ALICE_UID,
+      payoutStream: "ad_revenue",
+      scheduleDay: 5,
+      currency: "USD",
+      amountUsd: 42.5,
+      amountInr: 3570.0,
+      billingCycle: "2026-12",
+      autoTriggered: true,
+      payoutStatusSnapshot: "verified",
+      paymentMethod: "BANK_TRANSFER_NEFT_IMPS",
+      linkedEmail: "alice@vizmo.app",
+      status: "pending",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("payout_requests").doc(`auto_ad_${ALICE_UID}_202612`).set({
+      requestId: `auto_ad_${ALICE_UID}_202612`,
+      uid: ALICE_UID,
+      userId: ALICE_UID,
+      creatorId: ALICE_UID,
+      creatorName: "Alice Studio",
+      creatorHandle: "@alice_vizmo",
+      payoutStream: "ad_revenue",
+      scheduleDay: 5,
+      currency: "USD",
+      amountUsd: 64.25,
+      amountInr: 5397.0,
+      transferAmountUsd: 64.25,
+      billingCycle: "2026-12",
+      autoTriggered: true,
+      payoutStatusSnapshot: "verified",
+      paymentMethod: "BANK_TRANSFER_NEFT_IMPS",
+      linkedEmail: "alice@vizmo.app",
+      status: "pending",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 4. Stream B (15th of Month, Gifts & Memberships) rejects < ₹2,000 INR and accepts >= ₹2,000 INR
+  await assertFails(
+    aliceDb.collection("payout_requests").doc(`auto_fan_${ALICE_UID}_202612_low`).set({
+      requestId: `auto_fan_${ALICE_UID}_202612_low`,
+      uid: ALICE_UID,
+      userId: ALICE_UID,
+      creatorId: ALICE_UID,
+      payoutStream: "fan_funding",
+      scheduleDay: 15,
+      currency: "INR",
+      amountUsd: 17.85,
+      amountInr: 1500.0,
+      billingCycle: "2026-12",
+      autoTriggered: true,
+      payoutStatusSnapshot: "verified",
+      paymentMethod: "BANK_TRANSFER_NEFT_IMPS",
+      linkedEmail: "alice@vizmo.app",
+      status: "pending",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("payout_requests").doc(`auto_fan_${ALICE_UID}_202612`).set({
+      requestId: `auto_fan_${ALICE_UID}_202612`,
+      uid: ALICE_UID,
+      userId: ALICE_UID,
+      creatorId: ALICE_UID,
+      creatorName: "Alice Studio",
+      creatorHandle: "@alice_vizmo",
+      payoutStream: "fan_funding",
+      scheduleDay: 15,
+      currency: "INR",
+      amountUsd: 25.0,
+      amountInr: 2100.0,
+      transferAmountUsd: 25.0,
+      billingCycle: "2026-12",
+      autoTriggered: true,
+      payoutStatusSnapshot: "verified",
+      paymentMethod: "BANK_TRANSFER_NEFT_IMPS",
+      linkedEmail: "alice@vizmo.app",
+      status: "pending",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 5. Creator cannot self-disburse; Master Admin batch disburse & immutable payout_transaction succeed
+  await assertFails(
+    aliceDb.collection("payout_requests").doc(`auto_fan_${ALICE_UID}_202612`).update({
+      status: "paid",
+      batchId: "batch_fan_fake",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertSucceeds(
+    masterDb.collection("payout_requests").doc(`auto_fan_${ALICE_UID}_202612`).update({
+      status: "paid",
+      batchId: "batch_fan_20261215",
+      transactionRef: "UTR_FAN_15TH_001",
+      processedBy: "karmakarsonali769@gmail.com",
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertSucceeds(
+    masterDb.collection("payout_transactions").doc("ptx_fan_20261215_001").set({
+      transactionId: "ptx_fan_20261215_001",
+      requestId: `auto_fan_${ALICE_UID}_202612`,
+      userId: ALICE_UID,
+      creatorId: ALICE_UID,
+      payoutStream: "fan_funding",
+      scheduleDay: 15,
+      currency: "INR",
+      amountUsd: 25.0,
+      amountInr: 2100.0,
+      transferAmountUsd: 25.0,
+      billingCycle: "2026-12",
+      batchId: "batch_fan_20261215",
+      paymentMethod: "BANK_TRANSFER_NEFT_IMPS",
+      linkedEmail: "alice@vizmo.app",
+      utrReference: "UTR_FAN_15TH_001",
+      processedBy: "karmakarsonali769@gmail.com",
+      status: "PAID",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+test("Vizmo AdNetwork enforces vizmo_pub_jfwixlnrtwq active campaign reads, strict Pakistan (PK) geo-blocking, 100% Vizmo-Owned App revenue rule, and bounded +1 telemetry", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const masterDb = testEnv.authenticatedContext("master_admin_uid", {
+    email: "karmakarsonali769@gmail.com",
+    email_verified: true,
+    admin: true,
+  }).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Master Admin seeds an active campaign and a paused campaign
+  await assertSucceeds(
+    masterDb.collection("ad_campaigns").doc("camp_vizmo_1").set({
+      campaignId: "camp_vizmo_1",
+      adUnitKey: "vizmo_pub_jfwixlnrtwq",
+      title: "Launch Your Brand on Vizmo",
+      description: "Reach millions of video creators and viewers across India.",
+      advertiserName: "Vizmo Partners",
+      callToAction: "Explore Now",
+      creativeUrl: "https://cdn.vizmo.app/ads/banner1.jpg",
+      landingUrl: "https://vizmo.app/advertisers",
+      format: "all",
+      status: "active",
+      approvalStatus: "approved",
+      blockedCountries: ["PK"],
+      cpmUsd: 2.5,
+      cpcUsd: 0.1,
+      priority: 5,
+      impressionsCount: 10,
+      impressions: 10,
+      clicksCount: 2,
+      clicks: 2,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    masterDb.collection("ad_campaigns").doc("camp_paused_2").set({
+      campaignId: "camp_paused_2",
+      adUnitKey: "vizmo_pub_jfwixlnrtwq",
+      title: "Paused Campaign",
+      landingUrl: "https://example.com",
+      status: "paused",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Signed-in user can list active campaigns (matching Kotlin query) and cannot read paused campaign
+  await assertSucceeds(
+    aliceDb.collection("ad_campaigns").where("status", "in", ["active", "ACTIVE", "approved", "APPROVED"]).get()
+  );
+  await assertFails(
+    aliceDb.collection("ad_campaigns").doc("camp_paused_2").get()
+  );
+
+  // Signed-in user can increment impressions/clicks by +1, cannot tamper landingUrl or jump by +50
+  await assertSucceeds(
+    aliceDb.collection("ad_campaigns").doc("camp_vizmo_1").update({
+      impressionsCount: 11,
+      impressions: 11,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("ad_campaigns").doc("camp_vizmo_1").update({
+      clicksCount: 3,
+      clicks: 3,
+      updatedAt: new Date(Date.now() - 900),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("ad_campaigns").doc("camp_vizmo_1").update({
+      impressionsCount: 100,
+      impressions: 100,
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("ad_campaigns").doc("camp_vizmo_1").update({
+      landingUrl: "https://phishing.example.com",
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+
+  // Valid non-PK impression & click events with 100% Vizmo-Owned App rule succeed
+  await assertSucceeds(
+    aliceDb.collection("ad_network_events").doc("van_imp_1").set({
+      eventId: "van_imp_1",
+      uid: ALICE_UID,
+      adUnitKey: "vizmo_pub_jfwixlnrtwq",
+      campaignId: "camp_vizmo_1",
+      advertiserName: "Vizmo Partners",
+      eventType: "impression",
+      placement: "home_video_feed",
+      adFormat: "native",
+      countryCode: "IN",
+      landingUrl: "https://vizmo.app/advertisers",
+      revenueRule: "VIZMO_OWNED_100_PERCENT",
+      vizmoOwnedRevenuePercent: 100,
+      platformCommissionPercent: 0,
+      estimatedRevenueUsd: 0.0025,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Strict Pakistan (PK) geo-blocking enforced even in Firestore rules
+  await assertFails(
+    aliceDb.collection("ad_network_events").doc("van_imp_pk_blocked").set({
+      eventId: "van_imp_pk_blocked",
+      uid: ALICE_UID,
+      adUnitKey: "vizmo_pub_jfwixlnrtwq",
+      campaignId: "camp_vizmo_1",
+      advertiserName: "Vizmo Partners",
+      eventType: "impression",
+      placement: "shorts_interval",
+      adFormat: "interstitial",
+      countryCode: "PK",
+      landingUrl: "https://vizmo.app/advertisers",
+      revenueRule: "VIZMO_OWNED_100_PERCENT",
+      vizmoOwnedRevenuePercent: 100,
+      platformCommissionPercent: 0,
+      estimatedRevenueUsd: 0.0025,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Tampering revenue rule (<100%) or wrong ad unit key fails
+  await assertFails(
+    aliceDb.collection("ad_network_events").doc("van_imp_bad_split").set({
+      eventId: "van_imp_bad_split",
+      uid: ALICE_UID,
+      adUnitKey: "vizmo_pub_jfwixlnrtwq",
+      campaignId: "camp_vizmo_1",
+      advertiserName: "Vizmo Partners",
+      eventType: "click",
+      placement: "video_watch_banner",
+      adFormat: "banner",
+      countryCode: "IN",
+      landingUrl: "https://vizmo.app/advertisers",
+      revenueRule: "VIZMO_OWNED_100_PERCENT",
+      vizmoOwnedRevenuePercent: 70,
+      platformCommissionPercent: 30,
+      estimatedRevenueUsd: 0.1,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Aggregate publisher stats for vizmo_pub_jfwixlnrtwq allow bounded +1 create & update
+  await assertSucceeds(
+    aliceDb.collection("ad_network_stats").doc("vizmo_pub_jfwixlnrtwq").set({
+      adUnitKey: "vizmo_pub_jfwixlnrtwq",
+      networkName: "Vizmo AdNetwork",
+      revenueRule: "VIZMO_OWNED_100_PERCENT",
+      vizmoOwnedRevenuePercent: 100,
+      impressionsCount: 1,
+      clicksCount: 0,
+      vizmoOwnedRevenueUsd: 0.0025,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("ad_network_stats").doc("vizmo_pub_jfwixlnrtwq").update({
+      clicksCount: 1,
+      vizmoOwnedRevenueUsd: 0.1025,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});
+
+
+
 
 
 

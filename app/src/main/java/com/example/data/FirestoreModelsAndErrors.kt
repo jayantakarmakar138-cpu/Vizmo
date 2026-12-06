@@ -92,15 +92,21 @@ data class FirestoreUserCreator(
     val monetizationSetupCompleted: Boolean = false,
     val monetizationSetupStatus: String = "NOT_SUBMITTED",
     val monetizationStatus: String = "not_monetized",
+    val payoutStatus: String = "unverified",
     val streetAddress: String? = null,
     val cityDistrict: String? = null,
     val state: String? = null,
     val pinCode: String? = null,
     val contactPhone: String? = null,
     val fullAddress: String? = null,
+    val creatorWallet: Double = 0.0,
     val creatorBalanceUsd: Double = 0.0,
+    val adRevenueBalance: Double = 0.0,
+    val fanFundingBalance: Double = 0.0,
+    val fanFundingBalanceUsd: Double = 0.0,
     val lifetimeCreatorEarningsUsd: Double = 0.0,
     val totalPaidOutUsd: Double = 0.0,
+    val totalPaidOutInr: Double = 0.0,
     val adSenseProfileStatus: String = "LINKED_GOOGLE_PROFILE",
     val payoutThresholdUsd: Double = MonetizationEngine.PAYOUT_THRESHOLD_USD,
     val strikeCount: Int = 0,
@@ -164,15 +170,21 @@ data class FirestoreUserCreator(
             "monetizationSetupCompleted" to monetizationSetupCompleted,
             "monetizationSetupStatus" to setupStatusEnum.name,
             "monetizationStatus" to resolvedMonetizationStatus,
+            "payoutStatus" to PayoutVerificationStatus.fromFirestoreValue(payoutStatus, setupStatusEnum).firestoreValue,
             "streetAddress" to streetAddress?.trim()?.take(200)?.takeIf { it.isNotBlank() },
             "cityDistrict" to cityDistrict?.trim()?.take(80)?.takeIf { it.isNotBlank() },
             "state" to state?.trim()?.take(80)?.takeIf { it.isNotBlank() },
             "pinCode" to pinCode?.trim()?.take(6)?.takeIf { it.isNotBlank() },
             "contactPhone" to contactPhone?.trim()?.take(15)?.takeIf { it.isNotBlank() },
             "fullAddress" to fullAddress?.trim()?.take(400)?.takeIf { it.isNotBlank() },
-            "creatorBalanceUsd" to creatorBalanceUsd.coerceAtLeast(0.0),
+            "creatorWallet" to maxOf(creatorWallet, creatorBalanceUsd).coerceAtLeast(0.0),
+            "creatorBalanceUsd" to maxOf(creatorWallet, creatorBalanceUsd).coerceAtLeast(0.0),
+            "adRevenueBalance" to adRevenueBalance.coerceAtLeast(0.0),
+            "fanFundingBalance" to fanFundingBalance.coerceAtLeast(0.0),
+            "fanFundingBalanceUsd" to fanFundingBalanceUsd.coerceAtLeast(0.0),
             "lifetimeCreatorEarningsUsd" to lifetimeCreatorEarningsUsd.coerceAtLeast(0.0),
             "totalPaidOutUsd" to totalPaidOutUsd.coerceAtLeast(0.0),
+            "totalPaidOutInr" to totalPaidOutInr.coerceAtLeast(0.0),
             "adSenseProfileStatus" to resolvedStatus,
             "payoutThresholdUsd" to MonetizationEngine.PAYOUT_THRESHOLD_USD,
             "strikeCount" to safeStrikes,
@@ -569,7 +581,13 @@ data class FirestoreCreatorPayout(
     @DocumentId val id: String = "",
     val payoutId: String = "",
     val userId: String = "",
+    val payoutStream: String = "ad_revenue",
+    val scheduleDay: Int = MonetizationEngine.AD_REVENUE_PAYOUT_DAY,
+    val currency: String = "USD",
     val amountUsd: Double = 0.0,
+    val amountInr: Double = 0.0,
+    val billingCycle: String = "",
+    val batchId: String = "",
     val paymentMethod: String = "GOOGLE_ADSENSE_ADMOB",
     val linkedEmail: String = "",
     val status: String = "AUTO_COMPLETED",
@@ -705,6 +723,9 @@ object VizmoFirestoreCollections {
     const val POSTS = "posts"
     const val POST_COMMENTS_SUBCOLLECTION = "comments"
     const val SUPPORT_TICKETS = "support_tickets"
+    const val PAYMENT_VOUCHERS = "payment_vouchers"
+    const val PLATFORM_REVENUE = "platform_revenue"
+    const val CREATOR_WALLETS = "creator_wallets"
 }
 
 @Keep
@@ -1020,15 +1041,24 @@ data class FirestoreCreatorEarnings(
     @DocumentId val id: String = "",
     val creatorId: String = "",
     val userId: String = "",
+    val creatorWallet: Double = 0.0,
     val balanceUsd: Double = 0.0,
+    val adRevenueBalance: Double = 0.0,
+    val fanFundingBalance: Double = 0.0,
+    val fanFundingBalanceUsd: Double = 0.0,
     val lifetimeEarningsUsd: Double = 0.0,
     val shortsEarningsUsd: Double = 0.0,
     val longFormatEarningsUsd: Double = 0.0,
+    val liveCheerEarningsUsd: Double = 0.0,
+    val membershipEarningsUsd: Double = 0.0,
     val totalPaidOutUsd: Double = 0.0,
+    val totalPaidOutInr: Double = 0.0,
     val payoutThresholdUsd: Double = MonetizationEngine.PAYOUT_THRESHOLD_USD,
+    val fanFundingThresholdInr: Double = MonetizationEngine.FAN_FUNDING_MIN_THRESHOLD_INR,
     val shortsMonetized: Boolean = false,
     val longFormatMonetized: Boolean = false,
     val monetizationSetupStatus: String = "NOT_SUBMITTED",
+    val payoutStatus: String = "unverified",
     val readyForPayout: Boolean = false,
     val shortsSplitPercent: Int = MonetizationEngine.SHORTS_CREATOR_PERCENT,
     val longSplitPercent: Int = MonetizationEngine.LONG_CREATOR_PERCENT,
@@ -1037,20 +1067,35 @@ data class FirestoreCreatorEarnings(
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun toCreateMap(): Map<String, Any> {
-        val safeBalance = MonetizationEngine.roundMicroUsd(balanceUsd.coerceAtLeast(0.0))
+        val safeBalance = MonetizationEngine.roundMicroUsd(maxOf(balanceUsd, creatorWallet).coerceAtLeast(0.0))
+        val safeAdBalance = MonetizationEngine.roundMicroUsd(adRevenueBalance.coerceAtLeast(0.0))
+        val safeFanInr = kotlin.math.round(fanFundingBalance.coerceAtLeast(0.0) * 100.0) / 100.0
+        val safeFanUsd = MonetizationEngine.roundMicroUsd(
+            if (fanFundingBalanceUsd > 0.0) fanFundingBalanceUsd else MonetizationEngine.inrToUsd(safeFanInr)
+        )
+        val setupEnum = com.example.data.model.MonetizationSetupStatus.fromFirestoreValue(monetizationSetupStatus)
         return mapOf(
             "creatorId" to creatorId.ifBlank { userId },
             "userId" to userId.ifBlank { creatorId },
+            "creatorWallet" to safeBalance,
             "balanceUsd" to safeBalance,
+            "adRevenueBalance" to safeAdBalance,
+            "fanFundingBalance" to safeFanInr,
+            "fanFundingBalanceUsd" to safeFanUsd,
             "lifetimeEarningsUsd" to MonetizationEngine.roundMicroUsd(lifetimeEarningsUsd.coerceAtLeast(0.0)),
             "shortsEarningsUsd" to MonetizationEngine.roundMicroUsd(shortsEarningsUsd.coerceAtLeast(0.0)),
             "longFormatEarningsUsd" to MonetizationEngine.roundMicroUsd(longFormatEarningsUsd.coerceAtLeast(0.0)),
+            "liveCheerEarningsUsd" to MonetizationEngine.roundMicroUsd(liveCheerEarningsUsd.coerceAtLeast(0.0)),
+            "membershipEarningsUsd" to MonetizationEngine.roundMicroUsd(membershipEarningsUsd.coerceAtLeast(0.0)),
             "totalPaidOutUsd" to MonetizationEngine.roundMicroUsd(totalPaidOutUsd.coerceAtLeast(0.0)),
+            "totalPaidOutInr" to (kotlin.math.round(totalPaidOutInr.coerceAtLeast(0.0) * 100.0) / 100.0),
             "payoutThresholdUsd" to MonetizationEngine.PAYOUT_THRESHOLD_USD,
+            "fanFundingThresholdInr" to MonetizationEngine.FAN_FUNDING_MIN_THRESHOLD_INR,
             "shortsMonetized" to shortsMonetized,
             "longFormatMonetized" to longFormatMonetized,
-            "monetizationSetupStatus" to monetizationSetupStatus.ifBlank { "NOT_SUBMITTED" },
-            "readyForPayout" to MonetizationEngine.isPayoutThresholdReached(safeBalance),
+            "monetizationSetupStatus" to setupEnum.name,
+            "payoutStatus" to PayoutVerificationStatus.fromFirestoreValue(payoutStatus, setupEnum).firestoreValue,
+            "readyForPayout" to (MonetizationEngine.isAdRevenueThresholdReached(safeAdBalance) || MonetizationEngine.isFanFundingThresholdReached(safeFanInr)),
             "shortsSplitPercent" to MonetizationEngine.SHORTS_CREATOR_PERCENT,
             "longSplitPercent" to MonetizationEngine.LONG_CREATOR_PERCENT,
             "adSenseProfileStatus" to adSenseProfileStatus.take(64).ifBlank { "PLATFORM_ADMOB_PRE_ELIGIBILITY" },
@@ -1070,8 +1115,18 @@ data class FirestorePayoutRequest(
     val creatorId: String = "",
     val creatorName: String? = null,
     val creatorHandle: String? = null,
+    val payoutStream: String = "ad_revenue",
+    val scheduleDay: Int = MonetizationEngine.AD_REVENUE_PAYOUT_DAY,
+    val currency: String = "USD",
     val amountUsd: Double = 0.0,
+    val amountInr: Double = 0.0,
     val transferAmountUsd: Double = 0.0,
+    val billingCycle: String? = null,
+    val autoTriggered: Boolean = false,
+    val payoutStatusSnapshot: String? = null,
+    val batchId: String? = null,
+    val transactionRef: String? = null,
+    val processedBy: String? = null,
     val shortsSplitPercent: Int = MonetizationEngine.SHORTS_CREATOR_PERCENT,
     val longSplitPercent: Int = MonetizationEngine.LONG_CREATOR_PERCENT,
     val paymentMethod: String = "BANK_TRANSFER_NEFT_IMPS",
@@ -1088,6 +1143,7 @@ data class FirestorePayoutRequest(
     @Suppress("UNCHECKED_CAST")
     fun toCreateMap(): Map<String, Any> {
         val resolvedUid = userId.ifBlank { uid }
+        val streamEnum = PayoutStream.fromFirestoreValue(payoutStream)
         val resolvedStatus = when (status.trim().lowercase()) {
             "approved" -> "approved"
             "paid" -> "paid"
@@ -1097,10 +1153,23 @@ data class FirestorePayoutRequest(
         }
         val allowedMethods = setOf("GOOGLE_ADSENSE_ADMOB", "BANK_TRANSFER_NEFT_IMPS")
         val resolvedMethod = paymentMethod.uppercase().takeIf { it in allowedMethods } ?: "BANK_TRANSFER_NEFT_IMPS"
-        val resolvedAmount = MonetizationEngine.roundMicroUsd(amountUsd.coerceAtLeast(MonetizationEngine.PAYOUT_THRESHOLD_USD))
-        val resolvedTransfer = MonetizationEngine.roundMicroUsd(
-            (if (transferAmountUsd > 0.0) transferAmountUsd else resolvedAmount)
-                .coerceAtLeast(MonetizationEngine.PAYOUT_THRESHOLD_USD)
+        val resolvedInr = if (streamEnum == PayoutStream.FAN_FUNDING) {
+            (kotlin.math.round(amountInr.coerceAtLeast(MonetizationEngine.FAN_FUNDING_MIN_THRESHOLD_INR) * 100.0) / 100.0)
+        } else {
+            val baseUsd = amountUsd.coerceAtLeast(MonetizationEngine.AD_REVENUE_MIN_THRESHOLD_USD)
+            if (amountInr > 0.0) (kotlin.math.round(amountInr * 100.0) / 100.0) else MonetizationEngine.usdToInr(baseUsd)
+        }
+        val minUsd = if (streamEnum == PayoutStream.FAN_FUNDING) {
+            MonetizationEngine.inrToUsd(MonetizationEngine.FAN_FUNDING_MIN_THRESHOLD_INR)
+        } else {
+            MonetizationEngine.AD_REVENUE_MIN_THRESHOLD_USD
+        }
+        val resolvedAmountUsd = MonetizationEngine.roundMicroUsd(
+            (if (streamEnum == PayoutStream.FAN_FUNDING && amountUsd <= 0.0) MonetizationEngine.inrToUsd(resolvedInr) else amountUsd)
+                .coerceAtLeast(minUsd)
+        )
+        val resolvedTransferUsd = MonetizationEngine.roundMicroUsd(
+            (if (transferAmountUsd > 0.0) transferAmountUsd else resolvedAmountUsd).coerceAtLeast(minUsd)
         )
         return mapOf<String, Any?>(
             "requestId" to requestId,
@@ -1109,8 +1178,16 @@ data class FirestorePayoutRequest(
             "creatorId" to creatorId.ifBlank { resolvedUid },
             "creatorName" to creatorName?.trim()?.take(80)?.takeIf { it.isNotBlank() },
             "creatorHandle" to creatorHandle?.trim()?.take(60)?.takeIf { it.isNotBlank() },
-            "amountUsd" to resolvedAmount,
-            "transferAmountUsd" to resolvedTransfer,
+            "payoutStream" to streamEnum.firestoreValue,
+            "scheduleDay" to streamEnum.scheduleDay,
+            "currency" to streamEnum.currency,
+            "amountUsd" to resolvedAmountUsd,
+            "amountInr" to resolvedInr,
+            "transferAmountUsd" to resolvedTransferUsd,
+            "billingCycle" to billingCycle?.trim()?.take(16)?.takeIf { it.isNotBlank() },
+            "autoTriggered" to autoTriggered,
+            "payoutStatusSnapshot" to payoutStatusSnapshot?.trim()?.lowercase()?.take(24)?.takeIf { it.isNotBlank() },
+            "batchId" to batchId?.trim()?.take(80)?.takeIf { it.isNotBlank() },
             "shortsSplitPercent" to MonetizationEngine.SHORTS_CREATOR_PERCENT,
             "longSplitPercent" to MonetizationEngine.LONG_CREATOR_PERCENT,
             "paymentMethod" to resolvedMethod,
@@ -1135,31 +1212,76 @@ data class FirestorePayoutTransaction(
     val requestId: String = "",
     val userId: String = "",
     val creatorId: String = "",
+    val payoutStream: String = "ad_revenue",
+    val scheduleDay: Int = MonetizationEngine.AD_REVENUE_PAYOUT_DAY,
+    val currency: String = "USD",
     val amountUsd: Double = 0.0,
-    val paymentMethod: String = "GOOGLE_ADSENSE_ADMOB",
+    val amountInr: Double = 0.0,
+    val transferAmountUsd: Double = 0.0,
+    val billingCycle: String? = null,
+    val batchId: String? = null,
+    val paymentMethod: String = "BANK_TRANSFER_NEFT_IMPS",
     val linkedEmail: String = "",
-    val status: String = "AUTO_COMPLETED",
+    val utrReference: String? = null,
+    val processedBy: String? = null,
+    val status: String = "PAID",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
-    fun toCreateMap(): Map<String, Any> = mapOf(
-        "transactionId" to transactionId,
-        "requestId" to requestId,
-        "userId" to userId,
-        "creatorId" to creatorId.ifBlank { userId },
-        "amountUsd" to MonetizationEngine.roundMicroUsd(amountUsd.coerceAtLeast(MonetizationEngine.PAYOUT_THRESHOLD_USD)),
-        "paymentMethod" to "GOOGLE_ADSENSE_ADMOB",
-        "linkedEmail" to linkedEmail.trim().take(160).ifBlank { "adsense@vizmo.app" },
-        "status" to "AUTO_COMPLETED",
-        "createdAt" to FieldValue.serverTimestamp(),
-        "updatedAt" to FieldValue.serverTimestamp()
-    )
+    @Suppress("UNCHECKED_CAST")
+    fun toCreateMap(): Map<String, Any> {
+        val streamEnum = PayoutStream.fromFirestoreValue(payoutStream)
+        val minUsd = if (streamEnum == PayoutStream.FAN_FUNDING) {
+            MonetizationEngine.inrToUsd(MonetizationEngine.FAN_FUNDING_MIN_THRESHOLD_INR)
+        } else {
+            MonetizationEngine.AD_REVENUE_MIN_THRESHOLD_USD
+        }
+        val resolvedInr = if (streamEnum == PayoutStream.FAN_FUNDING) {
+            kotlin.math.round(amountInr.coerceAtLeast(MonetizationEngine.FAN_FUNDING_MIN_THRESHOLD_INR) * 100.0) / 100.0
+        } else {
+            if (amountInr > 0.0) kotlin.math.round(amountInr * 100.0) / 100.0 else MonetizationEngine.usdToInr(amountUsd.coerceAtLeast(minUsd))
+        }
+        val resolvedUsd = MonetizationEngine.roundMicroUsd(amountUsd.coerceAtLeast(minUsd))
+        val resolvedTransferUsd = MonetizationEngine.roundMicroUsd(
+            (if (transferAmountUsd > 0.0) transferAmountUsd else resolvedUsd).coerceAtLeast(minUsd)
+        )
+        val allowedMethods = setOf("GOOGLE_ADSENSE_ADMOB", "BANK_TRANSFER_NEFT_IMPS")
+        val resolvedMethod = paymentMethod.uppercase().takeIf { it in allowedMethods } ?: "BANK_TRANSFER_NEFT_IMPS"
+        val resolvedStatus = if (status.equals("AUTO_COMPLETED", ignoreCase = true)) "AUTO_COMPLETED" else "PAID"
+        return mapOf<String, Any?>(
+            "transactionId" to transactionId,
+            "requestId" to requestId,
+            "userId" to userId,
+            "creatorId" to creatorId.ifBlank { userId },
+            "payoutStream" to streamEnum.firestoreValue,
+            "scheduleDay" to streamEnum.scheduleDay,
+            "currency" to streamEnum.currency,
+            "amountUsd" to resolvedUsd,
+            "amountInr" to resolvedInr,
+            "transferAmountUsd" to resolvedTransferUsd,
+            "billingCycle" to billingCycle?.trim()?.take(16)?.takeIf { it.isNotBlank() },
+            "batchId" to batchId?.trim()?.take(80)?.takeIf { it.isNotBlank() },
+            "paymentMethod" to resolvedMethod,
+            "linkedEmail" to linkedEmail.trim().take(160).ifBlank { "adsense@vizmo.app" },
+            "utrReference" to utrReference?.trim()?.take(128)?.takeIf { it.isNotBlank() },
+            "processedBy" to processedBy?.trim()?.take(160)?.takeIf { it.isNotBlank() },
+            "status" to resolvedStatus,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        ).filterValues { it != null } as Map<String, Any>
+    }
 
     fun toCreatorPayout(): FirestoreCreatorPayout = FirestoreCreatorPayout(
         id = id.ifBlank { transactionId },
         payoutId = transactionId,
         userId = userId,
+        payoutStream = payoutStream.ifBlank { "ad_revenue" },
+        scheduleDay = if (scheduleDay > 0) scheduleDay else MonetizationEngine.AD_REVENUE_PAYOUT_DAY,
+        currency = currency.ifBlank { "USD" },
         amountUsd = amountUsd,
+        amountInr = amountInr,
+        billingCycle = billingCycle.orEmpty(),
+        batchId = batchId.orEmpty(),
         paymentMethod = paymentMethod,
         linkedEmail = linkedEmail,
         status = status,
@@ -1189,6 +1311,12 @@ data class FirestoreLiveCheer(
     val creatorShareUsd: Double = 0.693,
     val platformCommissionUsd: Double = 0.297,
     val message: String? = null,
+    val paymentId: String? = null,
+    val orderId: String? = null,
+    val paymentGateway: String? = null,
+    val paymentMethod: String? = null,
+    val voucherNumber: String? = null,
+    val paymentStatus: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -1217,6 +1345,12 @@ data class FirestoreLiveCheer(
             "creatorShareUsd" to split.creatorShareUsd,
             "platformCommissionUsd" to split.platformCommissionUsd,
             "message" to cleanMessage,
+            "paymentId" to paymentId?.trim()?.take(128)?.takeIf { it.isNotBlank() },
+            "orderId" to orderId?.trim()?.take(128)?.takeIf { it.isNotBlank() },
+            "paymentGateway" to paymentGateway?.trim()?.take(48)?.takeIf { it.isNotBlank() },
+            "paymentMethod" to paymentMethod?.trim()?.take(80)?.takeIf { it.isNotBlank() },
+            "voucherNumber" to voucherNumber?.trim()?.take(64)?.takeIf { it.isNotBlank() },
+            "paymentStatus" to paymentStatus?.trim()?.take(32)?.takeIf { it.isNotBlank() },
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         ).filterValues { it != null } as Map<String, Any>
@@ -1241,16 +1375,23 @@ data class FirestoreChannelMembership(
     val creatorShareUsd: Double = 1.393,
     val platformCommissionUsd: Double = 0.597,
     val status: String = "ACTIVE",
+    val paymentId: String? = null,
+    val orderId: String? = null,
+    val paymentGateway: String? = null,
+    val paymentMethod: String? = null,
+    val voucherNumber: String? = null,
+    val paymentStatus: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    @Suppress("UNCHECKED_CAST")
     fun toCreateMap(): Map<String, Any> {
         val tier = com.example.data.model.ChannelMembershipTier.fromTierId(tierId)
             ?: com.example.data.model.ChannelMembershipTier.SUPPORTER
         val split = MonetizationEngine.computeChannelMembershipSplit(
             if (monthlyPriceUsd > 0.0) monthlyPriceUsd else tier.monthlyPriceUsd
         )
-        return mapOf(
+        return mapOf<String, Any?>(
             "membershipId" to membershipId.take(128),
             "creatorId" to creatorId.take(128),
             "creatorName" to creatorName.trim().take(80).ifBlank { "Vizmo Creator" },
@@ -1265,11 +1406,18 @@ data class FirestoreChannelMembership(
             "creatorShareUsd" to split.creatorShareUsd,
             "platformCommissionUsd" to split.platformCommissionUsd,
             "status" to "ACTIVE",
+            "paymentId" to paymentId?.trim()?.take(128)?.takeIf { it.isNotBlank() },
+            "orderId" to orderId?.trim()?.take(128)?.takeIf { it.isNotBlank() },
+            "paymentGateway" to paymentGateway?.trim()?.take(48)?.takeIf { it.isNotBlank() },
+            "paymentMethod" to paymentMethod?.trim()?.take(80)?.takeIf { it.isNotBlank() },
+            "voucherNumber" to voucherNumber?.trim()?.take(64)?.takeIf { it.isNotBlank() },
+            "paymentStatus" to paymentStatus?.trim()?.take(32)?.takeIf { it.isNotBlank() },
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
-        )
+        ).filterValues { it != null } as Map<String, Any>
     }
 
+    @Suppress("UNCHECKED_CAST")
     fun toUpdateMap(): Map<String, Any> {
         val tier = com.example.data.model.ChannelMembershipTier.fromTierId(tierId)
             ?: com.example.data.model.ChannelMembershipTier.SUPPORTER
@@ -1277,7 +1425,7 @@ data class FirestoreChannelMembership(
             if (monthlyPriceUsd > 0.0) monthlyPriceUsd else tier.monthlyPriceUsd
         )
         val resolvedStatus = if (status.equals("CANCELLED", ignoreCase = true)) "CANCELLED" else "ACTIVE"
-        return mapOf(
+        return mapOf<String, Any?>(
             "creatorName" to creatorName.trim().take(80).ifBlank { "Vizmo Creator" },
             "creatorHandle" to creatorHandle.trim().take(60).ifBlank { "@vizmo_creator" },
             "memberName" to memberName.trim().take(80).ifBlank { "Vizmo Member" },
@@ -1289,8 +1437,14 @@ data class FirestoreChannelMembership(
             "creatorShareUsd" to split.creatorShareUsd,
             "platformCommissionUsd" to split.platformCommissionUsd,
             "status" to resolvedStatus,
+            "paymentId" to paymentId?.trim()?.take(128)?.takeIf { it.isNotBlank() },
+            "orderId" to orderId?.trim()?.take(128)?.takeIf { it.isNotBlank() },
+            "paymentGateway" to paymentGateway?.trim()?.take(48)?.takeIf { it.isNotBlank() },
+            "paymentMethod" to paymentMethod?.trim()?.take(80)?.takeIf { it.isNotBlank() },
+            "voucherNumber" to voucherNumber?.trim()?.take(64)?.takeIf { it.isNotBlank() },
+            "paymentStatus" to paymentStatus?.trim()?.take(32)?.takeIf { it.isNotBlank() },
             "updatedAt" to FieldValue.serverTimestamp()
-        )
+        ).filterValues { it != null } as Map<String, Any>
     }
 }
 
@@ -1304,6 +1458,7 @@ data class FirestoreBoostRequest(
     val formatType: String = "LONG_FORMAT",
     val creatorId: String = "",
     val userId: String = "",
+    val uid: String = "",
     val creatorName: String = "",
     val creatorHandle: String = "",
     val packageId: String = "GROWTH_3D",
@@ -1311,11 +1466,18 @@ data class FirestoreBoostRequest(
     val durationHours: Int = 72,
     val estimatedReachLabel: String = "8K - 18K views",
     val amountInr: Double = 299.0,
+    val amountUsd: Double = 3.56,
     val utrNumber: String = "",
+    val paymentId: String = "",
+    val orderId: String = "",
+    val paymentGateway: String = "razorpay",
+    val paymentMethod: String = "UPI",
+    val voucherNumber: String = "",
+    val paymentStatus: String = "captured",
     val fundingBankName: String? = null,
     val fundingBankAccount: String? = null,
     val fundingIfscCode: String? = null,
-    val status: String = "PENDING",
+    val status: String = "active",
     val reviewNotes: String? = null,
     val reviewedBy: String? = null,
     val boostExpiresAt: Any? = null,
@@ -1331,29 +1493,49 @@ data class FirestoreBoostRequest(
     @Suppress("UNCHECKED_CAST")
     fun toCreateMap(): Map<String, Any> {
         val pkg = com.example.data.model.BoostPackageTier.fromPackageId(packageId)
-        val cleanUtr = com.example.data.model.BoostValidator.normalizeUtr(utrNumber).take(64)
+        val cleanPaymentId = paymentId.trim().take(128).ifBlank {
+            com.example.data.model.BoostValidator.normalizeUtr(utrNumber).take(64)
+        }
+        val cleanUid = uid.trim().ifBlank { userId.trim() }.take(128)
+        val resolvedExpiryTs: Timestamp = when (val raw = boostExpiresAt) {
+            is Timestamp -> raw
+            is Number -> Timestamp(java.util.Date(raw.toLong().coerceAtLeast(System.currentTimeMillis() + 3600_000L)))
+            else -> Timestamp(java.util.Date(System.currentTimeMillis() + durationHours.coerceIn(1, 720) * 3600_000L))
+        }
+        val resolvedInr = (if (amountInr > 0.0) amountInr else pkg.amountInr).coerceIn(1.0, 100000.0)
+        val resolvedUsd = if (amountUsd > 0.0) {
+            MonetizationEngine.roundMicroUsd(amountUsd)
+        } else {
+            com.example.data.model.AutomatedCheckoutRequest.inrToUsd(resolvedInr)
+        }
         return mapOf<String, Any?>(
             "requestId" to requestId.take(128),
             "videoId" to videoId.take(128),
             "mediaTitle" to mediaTitle.trim().take(200).ifBlank { "Vizmo Upload" },
             "formatType" to if (formatType == "SHORTS") "SHORTS" else "LONG_FORMAT",
-            "creatorId" to creatorId.take(128),
-            "userId" to userId.take(128),
+            "creatorId" to creatorId.ifBlank { cleanUid }.take(128),
+            "userId" to cleanUid,
+            "uid" to cleanUid,
             "creatorName" to creatorName.trim().take(80).ifBlank { "Vizmo Creator" },
             "creatorHandle" to creatorHandle.trim().take(60).ifBlank { "@vizmo_creator" },
             "packageId" to pkg.packageId,
             "packageName" to packageName.trim().take(60).ifBlank { pkg.displayName },
             "durationHours" to durationHours.coerceIn(1, 720),
             "estimatedReachLabel" to estimatedReachLabel.trim().take(60).ifBlank { pkg.estimatedReachLabel },
-            "amountInr" to (if (amountInr > 0.0) amountInr else pkg.amountInr).coerceIn(1.0, 100000.0),
-            "utrNumber" to cleanUtr,
-            "fundingBankName" to fundingBankName?.trim()?.take(100)?.takeIf { it.isNotBlank() },
-            "fundingBankAccount" to fundingBankAccount?.trim()?.take(32)?.takeIf { it.isNotBlank() },
-            "fundingIfscCode" to fundingIfscCode?.trim()?.uppercase()?.take(16)?.takeIf { it.isNotBlank() },
-        "status" to "PENDING",
-        "createdAt" to FieldValue.serverTimestamp(),
-        "updatedAt" to FieldValue.serverTimestamp()
-    ).filterValues { it != null } as Map<String, Any>
+            "amountInr" to resolvedInr,
+            "amountUsd" to resolvedUsd,
+            "utrNumber" to cleanPaymentId,
+            "paymentId" to cleanPaymentId,
+            "orderId" to orderId.trim().take(128).takeIf { it.isNotBlank() },
+            "paymentGateway" to paymentGateway.trim().take(48).ifBlank { "razorpay" },
+            "paymentMethod" to paymentMethod.trim().take(80).ifBlank { "UPI" },
+            "voucherNumber" to voucherNumber.trim().take(64).takeIf { it.isNotBlank() },
+            "paymentStatus" to "captured",
+            "boostExpiresAt" to resolvedExpiryTs,
+            "status" to "active",
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        ).filterValues { it != null } as Map<String, Any>
     }
 }
 
@@ -1743,7 +1925,8 @@ data class FirestoreAdminNotification(
             "ai_strike",
             "support_ticket",
             "payout_request",
-            "kyc_request"
+            "kyc_request",
+            "automated_payment"
         )
         val safeType = type.trim().lowercase().takeIf { it in allowedTypes } ?: "new_user"
         return mapOf<String, Any?>(
@@ -1916,4 +2099,116 @@ data class FirestoreKycRequest(
         ).filterValues { it != null } as Map<String, Any>
     }
 }
+
+@Keep
+@IgnoreExtraProperties
+data class FirestorePaymentVoucher(
+    @DocumentId val id: String = "",
+    val voucherId: String = "",
+    val voucherNumber: String = "",
+    val uid: String = "",
+    val payerUserId: String = "",
+    val payerName: String = "",
+    val payerEmail: String = "",
+    val creatorId: String = "",
+    val creatorName: String = "",
+    val actionType: String = "live_cheer",
+    val targetId: String = "",
+    val itemTitle: String = "",
+    val itemSubtitle: String = "",
+    val grossAmountUsd: Double = 0.0,
+    val grossAmountInr: Double = 0.0,
+    val creatorShareUsd: Double = 0.0,
+    val platformCommissionUsd: Double = 0.0,
+    val paymentGateway: String = "razorpay",
+    val paymentId: String = "",
+    val orderId: String = "",
+    val paymentMethod: String = "UPI",
+    val paymentStatus: String = "captured",
+    val fulfillmentStatus: String = "delivered",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toCreateMap(): Map<String, Any> {
+        val resolvedUid = uid.trim().ifBlank { payerUserId.trim() }.take(128)
+        return mapOf(
+            "voucherId" to voucherId.take(128),
+            "voucherNumber" to voucherNumber.take(64),
+            "uid" to resolvedUid,
+            "payerUserId" to resolvedUid,
+            "payerName" to payerName.trim().take(80).ifBlank { "Vizmo User" },
+            "payerEmail" to payerEmail.trim().take(160),
+            "creatorId" to creatorId.take(128).ifBlank { resolvedUid },
+            "creatorName" to creatorName.trim().take(80).ifBlank { "Vizmo Creator" },
+            "actionType" to actionType.trim().lowercase().take(32),
+            "targetId" to targetId.take(128),
+            "itemTitle" to itemTitle.trim().take(160).ifBlank { "Vizmo Digital Purchase" },
+            "itemSubtitle" to itemSubtitle.trim().take(240),
+            "grossAmountUsd" to MonetizationEngine.roundMicroUsd(grossAmountUsd.coerceAtLeast(0.01)),
+            "grossAmountInr" to MonetizationEngine.roundMicroUsd(grossAmountInr.coerceAtLeast(1.0)),
+            "creatorShareUsd" to MonetizationEngine.roundMicroUsd(creatorShareUsd.coerceAtLeast(0.0)),
+            "platformCommissionUsd" to MonetizationEngine.roundMicroUsd(platformCommissionUsd.coerceAtLeast(0.0)),
+            "paymentGateway" to paymentGateway.trim().take(48).ifBlank { "razorpay" },
+            "paymentId" to paymentId.trim().take(128),
+            "orderId" to orderId.trim().take(128),
+            "paymentMethod" to paymentMethod.trim().take(80).ifBlank { "UPI" },
+            "paymentStatus" to "captured",
+            "fulfillmentStatus" to if (fulfillmentStatus == "active") "active" else "delivered",
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class FirestorePlatformRevenueEntry(
+    @DocumentId val id: String = "",
+    val revenueId: String = "",
+    val sourceType: String = "live_cheer",
+    val payerUid: String = "",
+    val payerName: String = "",
+    val creatorId: String = "",
+    val creatorName: String = "",
+    val targetId: String = "",
+    val itemTitle: String = "",
+    val grossAmountUsd: Double = 0.0,
+    val grossAmountInr: Double = 0.0,
+    val creatorShareUsd: Double = 0.0,
+    val platformCommissionUsd: Double = 0.0,
+    val paymentGateway: String = "razorpay",
+    val paymentId: String = "",
+    val orderId: String = "",
+    val voucherNumber: String = "",
+    val paymentMethod: String = "UPI",
+    val status: String = "captured",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toCreateMap(): Map<String, Any> {
+        return mapOf(
+            "revenueId" to revenueId.take(128),
+            "sourceType" to sourceType.trim().lowercase().take(32),
+            "payerUid" to payerUid.trim().take(128),
+            "payerName" to payerName.trim().take(80).ifBlank { "Vizmo User" },
+            "creatorId" to creatorId.trim().take(128),
+            "creatorName" to creatorName.trim().take(80).ifBlank { "Vizmo Creator" },
+            "targetId" to targetId.trim().take(128),
+            "itemTitle" to itemTitle.trim().take(160),
+            "grossAmountUsd" to MonetizationEngine.roundMicroUsd(grossAmountUsd.coerceAtLeast(0.01)),
+            "grossAmountInr" to MonetizationEngine.roundMicroUsd(grossAmountInr.coerceAtLeast(1.0)),
+            "creatorShareUsd" to MonetizationEngine.roundMicroUsd(creatorShareUsd.coerceAtLeast(0.0)),
+            "platformCommissionUsd" to MonetizationEngine.roundMicroUsd(platformCommissionUsd.coerceAtLeast(0.0)),
+            "paymentGateway" to paymentGateway.trim().take(48).ifBlank { "razorpay" },
+            "paymentId" to paymentId.trim().take(128),
+            "orderId" to orderId.trim().take(128),
+            "voucherNumber" to voucherNumber.trim().take(64),
+            "paymentMethod" to paymentMethod.trim().take(80).ifBlank { "UPI" },
+            "status" to "captured",
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+}
+
 

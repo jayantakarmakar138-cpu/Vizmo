@@ -7,6 +7,10 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.ads.VizmoAdNetworkCampaign
+import com.example.ads.VizmoAdNetworkFormat
+import com.example.ads.VizmoAdNetworkManager
+import com.example.ads.VizmoAdNetworkPlacement
 import com.example.ai.CommentModerationResult
 import com.example.ai.UploadModerationRequest
 import com.example.ai.UploadModerationResult
@@ -20,9 +24,11 @@ import com.example.data.FirestoreCreatorPayout
 import com.example.data.FirestoreFlaggedComment
 import com.example.data.FirestoreLiveCheer
 import com.example.data.FirestoreMonetizationApplication
+import com.example.data.FirestorePaymentVoucher
 import com.example.data.FirestorePayoutRequest
 import com.example.data.FirestorePayoutSettings
 import com.example.data.FirestorePhotoPost
+import com.example.data.FirestorePlatformRevenueEntry
 import com.example.data.FirestorePostComment
 import com.example.data.FirestoreRevenueLedgerEntry
 import com.example.data.FirestoreSupportTicket
@@ -49,10 +55,12 @@ import com.example.data.VizmoSampleCatalog
 import com.example.data.VizmoSearchHelper
 import com.example.data.YouTubeDynamicService
 import com.google.firebase.firestore.DocumentSnapshot
+import com.example.data.model.AutomatedCheckoutRequest
+import com.example.data.model.AutomatedPaymentActionType
+import com.example.data.model.AutomatedPaymentSuccessCallback
 import com.example.data.model.BoostPackageTier
 import com.example.data.model.BoostRequestRecord
 import com.example.data.model.BoostTargetMedia
-import com.example.data.model.BoostValidator
 import com.example.data.model.BrandCollabRequest
 import com.example.data.model.BrandCollabStatus
 import com.example.data.model.BrandCollabValidator
@@ -66,6 +74,7 @@ import com.example.data.model.LiveCheerEvent
 import com.example.data.model.MonetizationSetupStatus
 import com.example.data.model.NotificationCategory
 import com.example.data.model.NotificationItem
+import com.example.data.model.PaymentVoucherRecord
 import com.example.data.model.PayoutRecord
 import com.example.data.model.PlatformFundingBankConfig
 import com.example.data.model.RevenueLedgerRecord
@@ -208,7 +217,8 @@ private data class FirestoreSnapshotBundle(
     val publicPostsResult: Result<List<FirestorePhotoPost>> = Result.success(emptyList()),
     val creatorPostsResult: Result<List<FirestorePhotoPost>> = Result.success(emptyList()),
     val activePostCommentsResult: Result<List<FirestorePostComment>> = Result.success(emptyList()),
-    val supportTicketsResult: Result<List<FirestoreSupportTicket>> = Result.success(emptyList())
+    val supportTicketsResult: Result<List<FirestoreSupportTicket>> = Result.success(emptyList()),
+    val userPaymentVouchersResult: Result<List<FirestorePaymentVoucher>> = Result.success(emptyList())
 )
 
 private data class CreatorSupportSnapshot(
@@ -221,7 +231,8 @@ private data class CreatorSupportSnapshot(
     val publicPostsResult: Result<List<FirestorePhotoPost>> = Result.success(emptyList()),
     val creatorPostsResult: Result<List<FirestorePhotoPost>> = Result.success(emptyList()),
     val activePostCommentsResult: Result<List<FirestorePostComment>> = Result.success(emptyList()),
-    val supportTicketsResult: Result<List<FirestoreSupportTicket>> = Result.success(emptyList())
+    val supportTicketsResult: Result<List<FirestoreSupportTicket>> = Result.success(emptyList()),
+    val userPaymentVouchersResult: Result<List<FirestorePaymentVoucher>> = Result.success(emptyList())
 )
 
 data class VizmoUiState(
@@ -281,6 +292,11 @@ data class VizmoUiState(
     val userBoostRequests: List<BoostRequestRecord> = emptyList(),
     val boostTargetMedia: BoostTargetMedia? = null,
     val isSubmittingBoostRequest: Boolean = false,
+    val activeCheckoutRequest: AutomatedCheckoutRequest? = null,
+    val isProcessingCheckout: Boolean = false,
+    val checkoutErrorMessage: String? = null,
+    val latestPaymentVoucher: PaymentVoucherRecord? = null,
+    val paymentVouchers: List<PaymentVoucherRecord> = emptyList(),
     val editingThumbnailTarget: ThumbnailEditTarget? = null,
     val deleteTargetMedia: DeleteMediaTarget? = null,
     val isDeletingMedia: Boolean = false,
@@ -312,6 +328,18 @@ data class VizmoUiState(
     val isSubmittingSupportTicket: Boolean = false,
     val supportUploadProgress: Float = 0f,
     val supportUploadStatusMessage: String? = null,
+    val isMasterAdmin: Boolean = false,
+    val isMasterPayoutSheetOpen: Boolean = false,
+    val masterAdPayoutQueue: List<PayoutRecord> = emptyList(),
+    val masterFanPayoutQueue: List<PayoutRecord> = emptyList(),
+    val masterPendingKycRequests: List<MasterKycPendingItem> = emptyList(),
+    val isMasterBatchDisbursing: Boolean = false,
+    val masterApprovingKycUid: String? = null,
+    val vizmoAdNetworkCampaigns: List<VizmoAdNetworkCampaign> = emptyList(),
+    val isVizmoAdNetworkGeoBlocked: Boolean = false,
+    val activeVizmoAdNetworkInterstitial: VizmoAdNetworkCampaign? = null,
+    val activeVizmoAdNetworkInterstitialPlacement: VizmoAdNetworkPlacement = VizmoAdNetworkPlacement.VIDEO_WATCH_INTERSTITIAL,
+    val activeVizmoAdNetworkInterstitialKey: String = "",
     val snackbarMessage: String? = null
 ) {
     val unreadNotificationsCount: Int
@@ -647,6 +675,12 @@ private data class TransientUiState(
     val isLoadingPlatformFundingBank: Boolean = false,
     val localBoostRequests: List<BoostRequestRecord> = emptyList(),
     val isSubmittingBoostRequest: Boolean = false,
+    val activeCheckoutRequest: AutomatedCheckoutRequest? = null,
+    val isProcessingCheckout: Boolean = false,
+    val checkoutErrorMessage: String? = null,
+    val latestPaymentVoucher: PaymentVoucherRecord? = null,
+    val localPaymentVouchers: List<PaymentVoucherRecord> = emptyList(),
+    val localBoostedExpiresAtByMediaId: Map<String, Long> = emptyMap(),
     val localVideoCommentsByVideoId: Map<String, List<VideoComment>> = emptyMap(),
     val localShortCommentsByShortId: Map<String, List<VideoComment>> = emptyMap(),
     val deletedMediaIds: Set<String> = emptySet(),
@@ -687,7 +721,31 @@ private data class TransientUiState(
     val supportUploadProgress: Float = 0f,
     val supportUploadStatusMessage: String? = null,
     val localSupportTickets: List<SupportTicket> = emptyList(),
+    val isMasterPayoutSheetOpen: Boolean = false,
+    val masterAllPayoutRequests: List<FirestorePayoutRequest> = emptyList(),
+    val masterPendingKycRequests: List<MasterKycPendingItem> = emptyList(),
+    val isMasterBatchDisbursing: Boolean = false,
+    val masterApprovingKycUid: String? = null,
+    val vizmoAdNetworkCampaigns: List<VizmoAdNetworkCampaign> = emptyList(),
+    val isVizmoAdNetworkGeoBlocked: Boolean = false,
+    val activeVizmoAdNetworkInterstitial: VizmoAdNetworkCampaign? = null,
+    val activeVizmoAdNetworkInterstitialPlacement: VizmoAdNetworkPlacement = VizmoAdNetworkPlacement.VIDEO_WATCH_INTERSTITIAL,
+    val activeVizmoAdNetworkInterstitialKey: String = "",
     val snackbarMessage: String? = null
+)
+
+data class MasterKycPendingItem(
+    val uid: String,
+    val creatorName: String,
+    val creatorHandle: String,
+    val creatorEmail: String,
+    val accountHolderName: String,
+    val bankName: String,
+    val maskedAccountNumber: String,
+    val ifscCode: String,
+    val panNumber: String,
+    val addressProofType: String,
+    val timeAgoLabel: String
 )
 
 class VizmoViewModel(
@@ -702,6 +760,11 @@ class VizmoViewModel(
     private val safetyModerationService: VizmoSafetyModerationService by lazy {
         VizmoSafetyModerationService(appContext)
     }
+    private val vizmoAdNetworkManager: VizmoAdNetworkManager? by lazy {
+        appContext?.let { VizmoAdNetworkManager(it.applicationContext) }
+    }
+    @Volatile
+    private var lastVizmoAdInterstitialShownMs: Long = 0L
     private val transientState = MutableStateFlow(TransientUiState())
     private val paginatedPublicVideosFlow = MutableStateFlow<Result<List<FirestoreVideoRecord>>>(Result.success(emptyList()))
     @Volatile
@@ -714,6 +777,8 @@ class VizmoViewModel(
     private var interestSyncJob: Job? = null
     private var cheerBannerDismissJob: Job? = null
     private val payoutReadyNotified = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val autoQueuedCycleKeys = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val isMasterAdminSession: Boolean = MonetizationEngine.isMasterAdminEmail(currentUserEmail)
     @Volatile
     private var latestPayoutSettings: FirestorePayoutSettings? = null
     private var previousSyncedTopicChannels: Set<String> = emptySet()
@@ -847,12 +912,18 @@ class VizmoViewModel(
         ) { publicPostsRes, creatorPostsRes, postCommentsRes ->
             Triple(publicPostsRes, creatorPostsRes, postCommentsRes)
         }
+        val supportAndVouchersFlow = combine(
+            firestoreRepository.observeUserSupportTickets(currentUserId),
+            firestoreRepository.observeUserPaymentVouchers(currentUserId)
+        ) { supportTicketsRes, vouchersRes ->
+            supportTicketsRes to vouchersRes
+        }
         val brandAndCommunityFlow = combine(
             brandCollabsPairFlow,
             communityPostsTripleFlow,
-            firestoreRepository.observeUserSupportTickets(currentUserId)
-        ) { brandCollabsPair, postsTriple, supportTicketsRes ->
-            Triple(brandCollabsPair, postsTriple, supportTicketsRes)
+            supportAndVouchersFlow
+        ) { brandCollabsPair, postsTriple, supportAndVouchers ->
+            Triple(brandCollabsPair, postsTriple, supportAndVouchers)
         }
         val creatorSupportFlow = combine(
             activeLiveCheersFlow,
@@ -863,7 +934,7 @@ class VizmoViewModel(
         ) { cheersRes, membershipsRes, fundingBankRes, boostReqsRes, brandAndPosts ->
             val brandCollabsPair = brandAndPosts.first
             val postsTriple = brandAndPosts.second
-            val supportTicketsRes = brandAndPosts.third
+            val supportAndVouchers = brandAndPosts.third
             CreatorSupportSnapshot(
                 activeLiveCheersResult = cheersRes,
                 userMembershipsResult = membershipsRes,
@@ -874,7 +945,8 @@ class VizmoViewModel(
                 publicPostsResult = postsTriple.first,
                 creatorPostsResult = postsTriple.second,
                 activePostCommentsResult = postsTriple.third,
-                supportTicketsResult = supportTicketsRes
+                supportTicketsResult = supportAndVouchers.first,
+                userPaymentVouchersResult = supportAndVouchers.second
             )
         }
         val commentsPairFlow = combine(
@@ -924,7 +996,8 @@ class VizmoViewModel(
                 publicPostsResult = supportSnap.publicPostsResult,
                 creatorPostsResult = supportSnap.creatorPostsResult,
                 activePostCommentsResult = supportSnap.activePostCommentsResult,
-                supportTicketsResult = supportSnap.supportTicketsResult
+                supportTicketsResult = supportSnap.supportTicketsResult,
+                userPaymentVouchersResult = supportSnap.userPaymentVouchersResult
             )
         }
     }
@@ -1000,7 +1073,12 @@ class VizmoViewModel(
             extraClicks = transient.clicksByMediaId,
             extraWatchSeconds = transient.watchDeltaByMediaId,
             extraShares = transient.sharesByMediaId
-        )
+        ).map { video ->
+            val localBoostExpiry = transient.localBoostedExpiresAtByMediaId[video.id]
+            if (localBoostExpiry != null && localBoostExpiry > video.boostExpiresAtMillis) {
+                video.copy(isBoosted = true, boostExpiresAtMillis = localBoostExpiry)
+            } else video
+        }
 
         val enrichedShorts = VideoRankingEngine.rankShortsFeed(
             shorts = VideoRankingEngine.enrichShorts(
@@ -1013,7 +1091,12 @@ class VizmoViewModel(
                     pendingThumbnailByMediaId = transient.pendingThumbnailByMediaId,
                     deletedMediaIds = transient.deletedMediaIds,
                     localShortCommentsByShortId = transient.localShortCommentsByShortId
-                ),
+                ).map { shortItem ->
+                    val localBoostExpiry = transient.localBoostedExpiresAtByMediaId[shortItem.id]
+                    if (localBoostExpiry != null && localBoostExpiry > shortItem.boostExpiresAtMillis) {
+                        shortItem.copy(isBoosted = true, boostExpiresAtMillis = localBoostExpiry)
+                    } else shortItem
+                },
                 extraImpressions = transient.impressionsByMediaId,
                 extraClicks = transient.clicksByMediaId,
                 extraWatchSeconds = transient.watchDeltaByMediaId,
@@ -1217,14 +1300,55 @@ class VizmoViewModel(
             else -> "Growing"
         }
 
+        val resolvedPayoutStatus = com.example.data.PayoutVerificationStatus.fromFirestoreValue(
+            raw = remoteCreator?.payoutStatus?.takeIf { it.isNotBlank() }
+                ?: remoteEarnings?.payoutStatus?.takeIf { it.isNotBlank() },
+            fallbackSetup = resolvedSetupStatus
+        ).firestoreValue
+        val resolvedFanFundingInr = maxOf(
+            baseActiveProfile.fanFundingBalanceInr,
+            remoteCreator?.fanFundingBalance ?: 0.0,
+            remoteEarnings?.fanFundingBalance ?: 0.0,
+            MonetizationEngine.usdToInr(
+                (remoteEarnings?.liveCheerEarningsUsd ?: 0.0) +
+                    (remoteEarnings?.membershipEarningsUsd ?: 0.0)
+            )
+        )
+        val resolvedFanFundingUsd = maxOf(
+            baseActiveProfile.fanFundingBalanceUsd,
+            remoteCreator?.fanFundingBalanceUsd ?: 0.0,
+            remoteEarnings?.fanFundingBalanceUsd ?: 0.0,
+            MonetizationEngine.inrToUsd(resolvedFanFundingInr)
+        )
+        val combinedCreatorBalanceUsd = maxOf(
+            baseActiveProfile.creatorBalanceUsd,
+            remoteCreator?.creatorWallet ?: 0.0,
+            remoteEarnings?.balanceUsd ?: 0.0,
+            remoteEarnings?.creatorWallet ?: 0.0
+        )
+        val explicitAdBalance = maxOf(
+            baseActiveProfile.adRevenueBalanceUsd,
+            remoteCreator?.adRevenueBalance ?: 0.0,
+            remoteEarnings?.adRevenueBalance ?: 0.0
+        )
+        val resolvedAdRevenueBalanceUsd = if (explicitAdBalance > 0.0) {
+            explicitAdBalance
+        } else {
+            (combinedCreatorBalanceUsd - resolvedFanFundingUsd).coerceAtLeast(0.0)
+        }
+        val resolvedTotalPaidOutInr = maxOf(
+            baseActiveProfile.totalPaidOutInr,
+            remoteCreator?.totalPaidOutInr ?: 0.0,
+            remoteEarnings?.totalPaidOutInr ?: 0.0
+        )
+
         val activeProfile = baseActiveProfile.copy(
             subscriberCount = liveOwnChannelSubs,
             subscriberCountLabel = liveOwnSubsLabel,
-            creatorBalanceUsd = if (remoteEarnings != null) {
-                maxOf(baseActiveProfile.creatorBalanceUsd, remoteEarnings.balanceUsd)
-            } else {
-                baseActiveProfile.creatorBalanceUsd
-            },
+            creatorBalanceUsd = combinedCreatorBalanceUsd,
+            adRevenueBalanceUsd = resolvedAdRevenueBalanceUsd,
+            fanFundingBalanceInr = resolvedFanFundingInr,
+            fanFundingBalanceUsd = resolvedFanFundingUsd,
             lifetimeCreatorEarningsUsd = if (remoteEarnings != null) {
                 maxOf(baseActiveProfile.lifetimeCreatorEarningsUsd, remoteEarnings.lifetimeEarningsUsd)
             } else {
@@ -1235,11 +1359,13 @@ class VizmoViewModel(
             } else {
                 baseActiveProfile.totalPaidOutUsd
             },
+            totalPaidOutInr = resolvedTotalPaidOutInr,
             adSenseProfileStatus = remoteEarnings?.adSenseProfileStatus?.ifBlank {
                 baseActiveProfile.adSenseProfileStatus
             } ?: baseActiveProfile.adSenseProfileStatus,
             monetizationSetupCompleted = resolvedSetupCompleted,
             monetizationSetupStatus = resolvedSetupStatus,
+            payoutStatus = resolvedPayoutStatus,
             payoutKycSummary = kycSummary,
             shortsMonetized = resolvedShortsMonetized,
             longFormatMonetized = resolvedLongMonetized,
@@ -1339,6 +1465,13 @@ class VizmoViewModel(
             .distinctBy { it.id }
             .sortedByDescending { it.createdAtMillis }
             .take(40)
+
+        val remotePaymentVouchers = remote.userPaymentVouchersResult.getOrNull().orEmpty()
+            .map { it.toPaymentVoucherRecord() }
+        val mergedPaymentVouchers = (transient.localPaymentVouchers + remotePaymentVouchers)
+            .distinctBy { it.voucherId }
+            .sortedByDescending { it.createdAtMillis }
+            .take(50)
 
         val mergedIncomingBrandCollabs = remote.incomingBrandCollabsResult.getOrNull().orEmpty()
             .map { remoteReq ->
@@ -1459,6 +1592,11 @@ class VizmoViewModel(
             userBoostRequests = mergedBoostRequests,
             boostTargetMedia = transient.boostTargetMedia,
             isSubmittingBoostRequest = transient.isSubmittingBoostRequest,
+            activeCheckoutRequest = transient.activeCheckoutRequest,
+            isProcessingCheckout = transient.isProcessingCheckout,
+            checkoutErrorMessage = transient.checkoutErrorMessage,
+            latestPaymentVoucher = transient.latestPaymentVoucher,
+            paymentVouchers = mergedPaymentVouchers,
             editingThumbnailTarget = transient.editingThumbnailTarget,
             deleteTargetMedia = transient.deleteTargetMedia,
             isDeletingMedia = transient.isDeletingMedia,
@@ -1495,6 +1633,30 @@ class VizmoViewModel(
             isSubmittingSupportTicket = transient.isSubmittingSupportTicket,
             supportUploadProgress = transient.supportUploadProgress,
             supportUploadStatusMessage = transient.supportUploadStatusMessage,
+            isMasterAdmin = isMasterAdminSession,
+            isMasterPayoutSheetOpen = transient.isMasterPayoutSheetOpen,
+            masterAdPayoutQueue = transient.masterAllPayoutRequests
+                .filter { com.example.data.PayoutStream.fromFirestoreValue(it.payoutStream) == com.example.data.PayoutStream.AD_REVENUE }
+                .map { it.toPayoutRecord() },
+            masterFanPayoutQueue = transient.masterAllPayoutRequests
+                .filter { com.example.data.PayoutStream.fromFirestoreValue(it.payoutStream) == com.example.data.PayoutStream.FAN_FUNDING }
+                .map { it.toPayoutRecord() },
+            masterPendingKycRequests = transient.masterPendingKycRequests,
+            isMasterBatchDisbursing = transient.isMasterBatchDisbursing,
+            masterApprovingKycUid = transient.masterApprovingKycUid,
+            vizmoAdNetworkCampaigns = if (transient.isVizmoAdNetworkGeoBlocked) {
+                emptyList()
+            } else {
+                transient.vizmoAdNetworkCampaigns
+            },
+            isVizmoAdNetworkGeoBlocked = transient.isVizmoAdNetworkGeoBlocked,
+            activeVizmoAdNetworkInterstitial = if (transient.isVizmoAdNetworkGeoBlocked) {
+                null
+            } else {
+                transient.activeVizmoAdNetworkInterstitial
+            },
+            activeVizmoAdNetworkInterstitialPlacement = transient.activeVizmoAdNetworkInterstitialPlacement,
+            activeVizmoAdNetworkInterstitialKey = transient.activeVizmoAdNetworkInterstitialKey,
             snackbarMessage = transient.snackbarMessage
         )
     }.catch { error ->
@@ -1526,10 +1688,117 @@ class VizmoViewModel(
         loadInitialPublicFeedPage()
         hydrateYouTubeMetadata()
         observeAutoPayoutThreshold()
+        observeMasterAdminPayoutQueuesIfAdmin()
+        observeVizmoAdNetworkCampaigns()
         observePushTopicsAndRealTimeAlerts()
         observeExpiredCorrectionWindows()
         observeExpiredLiveReplays()
         runLiveReplayAutoCleanup()
+    }
+
+    private fun observeVizmoAdNetworkCampaigns() {
+        val manager = vizmoAdNetworkManager ?: return
+        val geoStatus = manager.currentGeoStatus()
+        transientState.update {
+            it.copy(
+                isVizmoAdNetworkGeoBlocked = geoStatus.isBlocked,
+                vizmoAdNetworkCampaigns = if (geoStatus.isBlocked) emptyList() else it.vizmoAdNetworkCampaigns
+            )
+        }
+        if (geoStatus.isBlocked || currentUserId.isBlank()) return
+        viewModelScope.launch {
+            manager.observeActiveApprovedCampaigns(currentUserId).collect { campaigns ->
+                transientState.update { state ->
+                    state.copy(
+                        vizmoAdNetworkCampaigns = if (state.isVizmoAdNetworkGeoBlocked) emptyList() else campaigns
+                    )
+                }
+            }
+        }
+    }
+
+    fun pickVizmoAdCampaignForSlot(
+        format: VizmoAdNetworkFormat,
+        slotIndex: Int
+    ): VizmoAdNetworkCampaign? {
+        val manager = vizmoAdNetworkManager ?: return null
+        val state = transientState.value
+        if (state.isVizmoAdNetworkGeoBlocked || state.vizmoAdNetworkCampaigns.isEmpty()) return null
+        return manager.pickCampaignForSlot(
+            campaigns = state.vizmoAdNetworkCampaigns,
+            format = format,
+            slotIndex = slotIndex
+        )
+    }
+
+    fun maybeTriggerVizmoAdNetworkInterstitial(
+        placement: VizmoAdNetworkPlacement,
+        contextKey: String
+    ): Boolean {
+        val manager = vizmoAdNetworkManager ?: return false
+        val state = transientState.value
+        if (state.isVizmoAdNetworkGeoBlocked || state.vizmoAdNetworkCampaigns.isEmpty()) return false
+        if (state.activeVizmoAdNetworkInterstitial != null) return true
+        val now = System.currentTimeMillis()
+        if (now - lastVizmoAdInterstitialShownMs < 45_000L) return false
+        val selected = manager.pickNextInterstitialCampaign(state.vizmoAdNetworkCampaigns) ?: return false
+        lastVizmoAdInterstitialShownMs = now
+        transientState.update {
+            it.copy(
+                activeVizmoAdNetworkInterstitial = selected,
+                activeVizmoAdNetworkInterstitialPlacement = placement,
+                activeVizmoAdNetworkInterstitialKey = "${placement.wireValue}_${contextKey}_$now"
+            )
+        }
+        return true
+    }
+
+    fun dismissVizmoAdNetworkInterstitial() {
+        transientState.update {
+            it.copy(
+                activeVizmoAdNetworkInterstitial = null,
+                activeVizmoAdNetworkInterstitialKey = ""
+            )
+        }
+    }
+
+    fun trackVizmoAdImpression(
+        campaign: VizmoAdNetworkCampaign,
+        placement: VizmoAdNetworkPlacement,
+        adFormat: VizmoAdNetworkFormat,
+        dedupeKey: String
+    ) {
+        val manager = vizmoAdNetworkManager ?: return
+        if (transientState.value.isVizmoAdNetworkGeoBlocked || currentUserId.isBlank()) return
+        viewModelScope.launch {
+            manager.recordImpression(
+                currentUid = currentUserId,
+                campaign = campaign,
+                placement = placement,
+                adFormat = adFormat,
+                dedupeKey = dedupeKey
+            )
+        }
+    }
+
+    fun onVizmoAdClicked(
+        context: Context,
+        campaign: VizmoAdNetworkCampaign,
+        placement: VizmoAdNetworkPlacement,
+        adFormat: VizmoAdNetworkFormat
+    ) {
+        val manager = vizmoAdNetworkManager ?: return
+        if (transientState.value.isVizmoAdNetworkGeoBlocked) return
+        manager.openLandingUrl(context, campaign.landingUrl)
+        if (currentUserId.isBlank()) return
+        viewModelScope.launch {
+            manager.recordClick(
+                currentUid = currentUserId,
+                campaign = campaign,
+                placement = placement,
+                adFormat = adFormat
+            )
+        }
     }
 
     /**
@@ -1694,19 +1963,72 @@ class VizmoViewModel(
                     .map { it.userProfile }
                     .distinctUntilChanged()
                     .collect { profile ->
-                        if (profile.uid == currentUserId &&
-                            MonetizationEngine.isPayoutThresholdReached(profile.creatorBalanceUsd) &&
-                            payoutReadyNotified.compareAndSet(false, true)
-                        ) {
-                            showMessage(
-                                "Payout threshold reached (${MonetizationEngine.formatUsd(profile.creatorBalanceUsd)})! Request your payout in Earnings & Analytics."
-                            )
+                        if (profile.uid != currentUserId) return@collect
+                        val adReady = MonetizationEngine.isAdRevenueThresholdReached(profile.adRevenueBalanceUsd)
+                        val fanReady = MonetizationEngine.isFanFundingThresholdReached(profile.fanFundingBalanceInr)
+                        if (profile.isPayoutVerified && (adReady || fanReady)) {
+                            val cycleKey = MonetizationEngine.currentBillingCycleKey()
+                            val triggerKey = "${profile.uid}_${cycleKey}_${adReady}_${fanReady}"
+                            if (autoQueuedCycleKeys.add(triggerKey)) {
+                                val queuedRes = firestoreRepository.ensureAutomatedMonthlyPayoutQueued(
+                                    uid = profile.uid,
+                                    creatorName = profile.name,
+                                    creatorHandle = profile.handle,
+                                    linkedEmail = profile.email.ifBlank { currentUserEmail },
+                                    isVerified = true,
+                                    adRevenueBalanceUsd = profile.adRevenueBalanceUsd,
+                                    fanFundingBalanceInr = profile.fanFundingBalanceInr,
+                                    payoutSettings = latestPayoutSettings,
+                                    forceScheduleWindow = false
+                                )
+                                val queuedStreams = queuedRes.getOrNull().orEmpty()
+                                if (queuedStreams.isNotEmpty() && payoutReadyNotified.compareAndSet(false, true)) {
+                                    val labels = queuedStreams.joinToString(" & ") {
+                                        if (it == com.example.data.PayoutStream.FAN_FUNDING) "15th Gifts/Memberships" else "5th Ad Revenue"
+                                    }
+                                    showMessage("Auto-payout scheduled for $labels! No manual request needed.")
+                                }
+                            }
                         }
                     }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (t: Throwable) {
                 android.util.Log.d("VizmoViewModel", "Payout threshold observer stopped safely: ${t.message}")
+            }
+        }
+    }
+
+    private fun observeMasterAdminPayoutQueuesIfAdmin() {
+        if (!isMasterAdminSession || currentUserId.isBlank()) return
+        viewModelScope.launch {
+            firestoreRepository.observeMasterPayoutRequests().collect { res ->
+                res.getOrNull()?.let { requests ->
+                    transientState.update { it.copy(masterAllPayoutRequests = requests) }
+                }
+            }
+        }
+        viewModelScope.launch {
+            firestoreRepository.observeMasterPendingKycRequests().collect { res ->
+                res.getOrNull()?.let { kycList ->
+                    val mapped = kycList.map { kyc ->
+                        val createdMs = kyc.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+                        MasterKycPendingItem(
+                            uid = kyc.uid.ifBlank { kyc.userId },
+                            creatorName = kyc.creatorName.ifBlank { "Vizmo Creator" },
+                            creatorHandle = kyc.creatorHandle.ifBlank { "@vizmo" },
+                            creatorEmail = kyc.creatorEmail,
+                            accountHolderName = kyc.accountHolderName,
+                            bankName = kyc.bankName,
+                            maskedAccountNumber = kyc.maskedAccountNumber,
+                            ifscCode = kyc.ifscCode,
+                            panNumber = kyc.panNumber,
+                            addressProofType = kyc.addressProofType.orEmpty().ifBlank { "KYC ID" },
+                            timeAgoLabel = formatRelativeUploadTime(createdMs)
+                        )
+                    }
+                    transientState.update { it.copy(masterPendingKycRequests = mapped) }
+                }
             }
         }
     }
@@ -4204,55 +4526,73 @@ class VizmoViewModel(
         }
     }
 
-    fun requestCreatorPayout() {
-        if (currentUserId.isBlank()) {
-            showMessage("Please sign in with Google to request a payout.")
-            return
-        }
-        val profile = uiState.value.userProfile
-        if (MonetizationEngine.isMonetizationRevokedByStrikes(profile)) {
-            showMessage("Payouts are disabled because your account is suspended (3/3 policy strikes).")
-            return
-        }
-        if (!MonetizationEngine.isPayoutThresholdReached(profile.creatorBalanceUsd)) {
-            val remaining = MonetizationEngine.remainingUntilPayoutUsd(profile.creatorBalanceUsd)
-            showMessage("Minimum payout is $50.00 USD (${MonetizationEngine.formatUsd(remaining)} remaining).")
-            return
-        }
-        val hasActivePending = uiState.value.pendingPayoutRequests.any {
-            it.status.equals("PENDING", ignoreCase = true)
-        }
-        if (hasActivePending) {
-            showMessage("You already have a pending payout request under review.")
-            return
-        }
-        transientState.update { it.copy(isSubmittingPayoutRequest = true) }
+    fun openMasterPayoutSheet() {
+        if (!isMasterAdminSession) return
+        transientState.update { it.copy(isMasterPayoutSheetOpen = true) }
+    }
+
+    fun closeMasterPayoutSheet() {
+        transientState.update { it.copy(isMasterPayoutSheetOpen = false) }
+    }
+
+    fun approveMasterCreatorKyc(targetUid: String) {
+        if (!isMasterAdminSession || targetUid.isBlank()) return
+        transientState.update { it.copy(masterApprovingKycUid = targetUid) }
         viewModelScope.launch {
-            val result = firestoreRepository.submitCreatorPayoutRequest(
-                uid = currentUserId,
-                creatorName = profile.name,
-                creatorHandle = profile.handle,
-                linkedEmail = profile.email.ifBlank { currentUserEmail },
-                amountUsd = profile.creatorBalanceUsd,
-                payoutSettings = latestPayoutSettings
+            val res = firestoreRepository.approveMasterCreatorKyc(
+                targetUid = targetUid,
+                adminEmail = currentUserEmail
             )
-            if (result.isSuccess) {
-                transientState.update {
-                    it.copy(
-                        isSubmittingPayoutRequest = false,
-                        snackbarMessage = "Payout request of ${MonetizationEngine.formatUsd(profile.creatorBalanceUsd)} submitted!"
-                    )
-                }
-            } else {
-                val errMsg = result.exceptionOrNull()?.localizedMessage
-                    ?: "Could not submit payout request. Please retry."
-                transientState.update {
-                    it.copy(
-                        isSubmittingPayoutRequest = false,
-                        snackbarMessage = errMsg
-                    )
-                }
+            transientState.update {
+                it.copy(
+                    masterApprovingKycUid = null,
+                    snackbarMessage = if (res.isSuccess) {
+                        "Creator Bank & KYC verified (one-time). Automatic 5th & 15th payouts enabled!"
+                    } else {
+                        res.exceptionOrNull()?.localizedMessage ?: "Failed to verify creator KYC."
+                    }
+                )
             }
+        }
+    }
+
+    fun batchDisburseMasterPayoutStream(stream: com.example.data.PayoutStream) {
+        if (!isMasterAdminSession) return
+        val allRequests = transientState.value.masterAllPayoutRequests
+        transientState.update { it.copy(isMasterBatchDisbursing = true) }
+        viewModelScope.launch {
+            val res = firestoreRepository.batchDisburseVerifiedPayouts(
+                stream = stream,
+                requests = allRequests,
+                adminEmail = currentUserEmail
+            )
+            val count = res.getOrNull() ?: 0
+            val streamLabel = if (stream == com.example.data.PayoutStream.FAN_FUNDING) {
+                "15th Monthly Gift/Join Payouts (₹2,000+)"
+            } else {
+                "5th Monthly Ad Payouts ($50+)"
+            }
+            transientState.update {
+                it.copy(
+                    isMasterBatchDisbursing = false,
+                    snackbarMessage = when {
+                        res.isFailure -> res.exceptionOrNull()?.localizedMessage ?: "Batch disbursement failed."
+                        count == 0 -> "No verified pending payouts ready in $streamLabel."
+                        else -> "Batch disbursed $count verified creator payout(s) in $streamLabel!"
+                    }
+                )
+            }
+        }
+    }
+
+    fun requestCreatorPayout() {
+        val profile = uiState.value.userProfile
+        if (profile.isPayoutVerified) {
+            showMessage(
+                "Automatic monthly payouts are active! Ad Revenue pays on the 5th (Min $50) and Gifts & Memberships pay on the 15th (Min ₹2,000)."
+            )
+        } else {
+            openMonetizationSetupSheet()
         }
     }
 
@@ -5884,7 +6224,7 @@ class VizmoViewModel(
         transientState.update { it.copy(giftPickerVideoId = null) }
     }
 
-    fun sendLiveCheer(
+    fun initiateLiveCheerCheckout(
         videoId: String,
         gift: VirtualGiftOption,
         message: String = ""
@@ -5899,6 +6239,7 @@ class VizmoViewModel(
             ?: if (activeBroadcast != null) senderUid else "guest_creator"
         val creatorName = targetVideo?.channel?.name
             ?: if (activeBroadcast != null) senderName else "Vizmo Creator"
+        val streamTitle = targetVideo?.title ?: activeBroadcast?.title ?: "Live Stream"
         val cleanMessage = message.trim().take(140)
 
         viewModelScope.launch {
@@ -5927,102 +6268,20 @@ class VizmoViewModel(
                 }
             }
 
-            val split = MonetizationEngine.computeLiveCheerSplit(gift.priceUsd)
-            val cheerId = "cheer_${java.util.UUID.randomUUID().toString().replace("-", "").take(16)}"
-
-            val event = LiveCheerEvent(
-                id = cheerId,
-                videoId = videoId,
-                creatorId = creatorId,
-                creatorName = creatorName,
-                senderUserId = senderUid,
-                senderName = senderName,
-                senderColorHex = 0xFFFF6600,
-                gift = gift,
-                coinsAmount = gift.coinsAmount,
-                grossAmountUsd = split.grossAmountUsd,
-                creatorSharePercent = split.creatorSharePercent,
-                platformSharePercent = split.platformSharePercent,
-                creatorShareUsd = split.creatorShareUsd,
-                platformCommissionUsd = split.platformCommissionUsd,
-                message = cleanMessage,
-                createdAtMillis = System.currentTimeMillis()
-            )
-
             transientState.update { state ->
-                val updatedList = (listOf(event) + state.localLiveCheersByVideoId[videoId].orEmpty())
-                    .distinctBy { it.id }
-                    .take(30)
                 state.copy(
                     giftPickerVideoId = null,
-                    localLiveCheersByVideoId = state.localLiveCheersByVideoId + (videoId to updatedList),
-                    latestLiveCheerBanner = event,
-                    snackbarMessage = "${gift.emoji} Sent ${gift.displayName} (${MonetizationEngine.formatUsd(split.grossAmountUsd)}) · Creator ${MonetizationEngine.formatUsd(split.creatorShareUsd)} (70%) / Vizmo ${MonetizationEngine.formatUsd(split.platformCommissionUsd)} (30%)"
-                )
-            }
-
-            recordCategoryInterest(listOf("LIVE"), delta = 2)
-
-            cheerBannerDismissJob?.cancel()
-            cheerBannerDismissJob = viewModelScope.launch {
-                delay(4500L)
-                transientState.update { state ->
-                    if (state.latestLiveCheerBanner?.id == cheerId) {
-                        state.copy(latestLiveCheerBanner = null)
-                    } else state
-                }
-            }
-
-            if (currentUserId.isNotBlank()) {
-                val firestoreCheer = FirestoreLiveCheer(
-                    id = cheerId,
-                    cheerId = cheerId,
-                    videoId = videoId,
-                    creatorId = creatorId,
-                    creatorName = creatorName,
-                    senderUserId = currentUserId,
-                    senderName = senderName,
-                    senderColorHex = 0xFFFF6600,
-                    giftId = gift.giftId,
-                    giftName = gift.displayName,
-                    giftEmoji = gift.emoji,
-                    coinsAmount = gift.coinsAmount,
-                    grossAmountUsd = split.grossAmountUsd,
-                    creatorSharePercent = split.creatorSharePercent,
-                    platformSharePercent = split.platformSharePercent,
-                    creatorShareUsd = split.creatorShareUsd,
-                    platformCommissionUsd = split.platformCommissionUsd,
-                    message = cleanMessage.takeIf { it.isNotBlank() }
-                )
-                val res = firestoreRepository.sendLiveCheer(firestoreCheer)
-                if (res.isFailure) {
-                    showMessage("Cheer shown live · Cloud sync note: ${res.exceptionOrNull()?.localizedMessage ?: "Retry later"}")
-                } else if (creatorId.isNotBlank() &&
-                    creatorId != "guest_creator" &&
-                    creatorId != currentUserId &&
-                    !creatorId.startsWith("ch_")
-                ) {
-                    firestoreRepository.createNotificationIfAbsent(
-                        recipientUid = creatorId,
-                        notification = FirestoreUserNotification(
-                            notificationId = "cheer_$cheerId",
-                            recipientUserId = creatorId,
-                            actorUserId = currentUserId,
-                            actorName = senderName,
-                            actorColorHex = 0xFFFF6600,
-                            type = "CHEER",
-                            title = "$senderName sent ${gift.emoji} ${gift.displayName}!",
-                            message = if (cleanMessage.isNotBlank()) {
-                                "\"$cleanMessage\" · Your 70% share: ${MonetizationEngine.formatUsd(split.creatorShareUsd)}"
-                            } else {
-                                "Live Cheer ${MonetizationEngine.formatUsd(split.grossAmountUsd)} · Your 70% share: ${MonetizationEngine.formatUsd(split.creatorShareUsd)}"
-                            },
-                            videoId = videoId,
-                            channelId = currentUserId,
-                            unread = true
-                        )
+                    checkoutErrorMessage = null,
+                    isProcessingCheckout = false,
+                    activeCheckoutRequest = AutomatedCheckoutRequest.LiveCheerCheckout(
+                        videoId = videoId,
+                        streamTitle = streamTitle,
+                        creatorId = creatorId,
+                        creatorName = creatorName,
+                        gift = gift,
+                        shoutoutMessage = cleanMessage
                     )
-                }
+                )
             }
         }
     }
@@ -6036,7 +6295,7 @@ class VizmoViewModel(
         transientState.update { it.copy(membershipSheetChannelId = null) }
     }
 
-    fun joinOrUpgradeMembership(
+    fun initiateMembershipCheckout(
         channelId: String,
         tier: ChannelMembershipTier
     ) {
@@ -6044,82 +6303,19 @@ class VizmoViewModel(
         val targetChannel = snapshot.channels.firstOrNull { it.id == channelId }
             ?: snapshot.videos.firstOrNull { it.channel.id == channelId }?.channel
             ?: return
-        val profile = snapshot.userProfile
-        val memberUid = currentUserId.ifBlank { profile.uid.ifBlank { "guest_creator" } }
-        val memberName = profile.name.ifBlank { "Vizmo Member" }
-        val split = MonetizationEngine.computeChannelMembershipSplit(tier.monthlyPriceUsd)
-        val membershipId = "${channelId}_${memberUid}"
-
-        val record = ChannelMembershipRecord(
-            id = membershipId,
-            creatorId = targetChannel.id,
-            creatorName = targetChannel.name,
-            creatorHandle = targetChannel.handle,
-            memberUserId = memberUid,
-            memberName = memberName,
-            tier = tier,
-            monthlyPriceUsd = split.grossAmountUsd,
-            creatorSharePercent = split.creatorSharePercent,
-            platformSharePercent = split.platformSharePercent,
-            creatorShareUsd = split.creatorShareUsd,
-            platformCommissionUsd = split.platformCommissionUsd,
-            isActive = true,
-            updatedAtMillis = System.currentTimeMillis()
-        )
-
         transientState.update { state ->
             state.copy(
                 membershipSheetChannelId = null,
-                localMembershipOverrides = state.localMembershipOverrides + (channelId to record),
-                snackbarMessage = "Joined ${targetChannel.name} (${tier.displayName} · ${MonetizationEngine.formatUsd(split.grossAmountUsd)}/mo · 70% creator / 30% Vizmo)"
-            )
-        }
-
-        viewModelScope.launch {
-            preferencesRepository.saveChannelMembership(channelId, tier.tierId)
-            if (currentUserId.isNotBlank()) {
-                val firestoreMembership = FirestoreChannelMembership(
-                    id = membershipId,
-                    membershipId = membershipId,
+                checkoutErrorMessage = null,
+                isProcessingCheckout = false,
+                activeCheckoutRequest = AutomatedCheckoutRequest.ChannelMembershipCheckout(
+                    channelId = targetChannel.id,
+                    channelHandle = targetChannel.handle,
                     creatorId = targetChannel.id,
                     creatorName = targetChannel.name,
-                    creatorHandle = targetChannel.handle,
-                    memberUserId = currentUserId,
-                    memberName = memberName,
-                    tierId = tier.tierId,
-                    tierName = tier.displayName,
-                    monthlyPriceUsd = split.grossAmountUsd,
-                    creatorSharePercent = split.creatorSharePercent,
-                    platformSharePercent = split.platformSharePercent,
-                    creatorShareUsd = split.creatorShareUsd,
-                    platformCommissionUsd = split.platformCommissionUsd,
-                    status = "ACTIVE"
+                    tier = tier
                 )
-                val res = firestoreRepository.upsertChannelMembership(firestoreMembership)
-                if (res.isFailure) {
-                    showMessage("Membership active on device · Cloud sync note: ${res.exceptionOrNull()?.localizedMessage ?: "Retry later"}")
-                } else if (targetChannel.id.isNotBlank() &&
-                    targetChannel.id != "guest_creator" &&
-                    targetChannel.id != currentUserId &&
-                    !targetChannel.id.startsWith("ch_")
-                ) {
-                    firestoreRepository.createNotificationIfAbsent(
-                        recipientUid = targetChannel.id,
-                        notification = FirestoreUserNotification(
-                            notificationId = "member_${targetChannel.id}_${currentUserId}_${tier.tierId}",
-                            recipientUserId = targetChannel.id,
-                            actorUserId = currentUserId,
-                            actorName = memberName,
-                            actorColorHex = 0xFFFF6600,
-                            type = "MEMBERSHIP",
-                            title = "$memberName joined ${tier.displayName} Membership!",
-                            message = "${MonetizationEngine.formatUsd(split.grossAmountUsd)}/mo · Your 70% creator share: ${MonetizationEngine.formatUsd(split.creatorShareUsd)}/mo.",
-                            channelId = currentUserId,
-                            unread = true
-                        )
-                    )
-                }
-            }
+            )
         }
     }
 
@@ -6158,7 +6354,6 @@ class VizmoViewModel(
                 )
             )
         }
-        refreshPlatformFundingBankConfig()
     }
 
     fun openBoostForShort(shortItem: ShortItem) {
@@ -6175,7 +6370,6 @@ class VizmoViewModel(
                 )
             )
         }
-        refreshPlatformFundingBankConfig()
     }
 
     fun openBoostForMedia(item: CreatorMediaItem) {
@@ -6189,93 +6383,567 @@ class VizmoViewModel(
         transientState.update { it.copy(boostTargetMedia = null) }
     }
 
-    fun refreshPlatformFundingBankConfig() {
-        if (currentUserId.isBlank()) return
-        transientState.update { it.copy(isLoadingPlatformFundingBank = true) }
-        viewModelScope.launch {
-            val result = firestoreRepository.fetchPlatformFundingBankConfig()
-            transientState.update { state ->
-                state.copy(
-                    isLoadingPlatformFundingBank = false,
-                    localFundingBankOverride = result.getOrNull() ?: state.localFundingBankOverride
+    fun initiateBoostCheckout(
+        target: BoostTargetMedia,
+        packageTier: BoostPackageTier
+    ) {
+        if (currentUserId.isBlank()) {
+            showMessage("Sign in with Google to boost your video or short.")
+            return
+        }
+        val profile = uiState.value.userProfile
+        transientState.update { state ->
+            state.copy(
+                boostTargetMedia = null,
+                checkoutErrorMessage = null,
+                isProcessingCheckout = false,
+                activeCheckoutRequest = AutomatedCheckoutRequest.VideoBoostCheckout(
+                    target = target,
+                    packageTier = packageTier,
+                    creatorId = currentUserId,
+                    creatorName = profile.name.ifBlank { "Vizmo Creator" }
                 )
-            }
+            )
         }
     }
 
-    fun submitBoostRequest(
-        target: BoostTargetMedia,
-        packageTier: BoostPackageTier,
-        utrInput: String
-    ) {
-        val validationError = BoostValidator.validateUtr(utrInput)
-        if (validationError != null) {
-            showMessage(validationError)
-            return
+    fun closeCheckoutSheet() {
+        transientState.update {
+            it.copy(
+                activeCheckoutRequest = null,
+                isProcessingCheckout = false,
+                checkoutErrorMessage = null
+            )
         }
-        if (currentUserId.isBlank()) {
-            showMessage("Sign in with Google to submit a boost request")
-            return
+    }
+
+    fun setCheckoutProcessing(processing: Boolean) {
+        transientState.update {
+            it.copy(
+                isProcessingCheckout = processing,
+                checkoutErrorMessage = if (processing) null else it.checkoutErrorMessage
+            )
         }
-        val cleanUtr = BoostValidator.normalizeUtr(utrInput)
-        val profile = uiState.value.userProfile
-        val bank = uiState.value.platformFundingBank
-        val requestId = "boost_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-        val formatType = if (target.isShort) VideoFormatType.SHORTS.name else VideoFormatType.LONG_FORMAT.name
-        val firestoreRequest = FirestoreBoostRequest(
-            requestId = requestId,
-            videoId = target.mediaId,
-            mediaTitle = target.title.take(200),
-            formatType = formatType,
-            creatorId = currentUserId,
-            userId = currentUserId,
-            creatorName = profile.name,
-            creatorHandle = profile.handle,
-            packageId = packageTier.packageId,
-            packageName = packageTier.displayName,
-            durationHours = packageTier.durationHours,
-            estimatedReachLabel = packageTier.estimatedReachLabel,
-            amountInr = packageTier.amountInr,
-            utrNumber = cleanUtr,
-            fundingBankName = bank.bankName.takeIf { it.isNotBlank() },
-            fundingBankAccount = bank.accountNumber.takeIf { it.isNotBlank() },
-            fundingIfscCode = bank.ifscCode.takeIf { it.isNotBlank() },
-            status = "PENDING"
-        )
-        transientState.update { it.copy(isSubmittingBoostRequest = true) }
-        viewModelScope.launch {
-            val result = firestoreRepository.submitBoostRequest(firestoreRequest)
-            if (result.isSuccess) {
-                val localRecord = BoostRequestRecord(
-                    id = requestId,
-                    videoId = target.mediaId,
-                    mediaTitle = target.title,
-                    formatType = formatType,
-                    packageId = packageTier.packageId,
-                    packageName = packageTier.displayName,
-                    durationHours = packageTier.durationHours,
-                    estimatedReachLabel = packageTier.estimatedReachLabel,
-                    amountInr = packageTier.amountInr,
-                    utrNumber = cleanUtr,
-                    status = "PENDING",
-                    createdAtMillis = System.currentTimeMillis()
+    }
+
+    fun onAutomatedPaymentFailed(message: String) {
+        transientState.update {
+            it.copy(
+                isProcessingCheckout = false,
+                checkoutErrorMessage = message.ifBlank { "Payment could not be completed. Please try again." }
+            )
+        }
+    }
+
+    fun dismissPaymentVoucher() {
+        transientState.update { it.copy(latestPaymentVoucher = null) }
+    }
+
+    fun openPaymentVoucher(voucher: PaymentVoucherRecord) {
+        transientState.update { it.copy(latestPaymentVoucher = voucher) }
+    }
+
+    /**
+     * Strictly triggered upon receiving the automated `payment_success` callback from Razorpay Checkout
+     * or Google Play Billing. Immediately fulfills the purchased item, splits revenue (70% creatorWallet /
+     * 30% platform commission for Cheers & Memberships; 100% platform revenue + instant `active` campaign
+     * for Video/Short Boosts), writes the immutable digital payment voucher, and syncs live revenue logs
+     * to Vizmo Master with ZERO manual admin approval.
+     */
+    fun handleAutomatedPaymentSuccess(callback: AutomatedPaymentSuccessCallback) {
+        val snapshot = uiState.value
+        val profile = snapshot.userProfile
+        val payerUid = currentUserId.ifBlank { profile.uid.ifBlank { "guest_creator" } }
+        val payerName = profile.name.ifBlank { "Vizmo Viewer" }
+        val payerEmail = profile.email.ifBlank { currentUserEmail }
+        val voucherId = "vch_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val revenueId = "rev_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+
+        when (val req = callback.request) {
+            is AutomatedCheckoutRequest.LiveCheerCheckout -> {
+                val split = MonetizationEngine.computeLiveCheerSplit(req.gift.priceUsd)
+                val cheerId = "cheer_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+                val event = LiveCheerEvent(
+                    id = cheerId,
+                    videoId = req.videoId,
+                    creatorId = req.creatorId,
+                    creatorName = req.creatorName,
+                    senderUserId = payerUid,
+                    senderName = payerName,
+                    senderColorHex = 0xFFFF6600,
+                    gift = req.gift,
+                    coinsAmount = req.gift.coinsAmount,
+                    grossAmountUsd = split.grossAmountUsd,
+                    creatorSharePercent = split.creatorSharePercent,
+                    platformSharePercent = split.platformSharePercent,
+                    creatorShareUsd = split.creatorShareUsd,
+                    platformCommissionUsd = split.platformCommissionUsd,
+                    message = req.shoutoutMessage,
+                    createdAtMillis = callback.paidAtMillis
                 )
+                val voucherRecord = PaymentVoucherRecord(
+                    voucherId = voucherId,
+                    voucherNumber = callback.voucherNumber,
+                    uid = payerUid,
+                    payerName = payerName,
+                    creatorId = req.creatorId,
+                    creatorName = req.creatorName,
+                    actionType = AutomatedPaymentActionType.LIVE_CHEER,
+                    itemTitle = req.title,
+                    itemSubtitle = req.subtitle,
+                    grossAmountUsd = split.grossAmountUsd,
+                    grossAmountInr = req.amountInr,
+                    creatorShareUsd = split.creatorShareUsd,
+                    platformCommissionUsd = split.platformCommissionUsd,
+                    paymentGateway = callback.paymentGateway,
+                    paymentId = callback.paymentId,
+                    orderId = callback.orderId,
+                    paymentMethodLabel = callback.paymentMethodSummary,
+                    paymentStatus = "captured",
+                    fulfillmentStatus = "delivered",
+                    createdAtMillis = callback.paidAtMillis
+                )
+
                 transientState.update { state ->
+                    val updatedList = (listOf(event) + state.localLiveCheersByVideoId[req.videoId].orEmpty())
+                        .distinctBy { it.id }
+                        .take(30)
                     state.copy(
-                        isSubmittingBoostRequest = false,
-                        boostTargetMedia = null,
-                        localBoostRequests = (listOf(localRecord) + state.localBoostRequests)
-                            .distinctBy { it.id }
-                            .take(40),
-                        snackbarMessage = "Boost request submitted (${packageTier.displayName} · UTR $cleanUtr). Pending review!"
+                        activeCheckoutRequest = null,
+                        isProcessingCheckout = false,
+                        checkoutErrorMessage = null,
+                        giftPickerVideoId = null,
+                        localLiveCheersByVideoId = state.localLiveCheersByVideoId + (req.videoId to updatedList),
+                        latestLiveCheerBanner = event,
+                        latestPaymentVoucher = voucherRecord,
+                        localPaymentVouchers = (listOf(voucherRecord) + state.localPaymentVouchers)
+                            .distinctBy { it.voucherId }
+                            .take(50),
+                        snackbarMessage = "${req.gift.emoji} Live Cheer delivered! 70% (${MonetizationEngine.formatUsd(split.creatorShareUsd)}) credited to ${req.creatorName}'s wallet."
                     )
                 }
-            } else {
+
+                recordCategoryInterest(listOf("LIVE"), delta = 2)
+
+                cheerBannerDismissJob?.cancel()
+                cheerBannerDismissJob = viewModelScope.launch {
+                    delay(4800L)
+                    transientState.update { state ->
+                        if (state.latestLiveCheerBanner?.id == cheerId) {
+                            state.copy(latestLiveCheerBanner = null)
+                        } else state
+                    }
+                }
+
+                viewModelScope.launch {
+                    if (currentUserId.isNotBlank()) {
+                        val firestoreCheer = FirestoreLiveCheer(
+                            id = cheerId,
+                            cheerId = cheerId,
+                            videoId = req.videoId,
+                            creatorId = req.creatorId,
+                            creatorName = req.creatorName,
+                            senderUserId = currentUserId,
+                            senderName = payerName,
+                            senderColorHex = 0xFFFF6600,
+                            giftId = req.gift.giftId,
+                            giftName = req.gift.displayName,
+                            giftEmoji = req.gift.emoji,
+                            coinsAmount = req.gift.coinsAmount,
+                            grossAmountUsd = split.grossAmountUsd,
+                            creatorSharePercent = split.creatorSharePercent,
+                            platformSharePercent = split.platformSharePercent,
+                            creatorShareUsd = split.creatorShareUsd,
+                            platformCommissionUsd = split.platformCommissionUsd,
+                            message = req.shoutoutMessage.takeIf { it.isNotBlank() },
+                            paymentId = callback.paymentId,
+                            orderId = callback.orderId,
+                            paymentGateway = callback.paymentGateway,
+                            paymentMethod = callback.paymentMethodSummary,
+                            voucherNumber = callback.voucherNumber,
+                            paymentStatus = "captured"
+                        )
+                        firestoreRepository.sendLiveCheer(firestoreCheer)
+
+                        firestoreRepository.recordAutomatedPaymentVoucherAndRevenue(
+                            voucher = FirestorePaymentVoucher(
+                                voucherId = voucherId,
+                                voucherNumber = callback.voucherNumber,
+                                uid = currentUserId,
+                                payerUserId = currentUserId,
+                                payerName = payerName,
+                                payerEmail = payerEmail,
+                                creatorId = req.creatorId,
+                                creatorName = req.creatorName,
+                                actionType = AutomatedPaymentActionType.LIVE_CHEER.wireValue,
+                                targetId = req.videoId,
+                                itemTitle = req.title,
+                                itemSubtitle = req.subtitle,
+                                grossAmountUsd = split.grossAmountUsd,
+                                grossAmountInr = req.amountInr,
+                                creatorShareUsd = split.creatorShareUsd,
+                                platformCommissionUsd = split.platformCommissionUsd,
+                                paymentGateway = callback.paymentGateway,
+                                paymentId = callback.paymentId,
+                                orderId = callback.orderId,
+                                paymentMethod = callback.paymentMethodSummary,
+                                paymentStatus = "captured",
+                                fulfillmentStatus = "delivered"
+                            ),
+                            revenue = FirestorePlatformRevenueEntry(
+                                revenueId = revenueId,
+                                sourceType = AutomatedPaymentActionType.LIVE_CHEER.wireValue,
+                                payerUid = currentUserId,
+                                payerName = payerName,
+                                creatorId = req.creatorId,
+                                creatorName = req.creatorName,
+                                targetId = req.videoId,
+                                itemTitle = req.title,
+                                grossAmountUsd = split.grossAmountUsd,
+                                grossAmountInr = req.amountInr,
+                                creatorShareUsd = split.creatorShareUsd,
+                                platformCommissionUsd = split.platformCommissionUsd,
+                                paymentGateway = callback.paymentGateway,
+                                paymentId = callback.paymentId,
+                                orderId = callback.orderId,
+                                voucherNumber = callback.voucherNumber,
+                                paymentMethod = callback.paymentMethodSummary,
+                                status = "captured"
+                            )
+                        )
+
+                        if (req.creatorId.isNotBlank() &&
+                            req.creatorId != "guest_creator" &&
+                            req.creatorId != currentUserId &&
+                            !req.creatorId.startsWith("ch_")
+                        ) {
+                            firestoreRepository.createNotificationIfAbsent(
+                                recipientUid = req.creatorId,
+                                notification = FirestoreUserNotification(
+                                    notificationId = "cheer_$cheerId",
+                                    recipientUserId = req.creatorId,
+                                    actorUserId = currentUserId,
+                                    actorName = payerName,
+                                    actorColorHex = 0xFFFF6600,
+                                    type = "CHEER",
+                                    title = "$payerName sent ${req.gift.emoji} ${req.gift.displayName}!",
+                                    message = if (req.shoutoutMessage.isNotBlank()) {
+                                        "\"${req.shoutoutMessage}\" · 70% (${MonetizationEngine.formatUsd(split.creatorShareUsd)}) auto-credited to your creatorWallet"
+                                    } else {
+                                        "Live Cheer ${MonetizationEngine.formatUsd(split.grossAmountUsd)} · 70% (${MonetizationEngine.formatUsd(split.creatorShareUsd)}) auto-credited to your creatorWallet"
+                                    },
+                                    videoId = req.videoId,
+                                    channelId = currentUserId,
+                                    unread = true
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            is AutomatedCheckoutRequest.ChannelMembershipCheckout -> {
+                val split = MonetizationEngine.computeChannelMembershipSplit(req.tier.monthlyPriceUsd)
+                val membershipId = "${req.channelId}_${payerUid}"
+                val record = ChannelMembershipRecord(
+                    id = membershipId,
+                    creatorId = req.channelId,
+                    creatorName = req.creatorName,
+                    creatorHandle = req.channelHandle,
+                    memberUserId = payerUid,
+                    memberName = payerName,
+                    tier = req.tier,
+                    monthlyPriceUsd = split.grossAmountUsd,
+                    creatorSharePercent = split.creatorSharePercent,
+                    platformSharePercent = split.platformSharePercent,
+                    creatorShareUsd = split.creatorShareUsd,
+                    platformCommissionUsd = split.platformCommissionUsd,
+                    isActive = true,
+                    updatedAtMillis = callback.paidAtMillis
+                )
+                val voucherRecord = PaymentVoucherRecord(
+                    voucherId = voucherId,
+                    voucherNumber = callback.voucherNumber,
+                    uid = payerUid,
+                    payerName = payerName,
+                    creatorId = req.channelId,
+                    creatorName = req.creatorName,
+                    actionType = AutomatedPaymentActionType.CHANNEL_MEMBERSHIP,
+                    itemTitle = req.title,
+                    itemSubtitle = req.subtitle,
+                    grossAmountUsd = split.grossAmountUsd,
+                    grossAmountInr = req.amountInr,
+                    creatorShareUsd = split.creatorShareUsd,
+                    platformCommissionUsd = split.platformCommissionUsd,
+                    paymentGateway = callback.paymentGateway,
+                    paymentId = callback.paymentId,
+                    orderId = callback.orderId,
+                    paymentMethodLabel = callback.paymentMethodSummary,
+                    paymentStatus = "captured",
+                    fulfillmentStatus = "active",
+                    createdAtMillis = callback.paidAtMillis
+                )
+
                 transientState.update { state ->
                     state.copy(
-                        isSubmittingBoostRequest = false,
-                        snackbarMessage = "Could not submit boost request: ${result.exceptionOrNull()?.localizedMessage ?: "Please try again"}"
+                        activeCheckoutRequest = null,
+                        isProcessingCheckout = false,
+                        checkoutErrorMessage = null,
+                        membershipSheetChannelId = null,
+                        localMembershipOverrides = state.localMembershipOverrides + (req.channelId to record),
+                        latestPaymentVoucher = voucherRecord,
+                        localPaymentVouchers = (listOf(voucherRecord) + state.localPaymentVouchers)
+                            .distinctBy { it.voucherId }
+                            .take(50),
+                        snackbarMessage = "Membership Active! ${req.tier.displayName} badge unlocked on ${req.creatorName} · Voucher ${callback.voucherNumber}"
                     )
+                }
+
+                viewModelScope.launch {
+                    preferencesRepository.saveChannelMembership(req.channelId, req.tier.tierId)
+                    if (currentUserId.isNotBlank()) {
+                        val firestoreMembership = FirestoreChannelMembership(
+                            id = membershipId,
+                            membershipId = membershipId,
+                            creatorId = req.channelId,
+                            creatorName = req.creatorName,
+                            creatorHandle = req.channelHandle,
+                            memberUserId = currentUserId,
+                            memberName = payerName,
+                            tierId = req.tier.tierId,
+                            tierName = req.tier.displayName,
+                            monthlyPriceUsd = split.grossAmountUsd,
+                            creatorSharePercent = split.creatorSharePercent,
+                            platformSharePercent = split.platformSharePercent,
+                            creatorShareUsd = split.creatorShareUsd,
+                            platformCommissionUsd = split.platformCommissionUsd,
+                            status = "ACTIVE",
+                            paymentId = callback.paymentId,
+                            orderId = callback.orderId,
+                            paymentGateway = callback.paymentGateway,
+                            paymentMethod = callback.paymentMethodSummary,
+                            voucherNumber = callback.voucherNumber,
+                            paymentStatus = "captured"
+                        )
+                        firestoreRepository.upsertChannelMembership(firestoreMembership)
+
+                        firestoreRepository.recordAutomatedPaymentVoucherAndRevenue(
+                            voucher = FirestorePaymentVoucher(
+                                voucherId = voucherId,
+                                voucherNumber = callback.voucherNumber,
+                                uid = currentUserId,
+                                payerUserId = currentUserId,
+                                payerName = payerName,
+                                payerEmail = payerEmail,
+                                creatorId = req.channelId,
+                                creatorName = req.creatorName,
+                                actionType = AutomatedPaymentActionType.CHANNEL_MEMBERSHIP.wireValue,
+                                targetId = req.channelId,
+                                itemTitle = req.title,
+                                itemSubtitle = req.subtitle,
+                                grossAmountUsd = split.grossAmountUsd,
+                                grossAmountInr = req.amountInr,
+                                creatorShareUsd = split.creatorShareUsd,
+                                platformCommissionUsd = split.platformCommissionUsd,
+                                paymentGateway = callback.paymentGateway,
+                                paymentId = callback.paymentId,
+                                orderId = callback.orderId,
+                                paymentMethod = callback.paymentMethodSummary,
+                                paymentStatus = "captured",
+                                fulfillmentStatus = "active"
+                            ),
+                            revenue = FirestorePlatformRevenueEntry(
+                                revenueId = revenueId,
+                                sourceType = AutomatedPaymentActionType.CHANNEL_MEMBERSHIP.wireValue,
+                                payerUid = currentUserId,
+                                payerName = payerName,
+                                creatorId = req.channelId,
+                                creatorName = req.creatorName,
+                                targetId = req.channelId,
+                                itemTitle = req.title,
+                                grossAmountUsd = split.grossAmountUsd,
+                                grossAmountInr = req.amountInr,
+                                creatorShareUsd = split.creatorShareUsd,
+                                platformCommissionUsd = split.platformCommissionUsd,
+                                paymentGateway = callback.paymentGateway,
+                                paymentId = callback.paymentId,
+                                orderId = callback.orderId,
+                                voucherNumber = callback.voucherNumber,
+                                paymentMethod = callback.paymentMethodSummary,
+                                status = "captured"
+                            )
+                        )
+
+                        if (req.channelId.isNotBlank() &&
+                            req.channelId != "guest_creator" &&
+                            req.channelId != currentUserId &&
+                            !req.channelId.startsWith("ch_")
+                        ) {
+                            firestoreRepository.createNotificationIfAbsent(
+                                recipientUid = req.channelId,
+                                notification = FirestoreUserNotification(
+                                    notificationId = "member_${req.channelId}_${currentUserId}_${req.tier.tierId}",
+                                    recipientUserId = req.channelId,
+                                    actorUserId = currentUserId,
+                                    actorName = payerName,
+                                    actorColorHex = 0xFFFF6600,
+                                    type = "MEMBERSHIP",
+                                    title = "$payerName joined ${req.tier.displayName} Membership!",
+                                    message = "${MonetizationEngine.formatUsd(split.grossAmountUsd)}/mo · 70% (${MonetizationEngine.formatUsd(split.creatorShareUsd)}) auto-credited to your creatorWallet.",
+                                    channelId = currentUserId,
+                                    unread = true
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            is AutomatedCheckoutRequest.VideoBoostCheckout -> {
+                val requestId = "boost_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+                val formatType = if (req.target.isShort) VideoFormatType.SHORTS.name else VideoFormatType.LONG_FORMAT.name
+                val expiresAtMillis = callback.paidAtMillis + req.packageTier.durationHours * 3_600_000L
+                val localBoostRecord = BoostRequestRecord(
+                    id = requestId,
+                    videoId = req.target.mediaId,
+                    mediaTitle = req.target.title,
+                    formatType = formatType,
+                    packageId = req.packageTier.packageId,
+                    packageName = req.packageTier.displayName,
+                    durationHours = req.packageTier.durationHours,
+                    estimatedReachLabel = req.packageTier.estimatedReachLabel,
+                    amountInr = req.packageTier.amountInr,
+                    utrNumber = callback.paymentId,
+                    paymentId = callback.paymentId,
+                    paymentGateway = callback.paymentGateway,
+                    paymentMethod = callback.paymentMethodSummary,
+                    voucherNumber = callback.voucherNumber,
+                    paymentStatus = "captured",
+                    status = "ACTIVE",
+                    boostExpiresAtMillis = expiresAtMillis,
+                    createdAtMillis = callback.paidAtMillis
+                )
+                val voucherRecord = PaymentVoucherRecord(
+                    voucherId = voucherId,
+                    voucherNumber = callback.voucherNumber,
+                    uid = payerUid,
+                    payerName = payerName,
+                    creatorId = payerUid,
+                    creatorName = req.creatorName,
+                    actionType = AutomatedPaymentActionType.VIDEO_BOOST,
+                    itemTitle = req.title,
+                    itemSubtitle = req.subtitle,
+                    grossAmountUsd = req.amountUsd,
+                    grossAmountInr = req.amountInr,
+                    creatorShareUsd = 0.0,
+                    platformCommissionUsd = req.amountUsd,
+                    paymentGateway = callback.paymentGateway,
+                    paymentId = callback.paymentId,
+                    orderId = callback.orderId,
+                    paymentMethodLabel = callback.paymentMethodSummary,
+                    paymentStatus = "captured",
+                    fulfillmentStatus = "active",
+                    createdAtMillis = callback.paidAtMillis
+                )
+
+                transientState.update { state ->
+                    state.copy(
+                        activeCheckoutRequest = null,
+                        isProcessingCheckout = false,
+                        checkoutErrorMessage = null,
+                        boostTargetMedia = null,
+                        isSubmittingBoostRequest = false,
+                        localBoostedExpiresAtByMediaId = state.localBoostedExpiresAtByMediaId + (req.target.mediaId to expiresAtMillis),
+                        localBoostRequests = (listOf(localBoostRecord) + state.localBoostRequests)
+                            .distinctBy { it.id }
+                            .take(40),
+                        latestPaymentVoucher = voucherRecord,
+                        localPaymentVouchers = (listOf(voucherRecord) + state.localPaymentVouchers)
+                            .distinctBy { it.voucherId }
+                            .take(50),
+                        snackbarMessage = "Boost ACTIVE immediately! ${req.packageTier.displayName} (${req.packageTier.estimatedReachLabel}) live now."
+                    )
+                }
+
+                viewModelScope.launch {
+                    if (currentUserId.isNotBlank()) {
+                        val firestoreBoost = FirestoreBoostRequest(
+                            requestId = requestId,
+                            videoId = req.target.mediaId,
+                            mediaTitle = req.target.title.take(200),
+                            formatType = formatType,
+                            creatorId = currentUserId,
+                            userId = currentUserId,
+                            uid = currentUserId,
+                            creatorName = profile.name,
+                            creatorHandle = profile.handle,
+                            packageId = req.packageTier.packageId,
+                            packageName = req.packageTier.displayName,
+                            durationHours = req.packageTier.durationHours,
+                            estimatedReachLabel = req.packageTier.estimatedReachLabel,
+                            amountInr = req.packageTier.amountInr,
+                            amountUsd = req.amountUsd,
+                            utrNumber = callback.paymentId,
+                            paymentId = callback.paymentId,
+                            orderId = callback.orderId,
+                            paymentGateway = callback.paymentGateway,
+                            paymentMethod = callback.paymentMethodSummary,
+                            voucherNumber = callback.voucherNumber,
+                            paymentStatus = "captured",
+                            status = "active"
+                        )
+                        firestoreRepository.activateBoostInstantly(
+                            request = firestoreBoost,
+                            isShort = req.target.isShort
+                        )
+
+                        firestoreRepository.recordAutomatedPaymentVoucherAndRevenue(
+                            voucher = FirestorePaymentVoucher(
+                                voucherId = voucherId,
+                                voucherNumber = callback.voucherNumber,
+                                uid = currentUserId,
+                                payerUserId = currentUserId,
+                                payerName = payerName,
+                                payerEmail = payerEmail,
+                                creatorId = currentUserId,
+                                creatorName = req.creatorName,
+                                actionType = AutomatedPaymentActionType.VIDEO_BOOST.wireValue,
+                                targetId = req.target.mediaId,
+                                itemTitle = req.title,
+                                itemSubtitle = req.subtitle,
+                                grossAmountUsd = req.amountUsd,
+                                grossAmountInr = req.amountInr,
+                                creatorShareUsd = 0.0,
+                                platformCommissionUsd = req.amountUsd,
+                                paymentGateway = callback.paymentGateway,
+                                paymentId = callback.paymentId,
+                                orderId = callback.orderId,
+                                paymentMethod = callback.paymentMethodSummary,
+                                paymentStatus = "captured",
+                                fulfillmentStatus = "active"
+                            ),
+                            revenue = FirestorePlatformRevenueEntry(
+                                revenueId = revenueId,
+                                sourceType = AutomatedPaymentActionType.VIDEO_BOOST.wireValue,
+                                payerUid = currentUserId,
+                                payerName = payerName,
+                                creatorId = currentUserId,
+                                creatorName = req.creatorName,
+                                targetId = req.target.mediaId,
+                                itemTitle = req.title,
+                                grossAmountUsd = req.amountUsd,
+                                grossAmountInr = req.amountInr,
+                                creatorShareUsd = 0.0,
+                                platformCommissionUsd = req.amountUsd,
+                                paymentGateway = callback.paymentGateway,
+                                paymentId = callback.paymentId,
+                                orderId = callback.orderId,
+                                voucherNumber = callback.voucherNumber,
+                                paymentMethod = callback.paymentMethodSummary,
+                                status = "captured"
+                            )
+                        )
+                    }
                 }
             }
         }
@@ -7104,19 +7772,31 @@ private fun FirestoreUserCreator.toUserProfile(email: String, phone: String): Us
         longFormatMonetized = longEligible,
         monetizationSetupCompleted = monetizationSetupCompleted,
         monetizationSetupStatus = setupStatus,
+        payoutStatus = com.example.data.PayoutVerificationStatus.fromFirestoreValue(payoutStatus, setupStatus).firestoreValue,
         revenueGrowthLabel = revenueStatus,
         creatorBalanceUsd = creatorBalanceUsd,
+        adRevenueBalanceUsd = adRevenueBalance,
+        fanFundingBalanceInr = fanFundingBalance,
+        fanFundingBalanceUsd = fanFundingBalanceUsd,
         lifetimeCreatorEarningsUsd = lifetimeCreatorEarningsUsd,
         totalPaidOutUsd = totalPaidOutUsd,
+        totalPaidOutInr = totalPaidOutInr,
         adSenseProfileStatus = adSenseProfileStatus
     )
 }
 
 private fun FirestoreCreatorPayout.toPayoutRecord(): PayoutRecord {
     val createdMillis = createdAt?.toDate()?.time ?: System.currentTimeMillis()
+    val streamEnum = com.example.data.PayoutStream.fromFirestoreValue(payoutStream)
     return PayoutRecord(
         id = payoutId.ifBlank { id },
         amountUsd = amountUsd,
+        amountInr = if (amountInr > 0.0) amountInr else MonetizationEngine.usdToInr(amountUsd),
+        currency = currency.ifBlank { streamEnum.currency },
+        payoutStream = streamEnum.firestoreValue,
+        scheduleDay = if (scheduleDay > 0) scheduleDay else streamEnum.scheduleDay,
+        billingCycle = billingCycle,
+        batchId = batchId,
         paymentMethod = paymentMethod,
         linkedEmail = linkedEmail,
         status = status,
@@ -7126,9 +7806,27 @@ private fun FirestoreCreatorPayout.toPayoutRecord(): PayoutRecord {
 
 private fun FirestorePayoutRequest.toPayoutRecord(): PayoutRecord {
     val createdMillis = createdAt?.toDate()?.time ?: System.currentTimeMillis()
+    val streamEnum = com.example.data.PayoutStream.fromFirestoreValue(payoutStream)
+    val effectiveUsd = if (transferAmountUsd > 0.0) transferAmountUsd else amountUsd
     return PayoutRecord(
         id = requestId.ifBlank { id },
-        amountUsd = if (transferAmountUsd > 0.0) transferAmountUsd else amountUsd,
+        amountUsd = effectiveUsd,
+        amountInr = if (amountInr > 0.0) amountInr else MonetizationEngine.usdToInr(effectiveUsd),
+        currency = currency.ifBlank { streamEnum.currency },
+        payoutStream = streamEnum.firestoreValue,
+        scheduleDay = if (scheduleDay > 0) scheduleDay else streamEnum.scheduleDay,
+        billingCycle = billingCycle.orEmpty(),
+        autoTriggered = autoTriggered,
+        batchId = batchId.orEmpty(),
+        creatorId = creatorId.ifBlank { userId.ifBlank { uid } },
+        creatorName = creatorName.orEmpty().ifBlank { "Vizmo Creator" },
+        creatorHandle = creatorHandle.orEmpty().ifBlank { "@vizmo" },
+        accountHolderName = accountHolderName.orEmpty(),
+        bankName = bankName.orEmpty(),
+        maskedAccountNumber = maskedAccountNumber.orEmpty(),
+        ifscCode = ifscCode.orEmpty(),
+        panNumber = panNumber.orEmpty(),
+        payoutStatusSnapshot = payoutStatusSnapshot.orEmpty().ifBlank { "verified" },
         paymentMethod = paymentMethod,
         linkedEmail = linkedEmail,
         status = status,
@@ -7364,6 +8062,7 @@ private fun FirestoreChannelMembership.toChannelMembershipRecord(): ChannelMembe
 
 private fun FirestoreBoostRequest.toBoostRequestRecord(): BoostRequestRecord {
     val pkg = BoostPackageTier.fromPackageId(packageId)
+    val resolvedPaymentId = paymentId.ifBlank { utrNumber }
     return BoostRequestRecord(
         id = requestId.ifBlank { id },
         videoId = videoId,
@@ -7374,10 +8073,40 @@ private fun FirestoreBoostRequest.toBoostRequestRecord(): BoostRequestRecord {
         durationHours = if (durationHours > 0) durationHours else pkg.durationHours,
         estimatedReachLabel = estimatedReachLabel.ifBlank { pkg.estimatedReachLabel },
         amountInr = if (amountInr > 0.0) amountInr else pkg.amountInr,
-        utrNumber = utrNumber,
-        status = status.ifBlank { "PENDING" }.uppercase(),
+        utrNumber = resolvedPaymentId,
+        paymentId = resolvedPaymentId,
+        paymentGateway = paymentGateway.ifBlank { "razorpay" },
+        paymentMethod = paymentMethod.ifBlank { "UPI" },
+        voucherNumber = voucherNumber,
+        paymentStatus = paymentStatus.ifBlank { "captured" },
+        status = status.ifBlank { "ACTIVE" }.uppercase(),
         reviewNotes = reviewNotes,
         boostExpiresAtMillis = resolvedBoostExpiresAtMillis(),
+        createdAtMillis = createdAt?.toDate()?.time ?: System.currentTimeMillis()
+    )
+}
+
+private fun FirestorePaymentVoucher.toPaymentVoucherRecord(): PaymentVoucherRecord {
+    return PaymentVoucherRecord(
+        voucherId = voucherId.ifBlank { id },
+        voucherNumber = voucherNumber.ifBlank { voucherId.ifBlank { id } },
+        uid = uid.ifBlank { payerUserId },
+        payerName = payerName.ifBlank { "Vizmo User" },
+        creatorId = creatorId,
+        creatorName = creatorName.ifBlank { "Vizmo Creator" },
+        actionType = AutomatedPaymentActionType.fromWireValue(actionType),
+        itemTitle = itemTitle.ifBlank { "Vizmo Purchase" },
+        itemSubtitle = itemSubtitle,
+        grossAmountUsd = grossAmountUsd,
+        grossAmountInr = grossAmountInr,
+        creatorShareUsd = creatorShareUsd,
+        platformCommissionUsd = platformCommissionUsd,
+        paymentGateway = paymentGateway.ifBlank { "razorpay" },
+        paymentId = paymentId,
+        orderId = orderId,
+        paymentMethodLabel = paymentMethod.ifBlank { "UPI" },
+        paymentStatus = paymentStatus.ifBlank { "captured" },
+        fulfillmentStatus = fulfillmentStatus.ifBlank { "delivered" },
         createdAtMillis = createdAt?.toDate()?.time ?: System.currentTimeMillis()
     )
 }

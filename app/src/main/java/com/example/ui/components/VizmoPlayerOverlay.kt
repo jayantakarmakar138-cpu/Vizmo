@@ -126,6 +126,8 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.ads.VizmoAdConfig
+import com.example.ads.VizmoAdNetworkCampaign
+import com.example.ads.VizmoAdNetworkWatchBanner
 import com.example.ads.VizmoBannerAdPlacement
 import com.example.data.LiveReplayStorageAndDownloadManager
 import com.example.data.MonetizationEngine
@@ -188,6 +190,9 @@ fun VizmoPlayerOverlay(
     onSignInPrompt: () -> Unit = {},
     onOpenLiveGiftPicker: () -> Unit = {},
     onOpenMembershipSheet: () -> Unit = {},
+    vizmoAdNetworkWatchCampaign: VizmoAdNetworkCampaign? = null,
+    onVizmoWatchAdImpression: (VizmoAdNetworkCampaign, String) -> Unit = { _, _ -> },
+    onVizmoWatchAdClick: (VizmoAdNetworkCampaign) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isYouTubeSource = !activeVideo.youtubeVideoId.isNullOrBlank()
@@ -1463,6 +1468,18 @@ fun VizmoPlayerOverlay(
                                     "Long-format >= 200 views"
                                 },
                                 formatLabel = activeVideo.formatType.label,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+
+                    if (isExpanded && vizmoAdNetworkWatchCampaign != null) {
+                        item(key = "watch_vizmo_adnetwork_banner_${vizmoAdNetworkWatchCampaign.campaignId}") {
+                            VizmoAdNetworkWatchBanner(
+                                campaign = vizmoAdNetworkWatchCampaign,
+                                videoId = activeVideo.id,
+                                onImpression = onVizmoWatchAdImpression,
+                                onClick = onVizmoWatchAdClick,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                             )
                         }

@@ -246,7 +246,7 @@ fun MonetizationSetupBottomSheet(
                             text = if (!termsUnlockedForm) {
                                 "Step 1 of 2 · Accept Creator Safety Rules to Continue"
                             } else {
-                                "Step 2 of 2 · Bank Account, PAN & Address Proof"
+                                "Step 2 of 2 · Submit Once (Auto-Payouts on 5th & 15th Once Verified)"
                             },
                             style = MaterialTheme.typography.labelSmall.copy(
                                 color = VizmoTextSecondary

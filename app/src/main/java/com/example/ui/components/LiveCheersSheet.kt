@@ -293,6 +293,13 @@ fun LiveGiftPickerBottomSheet(
                         )
                     )
                 }
+                Text(
+                    text = "Instant UPI, Cards, Net Banking & Play Billing · Posts live animation & auto-credits 70% to creatorWallet.",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        color = VizmoTextSecondary,
+                        lineHeight = 15.sp
+                    )
+                )
             }
 
             Button(
@@ -311,7 +318,7 @@ fun LiveGiftPickerBottomSheet(
                     .testTag("live_gift_send_button")
             ) {
                 Text(
-                    text = "${selectedGift.emoji} Send ${selectedGift.displayName} · ${MonetizationEngine.formatUsd(selectedGift.priceUsd)}",
+                    text = "${selectedGift.emoji} Pay & Send ${selectedGift.displayName} · ${MonetizationEngine.formatUsd(selectedGift.priceUsd)}",
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

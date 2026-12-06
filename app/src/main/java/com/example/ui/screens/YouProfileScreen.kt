@@ -82,13 +82,16 @@ import com.example.data.model.BrandCollabRequest
 import com.example.data.model.BrandCollabStatus
 import com.example.data.model.Channel
 import com.example.data.model.CreatorMediaItem
+import com.example.data.model.BoostPackageTier
 import com.example.data.model.MonetizationSetupStatus
+import com.example.data.model.PaymentVoucherRecord
 import com.example.data.model.PayoutRecord
 import com.example.data.model.RevenueLedgerRecord
 import com.example.data.model.ShortItem
 import com.example.data.model.UserProfile
 import com.example.data.model.VideoItem
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material3.Surface
 import com.example.ui.components.ChannelAvatar
@@ -173,6 +176,13 @@ fun YouProfileScreen(
     supportTicketsCount: Int = 0,
     openSupportTicketsCount: Int = 0,
     onOpenSupportClick: () -> Unit = {},
+    paymentVouchers: List<PaymentVoucherRecord> = emptyList(),
+    onOpenVoucher: (PaymentVoucherRecord) -> Unit = {},
+    isMasterAdmin: Boolean = false,
+    masterPendingAdPayoutCount: Int = 0,
+    masterPendingFanPayoutCount: Int = 0,
+    masterPendingKycCount: Int = 0,
+    onOpenMasterPayoutPanel: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedDashboardTab by remember { mutableStateOf(YouDashboardTab.PROFILE_LIBRARY) }
@@ -516,7 +526,7 @@ fun YouProfileScreen(
                 )
             }
 
-            // Monetization Eligibility & AdSense/AdMob Revenue Card
+            // Monetization Eligibility & Dual-Schedule Automated Payouts Card
             item(key = "monetization_eligibility_card") {
                 MonetizationEligibilityCard(
                     userProfile = userProfile,
@@ -526,6 +536,23 @@ fun YouProfileScreen(
                     isSubmittingPayoutRequest = isSubmittingPayoutRequest,
                     onOpenMonetizationSetup = onOpenMonetizationSetup,
                     onRequestPayout = onRequestPayout,
+                    isMasterAdmin = isMasterAdmin,
+                    masterPendingAdPayoutCount = masterPendingAdPayoutCount,
+                    masterPendingFanPayoutCount = masterPendingFanPayoutCount,
+                    masterPendingKycCount = masterPendingKycCount,
+                    onOpenMasterPayoutPanel = onOpenMasterPayoutPanel,
+                    modifier = Modifier
+                        .widthIn(max = 860.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                )
+            }
+
+            // Auto-Generated Digital Payment Vouchers & Receipts
+            item(key = "digital_payment_vouchers_card") {
+                DigitalPaymentVouchersCard(
+                    vouchers = paymentVouchers,
+                    onOpenVoucher = onOpenVoucher,
                     modifier = Modifier
                         .widthIn(max = 860.dp)
                         .fillMaxWidth()
@@ -1198,6 +1225,11 @@ private fun MonetizationEligibilityCard(
     isSubmittingPayoutRequest: Boolean,
     onOpenMonetizationSetup: () -> Unit,
     onRequestPayout: () -> Unit,
+    isMasterAdmin: Boolean = false,
+    masterPendingAdPayoutCount: Int = 0,
+    masterPendingFanPayoutCount: Int = 0,
+    masterPendingKycCount: Int = 0,
+    onOpenMasterPayoutPanel: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val effectiveTotalViews = maxOf(userProfile.totalViews, userProfile.shortsViews)
@@ -1219,11 +1251,31 @@ private fun MonetizationEligibilityCard(
     ))
     val anyEligible = shortsUnlocked || longUnlocked
     val estimatedEarnings = MonetizationEngine.estimateCreatorEarningsUsd(userProfile)
-    val unpaidBalance = userProfile.creatorBalanceUsd
-    val payoutProgress = MonetizationEngine.payoutProgress(unpaidBalance)
-    val remainingUsd = MonetizationEngine.remainingUntilPayoutUsd(unpaidBalance)
-    val hasActivePendingPayout = pendingPayoutRequests.any {
-        it.status.equals("PENDING", ignoreCase = true)
+    val adRevenueBalanceUsd = userProfile.adRevenueBalanceUsd
+    val fanFundingBalanceInr = userProfile.fanFundingBalanceInr
+    val adProgress = MonetizationEngine.adRevenueProgress(adRevenueBalanceUsd)
+    val fanProgress = MonetizationEngine.fanFundingProgress(fanFundingBalanceInr)
+    val remainingAdUsd = MonetizationEngine.remainingAdRevenueUsd(adRevenueBalanceUsd)
+    val remainingFanInr = MonetizationEngine.remainingFanFundingInr(fanFundingBalanceInr)
+    val adThresholdMet = MonetizationEngine.isAdRevenueThresholdReached(adRevenueBalanceUsd)
+    val fanThresholdMet = MonetizationEngine.isFanFundingThresholdReached(fanFundingBalanceInr)
+    val nextAdDateLabel = remember(adThresholdMet) {
+        MonetizationEngine.nextMonthlyPayoutDateLabel(
+            scheduleDay = MonetizationEngine.AD_REVENUE_PAYOUT_DAY,
+            rolloverToNextMonth = !adThresholdMet && MonetizationEngine.isTodayScheduleDay(MonetizationEngine.AD_REVENUE_PAYOUT_DAY)
+        )
+    }
+    val nextFanDateLabel = remember(fanThresholdMet) {
+        MonetizationEngine.nextMonthlyPayoutDateLabel(
+            scheduleDay = MonetizationEngine.FAN_FUNDING_PAYOUT_DAY,
+            rolloverToNextMonth = !fanThresholdMet && MonetizationEngine.isTodayScheduleDay(MonetizationEngine.FAN_FUNDING_PAYOUT_DAY)
+        )
+    }
+    val hasPendingAdPayout = pendingPayoutRequests.any {
+        it.payoutStream.equals("ad_revenue", ignoreCase = true) && it.status.equals("pending", ignoreCase = true)
+    }
+    val hasPendingFanPayout = pendingPayoutRequests.any {
+        it.payoutStream.equals("fan_funding", ignoreCase = true) && it.status.equals("pending", ignoreCase = true)
     }
 
     Column(
@@ -1381,23 +1433,26 @@ private fun MonetizationEligibilityCard(
                         )
                     )
                 }
-                val statusLabel = when (userProfile.monetizationSetupStatus) {
-                    MonetizationSetupStatus.APPROVED -> "APPROVED"
-                    MonetizationSetupStatus.PENDING -> "UNDER REVIEW"
-                    MonetizationSetupStatus.REJECTED -> "RESUBMIT"
-                    MonetizationSetupStatus.NOT_SUBMITTED -> if (setupUnlocked) "UNLOCKED" else "LOCKED"
+                val statusLabel = when {
+                    userProfile.isPayoutVerified -> "VERIFIED (ONE-TIME)"
+                    userProfile.monetizationSetupStatus == MonetizationSetupStatus.PENDING -> "UNDER REVIEW"
+                    userProfile.monetizationSetupStatus == MonetizationSetupStatus.REJECTED -> "RESUBMIT"
+                    setupUnlocked -> "UNLOCKED"
+                    else -> "LOCKED"
                 }
-                val statusBg = when (userProfile.monetizationSetupStatus) {
-                    MonetizationSetupStatus.APPROVED -> Color(0xFF1DB954).copy(alpha = 0.18f)
-                    MonetizationSetupStatus.PENDING -> VizmoOrange.copy(alpha = 0.18f)
-                    MonetizationSetupStatus.REJECTED -> Color(0xFFFF4D4F).copy(alpha = 0.18f)
-                    MonetizationSetupStatus.NOT_SUBMITTED -> if (setupUnlocked) VizmoOrange.copy(alpha = 0.18f) else VizmoChipSurface
+                val statusBg = when {
+                    userProfile.isPayoutVerified -> Color(0xFF1DB954).copy(alpha = 0.18f)
+                    userProfile.monetizationSetupStatus == MonetizationSetupStatus.PENDING -> VizmoOrange.copy(alpha = 0.18f)
+                    userProfile.monetizationSetupStatus == MonetizationSetupStatus.REJECTED -> Color(0xFFFF4D4F).copy(alpha = 0.18f)
+                    setupUnlocked -> VizmoOrange.copy(alpha = 0.18f)
+                    else -> VizmoChipSurface
                 }
-                val statusFg = when (userProfile.monetizationSetupStatus) {
-                    MonetizationSetupStatus.APPROVED -> Color(0xFF1DB954)
-                    MonetizationSetupStatus.PENDING -> VizmoOrange
-                    MonetizationSetupStatus.REJECTED -> Color(0xFFFF4D4F)
-                    MonetizationSetupStatus.NOT_SUBMITTED -> if (setupUnlocked) VizmoOrange else VizmoTextSecondary
+                val statusFg = when {
+                    userProfile.isPayoutVerified -> Color(0xFF1DB954)
+                    userProfile.monetizationSetupStatus == MonetizationSetupStatus.PENDING -> VizmoOrange
+                    userProfile.monetizationSetupStatus == MonetizationSetupStatus.REJECTED -> Color(0xFFFF4D4F)
+                    setupUnlocked -> VizmoOrange
+                    else -> VizmoTextSecondary
                 }
                 Box(
                     modifier = Modifier
@@ -1430,8 +1485,8 @@ private fun MonetizationEligibilityCard(
                 isUnlocked = effectiveTotalViews >= MonetizationEngine.SETUP_MIN_TOTAL_VIEWS_ELIGIBLE
             )
 
-            when (userProfile.monetizationSetupStatus) {
-                MonetizationSetupStatus.APPROVED, MonetizationSetupStatus.PENDING -> {
+            when {
+                userProfile.isPayoutVerified || userProfile.monetizationSetupStatus == MonetizationSetupStatus.PENDING -> {
                     val summary = userProfile.payoutKycSummary
                     Column(
                         modifier = Modifier
@@ -1447,7 +1502,7 @@ private fun MonetizationEligibilityCard(
                             Icon(
                                 imageVector = Icons.Outlined.VerifiedUser,
                                 contentDescription = null,
-                                tint = if (userProfile.monetizationSetupStatus == MonetizationSetupStatus.APPROVED) {
+                                tint = if (userProfile.isPayoutVerified) {
                                     Color(0xFF1DB954)
                                 } else {
                                     VizmoOrange
@@ -1456,10 +1511,10 @@ private fun MonetizationEligibilityCard(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (userProfile.monetizationSetupStatus == MonetizationSetupStatus.APPROVED) {
-                                    "Bank, PAN & Address verified (filled once)"
+                                text = if (userProfile.isPayoutVerified) {
+                                    "Bank & KYC Verified Once · Auto-Payouts Active (No Monthly Requests)"
                                 } else {
-                                    "Bank, PAN & Address submitted · Review in progress"
+                                    "Bank, PAN & ID Proof submitted (One-Time) · Verification in progress"
                                 },
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     color = VizmoTextPrimary,
@@ -1496,7 +1551,7 @@ private fun MonetizationEligibilityCard(
                     }
                 }
 
-                MonetizationSetupStatus.REJECTED, MonetizationSetupStatus.NOT_SUBMITTED -> {
+                else -> {
                     val reviewNote = userProfile.payoutKycSummary?.reviewNotes.orEmpty()
                     if (userProfile.monetizationSetupStatus == MonetizationSetupStatus.REJECTED && reviewNote.isNotBlank()) {
                         Text(
@@ -1657,7 +1712,7 @@ private fun MonetizationEligibilityCard(
 
         HorizontalDivider(thickness = 0.5.dp, color = VizmoDivider)
 
-        // Section 4: $50.00 Minimum Payout Panel & Bank/AdMob Sync
+        // Section 4: Automated Dual-Schedule Monthly Payouts (5th Ad Revenue & 15th Gifts/Memberships)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1666,27 +1721,47 @@ private fun MonetizationEligibilityCard(
                 .border(1.dp, VizmoOrange.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
                 .padding(12.dp)
                 .testTag("adsense_payout_panel"),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = "Creator Payouts & Bank Transfer",
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        color = VizmoTextPrimary,
-                        fontWeight = FontWeight.Bold
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Automated Monthly Payouts",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            color = VizmoTextPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
                     )
-                )
-                Text(
-                    text = "$50.00 Min",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        color = VizmoOrange,
-                        fontWeight = FontWeight.Bold
+                    Text(
+                        text = "One-time bank KYC · Auto-scheduled on 5th & 15th",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = VizmoTextSecondary,
+                            fontSize = 11.sp
+                        )
                     )
-                )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(
+                            if (userProfile.isPayoutVerified) Color(0xFF1DB954).copy(alpha = 0.18f)
+                            else VizmoOrange.copy(alpha = 0.16f)
+                        )
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = if (userProfile.isPayoutVerified) "AUTO-PAY ACTIVE" else "VERIFY ONCE",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = if (userProfile.isPayoutVerified) Color(0xFF1DB954) else VizmoOrange,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp
+                        )
+                    )
+                }
             }
 
             Row(
@@ -1694,12 +1769,12 @@ private fun MonetizationEligibilityCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 StudioMetricColumn(
-                    label = "Accrued Balance",
-                    value = MonetizationEngine.formatUsd(unpaidBalance)
+                    label = "Paid Out (USD)",
+                    value = MonetizationEngine.formatUsd(userProfile.totalPaidOutUsd)
                 )
                 StudioMetricColumn(
-                    label = "Paid Out",
-                    value = MonetizationEngine.formatUsd(userProfile.totalPaidOutUsd)
+                    label = "Paid Out (INR)",
+                    value = MonetizationEngine.formatInr(userProfile.totalPaidOutInr)
                 )
                 StudioMetricColumn(
                     label = "Est. Lifetime",
@@ -1707,67 +1782,254 @@ private fun MonetizationEligibilityCard(
                 )
             }
 
-            LinearProgressIndicator(
-                progress = { payoutProgress },
-                color = VizmoOrange,
-                trackColor = VizmoChipSurface,
+            // Stream A — Ad Revenue Payouts (5th of Every Month, Min $50 USD)
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp))
-            )
-
-            Text(
-                text = if (MonetizationEngine.isPayoutThresholdReached(unpaidBalance)) {
-                    if (hasActivePendingPayout) {
-                        "Your payout request is queued for processing to your verified bank details."
-                    } else {
-                        "Threshold reached! Request payout of ${MonetizationEngine.formatUsd(unpaidBalance)} (70/30 Shorts · 65/35 Long split)."
-                    }
-                } else {
-                    "${MonetizationEngine.formatUsd(remainingUsd)} remaining to reach the $50.00 minimum payout threshold."
-                },
-                style = MaterialTheme.typography.labelSmall.copy(
-                    color = VizmoTextSecondary,
-                    lineHeight = 15.sp
-                )
-            )
-
-            val canRequestPayout = MonetizationEngine.isPayoutThresholdReached(unpaidBalance) &&
-                !hasActivePendingPayout &&
-                !isSubmittingPayoutRequest
-            Button(
-                onClick = onRequestPayout,
-                enabled = canRequestPayout,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = VizmoOrange,
-                    contentColor = Color.White,
-                    disabledContainerColor = VizmoChipSurface,
-                    disabledContentColor = VizmoTextSecondary
-                ),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("request_payout_button")
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(VizmoSurfaceElevated)
+                    .border(1.dp, VizmoOrange.copy(alpha = 0.30f), RoundedCornerShape(10.dp))
+                    .padding(11.dp)
+                    .testTag("stream_a_ad_revenue_card"),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (isSubmittingPayoutRequest) {
-                    CircularProgressIndicator(
-                        color = Color.White,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(18.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Ad Revenue: Next Payout on 5th (Min $50)",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            color = VizmoTextPrimary,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        modifier = Modifier.weight(1f)
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Submitting Payout Request...", fontWeight = FontWeight.Bold)
-                } else {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "${MonetizationEngine.formatUsd(adRevenueBalanceUsd)} / $50",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = VizmoOrange,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    )
+                }
+
+                LinearProgressIndicator(
+                    progress = { adProgress },
+                    color = VizmoOrange,
+                    trackColor = VizmoChipSurface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(7.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .testTag("ad_revenue_payout_progress")
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Next Date: $nextAdDateLabel",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = VizmoOrange,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp
+                        )
+                    )
                     Text(
                         text = when {
-                            hasActivePendingPayout -> "Payout Request Pending"
-                            MonetizationEngine.isPayoutThresholdReached(unpaidBalance) ->
-                                "Request Payout (${MonetizationEngine.formatUsd(unpaidBalance)})"
-                            else -> "Request Payout (Unlocks at $50.00)"
+                            hasPendingAdPayout -> "Auto-Queued"
+                            adThresholdMet && userProfile.isPayoutVerified -> "Ready for 5th"
+                            adThresholdMet -> "Awaiting One-Time KYC"
+                            else -> "Auto-Rollover (< $50)"
                         },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = if (adThresholdMet && userProfile.isPayoutVerified) Color(0xFF1DB954) else VizmoTextSecondary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp
+                        )
+                    )
+                }
+
+                Text(
+                    text = when {
+                        hasPendingAdPayout ->
+                            "Automatically queued for the 5th of the month to your verified bank account."
+                        adThresholdMet && userProfile.isPayoutVerified ->
+                            "Threshold reached! ${MonetizationEngine.formatUsd(adRevenueBalanceUsd)} will auto-queue on $nextAdDateLabel."
+                        adThresholdMet ->
+                            "Complete one-time Bank & KYC verification above so payouts trigger automatically on the 5th."
+                        else ->
+                            "${MonetizationEngine.formatUsd(remainingAdUsd)} more needed. Balances below $50 automatically roll over to next month."
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        color = VizmoTextSecondary,
+                        lineHeight = 14.sp
+                    )
+                )
+            }
+
+            // Stream B — Live Gifts & Channel Join Membership Payouts (15th of Every Month, Min ₹2,000 INR)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(VizmoSurfaceElevated)
+                    .border(1.dp, Color(0xFF1DB954).copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                    .padding(11.dp)
+                    .testTag("stream_b_fan_funding_card"),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Gifts & Memberships: Next Payout on 15th (Min ₹2,000)",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            color = VizmoTextPrimary,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "${MonetizationEngine.formatInr(fanFundingBalanceInr)} / ₹2,000",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = Color(0xFF1DB954),
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    )
+                }
+
+                LinearProgressIndicator(
+                    progress = { fanProgress },
+                    color = Color(0xFF1DB954),
+                    trackColor = VizmoChipSurface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(7.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .testTag("fan_funding_payout_progress")
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Next Date: $nextFanDateLabel",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = Color(0xFF1DB954),
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp
+                        )
+                    )
+                    Text(
+                        text = when {
+                            hasPendingFanPayout -> "Auto-Queued"
+                            fanThresholdMet && userProfile.isPayoutVerified -> "Ready for 15th"
+                            fanThresholdMet -> "Awaiting One-Time KYC"
+                            else -> "Auto-Rollover (< ₹2,000)"
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = if (fanThresholdMet && userProfile.isPayoutVerified) Color(0xFF1DB954) else VizmoTextSecondary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp
+                        )
+                    )
+                }
+
+                Text(
+                    text = when {
+                        hasPendingFanPayout ->
+                            "70% Live Cheer & Join share auto-queued for the 15th to your verified bank account."
+                        fanThresholdMet && userProfile.isPayoutVerified ->
+                            "Threshold reached! ${MonetizationEngine.formatInr(fanFundingBalanceInr)} (70% creator share) will auto-queue on $nextFanDateLabel."
+                        fanThresholdMet ->
+                            "Complete one-time Bank & KYC verification above so Gift & Join payouts trigger automatically on the 15th."
+                        else ->
+                            "${MonetizationEngine.formatInr(remainingFanInr)} more needed (70% creator share). Balances below ₹2,000 automatically roll over to next month."
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        color = VizmoTextSecondary,
+                        lineHeight = 14.sp
+                    )
+                )
+            }
+
+            if (userProfile.isPayoutVerified) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF1DB954).copy(alpha = 0.12f))
+                        .border(1.dp, Color(0xFF1DB954).copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 9.dp)
+                        .testTag("auto_payout_verified_banner"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.VerifiedUser,
+                        contentDescription = null,
+                        tint = Color(0xFF1DB954),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "No monthly payout requests needed — verified payouts trigger automatically on the 5th & 15th.",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = VizmoTextPrimary,
+                            fontWeight = FontWeight.Medium,
+                            lineHeight = 15.sp
+                        )
+                    )
+                }
+            } else if (setupUnlocked && userProfile.monetizationSetupStatus != MonetizationSetupStatus.PENDING) {
+                Button(
+                    onClick = onOpenMonetizationSetup,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = VizmoOrange,
+                        contentColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("request_payout_button")
+                ) {
+                    Text(
+                        text = "Complete One-Time Bank & KYC Setup",
                         fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            if (isMasterAdmin) {
+                Button(
+                    onClick = onOpenMasterPayoutPanel,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF1E293B),
+                        contentColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .border(1.dp, VizmoOrange.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                        .testTag("open_master_payout_panel_button")
+                ) {
+                    Text(
+                        text = "Vizmo Master · Payouts (5th: $masterPendingAdPayoutCount · 15th: $masterPendingFanPayoutCount · KYC: $masterPendingKycCount)",
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -1775,26 +2037,37 @@ private fun MonetizationEligibilityCard(
             if (pendingPayoutRequests.isNotEmpty()) {
                 HorizontalDivider(thickness = 0.5.dp, color = VizmoDivider)
                 Text(
-                    text = "Payout Requests",
+                    text = "Scheduled & Recent Auto-Payouts",
                     style = MaterialTheme.typography.labelSmall.copy(
                         color = VizmoTextPrimary,
                         fontWeight = FontWeight.Bold
                     )
                 )
-                pendingPayoutRequests.take(3).forEach { req ->
+                pendingPayoutRequests.take(4).forEach { req ->
+                    val isFan = req.payoutStream.equals("fan_funding", ignoreCase = true)
+                    val streamTag = if (isFan) "15th Gifts & Join" else "5th Ad Revenue"
+                    val formattedAmount = if (isFan) {
+                        MonetizationEngine.formatInr(req.amountInr)
+                    } else {
+                        MonetizationEngine.formatUsd(req.amountUsd)
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "${req.status} · ${req.timeAgoLabel}",
-                            style = MaterialTheme.typography.labelSmall.copy(color = VizmoTextSecondary)
+                            text = "$streamTag · ${req.status.uppercase()} · ${req.timeAgoLabel}",
+                            style = MaterialTheme.typography.labelSmall.copy(color = VizmoTextSecondary),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = MonetizationEngine.formatUsd(req.amountUsd),
+                            text = formattedAmount,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                color = VizmoOrange,
+                                color = if (isFan) Color(0xFF1DB954) else VizmoOrange,
                                 fontWeight = FontWeight.Bold
                             )
                         )
@@ -1857,14 +2130,21 @@ private fun MonetizationEligibilityCard(
                         fontWeight = FontWeight.Bold
                     )
                 )
-                payoutHistory.take(2).forEach { payout ->
+                payoutHistory.take(3).forEach { payout ->
+                    val isFan = payout.payoutStream.equals("fan_funding", ignoreCase = true)
+                    val streamPrefix = if (isFan) "15th Gifts & Join" else "5th Ad Revenue"
+                    val paidAmountLabel = if (isFan) {
+                        MonetizationEngine.formatInr(payout.amountInr)
+                    } else {
+                        MonetizationEngine.formatUsd(payout.amountUsd)
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "${payout.paymentMethod.replace('_', ' ')} · ${payout.timeAgoLabel}",
+                            text = "$streamPrefix · ${payout.timeAgoLabel}",
                             style = MaterialTheme.typography.labelSmall.copy(color = VizmoTextSecondary),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1872,9 +2152,9 @@ private fun MonetizationEligibilityCard(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = MonetizationEngine.formatUsd(payout.amountUsd),
+                            text = paidAmountLabel,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                color = VizmoOrange,
+                                color = if (isFan) Color(0xFF1DB954) else VizmoOrange,
                                 fontWeight = FontWeight.Bold
                             )
                         )
@@ -1918,6 +2198,142 @@ private fun MonetizationEligibilityCard(
                                 fontWeight = FontWeight.SemiBold
                             )
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DigitalPaymentVouchersCard(
+    vouchers: List<PaymentVoucherRecord>,
+    onOpenVoucher: (PaymentVoucherRecord) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(VizmoSurfaceElevated)
+            .border(1.dp, VizmoDivider, RoundedCornerShape(16.dp))
+            .padding(14.dp)
+            .testTag("digital_payment_vouchers_card"),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.ReceiptLong,
+                    contentDescription = null,
+                    tint = VizmoOrange,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column {
+                    Text(
+                        text = "Digital Payment Vouchers & Receipts",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            color = VizmoTextPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                    Text(
+                        text = "Auto-generated for Memberships, Live Cheers & Boosts",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = VizmoTextSecondary,
+                            fontSize = 11.sp
+                        )
+                    )
+                }
+            }
+            if (vouchers.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(VizmoOrange.copy(alpha = 0.16f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = "${vouchers.size}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = VizmoOrangeLight,
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                }
+            }
+        }
+
+        if (vouchers.isEmpty()) {
+            Text(
+                text = "No payment receipts yet. All Channel Memberships, Live Cheers, and Video Boosts generate an instant digital voucher here with zero manual verification.",
+                style = MaterialTheme.typography.bodySmall.copy(
+                    color = VizmoTextSecondary,
+                    lineHeight = 17.sp
+                )
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                vouchers.take(8).forEach { voucher ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(VizmoBackground)
+                            .border(0.7.dp, VizmoDivider, RoundedCornerShape(12.dp))
+                            .clickable { onOpenVoucher(voucher) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("payment_voucher_row_${voucher.voucherId}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = voucher.itemTitle,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    color = VizmoTextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${voucher.voucherNumber} · ${voucher.paymentMethodLabel}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = VizmoTextSecondary,
+                                    fontSize = 11.sp
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = BoostPackageTier.formatInr(voucher.grossAmountInr),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    color = VizmoOrangeLight,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            )
+                            Text(
+                                text = voucher.fulfillmentStatus.uppercase(),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = Color(0xFF2ECC71),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 9.5.sp
+                                )
+                            )
+                        }
                     }
                 }
             }

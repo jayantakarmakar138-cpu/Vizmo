@@ -1,15 +1,11 @@
 package com.example.ui.components
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,18 +17,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
-import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -42,9 +36,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -59,21 +50,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.BoostPackageTier
 import com.example.data.model.BoostRequestRecord
 import com.example.data.model.BoostTargetMedia
-import com.example.data.model.BoostValidator
-import com.example.data.model.PlatformFundingBankConfig
-import com.example.ui.theme.VizmoBackground
 import com.example.ui.theme.VizmoBadgeDark
 import com.example.ui.theme.VizmoChipSurface
 import com.example.ui.theme.VizmoDivider
@@ -176,32 +161,26 @@ fun BoostActionPill(
     }
 }
 
+/**
+ * 100% automated Video & Short Boost sheet — zero manual bank transfer steps,
+ * zero UTR entry, and zero manual admin approval waiting.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BoostPromoteBottomSheet(
     target: BoostTargetMedia,
-    fundingBank: PlatformFundingBankConfig,
-    isLoadingFundingBank: Boolean,
     isSubmitting: Boolean,
     existingRequestsForMedia: List<BoostRequestRecord>,
-    onRefreshFundingBank: () -> Unit,
-    onSubmitBoostRequest: (BoostPackageTier, String) -> Unit,
+    onSelectPackageForCheckout: (BoostPackageTier) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val context = LocalContext.current
     var selectedPackageName by rememberSaveable(target.mediaId) {
         mutableStateOf(BoostPackageTier.GROWTH_3D.name)
     }
-    var utrInput by rememberSaveable(target.mediaId) { mutableStateOf("") }
-    var copiedLabel by remember { mutableStateOf<String?>(null) }
-    var attemptedSubmit by rememberSaveable(target.mediaId) { mutableStateOf(false) }
 
     val selectedPackage = remember(selectedPackageName) {
         BoostPackageTier.entries.firstOrNull { it.name == selectedPackageName } ?: BoostPackageTier.GROWTH_3D
-    }
-    val utrError = remember(utrInput, attemptedSubmit) {
-        if (!attemptedSubmit && utrInput.isBlank()) null else BoostValidator.validateUtr(utrInput)
     }
 
     ModalBottomSheet(
@@ -261,16 +240,17 @@ fun BoostPromoteBottomSheet(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (target.isShort) "Boost Short" else "Boost Video",
+                            text = if (target.isShort) "Instant Short Boost" else "Instant Video Boost",
                             style = MaterialTheme.typography.titleMedium.copy(
                                 color = VizmoTextPrimary,
                                 fontWeight = FontWeight.Bold
                             )
                         )
                         Text(
-                            text = "Promote in Home & Shorts feeds with priority reach",
+                            text = "Activates immediately upon payment · Zero waiting",
                             style = MaterialTheme.typography.bodySmall.copy(
-                                color = VizmoTextSecondary,
+                                color = VizmoSuccessGreen,
+                                fontWeight = FontWeight.SemiBold,
                                 fontSize = 12.sp
                             ),
                             maxLines = 1,
@@ -331,7 +311,7 @@ fun BoostPromoteBottomSheet(
                     if (target.isCurrentlyBoosted && target.boostExpiresAtMillis > System.currentTimeMillis()) {
                         Spacer(modifier = Modifier.height(3.dp))
                         Text(
-                            text = "Currently Promoted until ${formatBoostExpiry(target.boostExpiresAtMillis)}",
+                            text = "Currently ACTIVE until ${formatBoostExpiry(target.boostExpiresAtMillis)}",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 color = VizmoSuccessGreen,
                                 fontWeight = FontWeight.SemiBold
@@ -341,10 +321,13 @@ fun BoostPromoteBottomSheet(
                 }
             }
 
-            // Step 1: Boost Packages
-            SectionStepHeader(
-                stepNumber = "1",
-                title = "Choose Boost Package"
+            // Choose Boost Package
+            Text(
+                text = "Choose Boost Package",
+                style = MaterialTheme.typography.titleSmall.copy(
+                    color = VizmoTextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
             )
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 BoostPackageTier.entries.forEach { pkg ->
@@ -352,6 +335,7 @@ fun BoostPromoteBottomSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(12.dp))
                             .background(
                                 if (isSelected) VizmoOrange.copy(alpha = 0.12f) else VizmoSurfaceElevated
@@ -465,243 +449,58 @@ fun BoostPromoteBottomSheet(
                 }
             }
 
-            // Step 2: Platform Funding Bank Account Details (loaded from Firestore)
-            SectionStepHeader(
-                stepNumber = "2",
-                title = "Transfer ${selectedPackage.formattedPriceInr} to Platform Funding Account"
-            )
+            // Automated Instant Activation Card
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(VizmoSurfaceElevated)
-                    .border(0.8.dp, VizmoDivider, RoundedCornerShape(12.dp))
-                    .padding(14.dp)
-                    .testTag("boost_funding_bank_card"),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .border(0.8.dp, VizmoSuccessGreen.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.AccountBalance,
-                            contentDescription = null,
-                            tint = VizmoOrange,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Vizmo Funding Bank Details",
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                color = VizmoTextPrimary,
-                                fontWeight = FontWeight.Bold
-                            )
-                        )
-                    }
-                    IconButton(
-                        onClick = onRefreshFundingBank,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .testTag("boost_refresh_bank_button")
-                    ) {
-                        if (isLoadingFundingBank) {
-                            CircularProgressIndicator(
-                                color = VizmoOrange,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Filled.Refresh,
-                                contentDescription = "Refresh bank details",
-                                tint = VizmoTextSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
-
-                if (fundingBank.isConfigured) {
-                    if (fundingBank.accountHolderName.isNotBlank()) {
-                        BankDetailCopyRow(
-                            label = "Account Holder",
-                            value = fundingBank.accountHolderName,
-                            isMonospace = false,
-                            onCopy = {
-                                copyToClipboard(context, "Account Holder", fundingBank.accountHolderName)
-                                copiedLabel = "Account Holder copied"
-                            }
-                        )
-                    }
-                    if (fundingBank.bankName.isNotBlank()) {
-                        BankDetailCopyRow(
-                            label = "Bank Name",
-                            value = fundingBank.bankName,
-                            isMonospace = false,
-                            onCopy = {
-                                copyToClipboard(context, "Bank Name", fundingBank.bankName)
-                                copiedLabel = "Bank Name copied"
-                            }
-                        )
-                    }
-                    BankDetailCopyRow(
-                        label = "Account Number",
-                        value = fundingBank.accountNumber,
-                        isMonospace = true,
-                        onCopy = {
-                            copyToClipboard(context, "Account Number", fundingBank.accountNumber)
-                            copiedLabel = "Account Number copied"
-                        }
+                    Icon(
+                        imageVector = Icons.Filled.Verified,
+                        contentDescription = null,
+                        tint = VizmoSuccessGreen,
+                        modifier = Modifier.size(16.dp)
                     )
-                    BankDetailCopyRow(
-                        label = "IFSC Code",
-                        value = fundingBank.ifscCode,
-                        isMonospace = true,
-                        onCopy = {
-                            copyToClipboard(context, "IFSC Code", fundingBank.ifscCode)
-                            copiedLabel = "IFSC Code copied"
-                        }
-                    )
-                    if (fundingBank.branchName.isNotBlank()) {
-                        BankDetailCopyRow(
-                            label = "Branch",
-                            value = fundingBank.branchName,
-                            isMonospace = false,
-                            onCopy = null
-                        )
-                    }
-                    if (fundingBank.upiId.isNotBlank()) {
-                        BankDetailCopyRow(
-                            label = "UPI ID",
-                            value = fundingBank.upiId,
-                            isMonospace = true,
-                            onCopy = {
-                                copyToClipboard(context, "UPI ID", fundingBank.upiId)
-                                copiedLabel = "UPI ID copied"
-                            }
-                        )
-                    }
-                    if (fundingBank.paymentInstructions.isNotBlank()) {
-                        HorizontalDivider(color = VizmoDivider, thickness = 0.6.dp)
-                        Text(
-                            text = fundingBank.paymentInstructions,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                color = VizmoTextSecondary,
-                                fontSize = 11.5.sp
-                            )
-                        )
-                    }
-                    if (!copiedLabel.isNullOrBlank()) {
-                        Text(
-                            text = copiedLabel!!,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                color = VizmoSuccessGreen,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        )
-                    }
-                } else {
                     Text(
-                        text = if (isLoadingFundingBank) {
-                            "Loading funding bank account & IFSC from Firestore..."
-                        } else {
-                            "Funding bank account & IFSC are managed in Firestore (platform_settings/funding_bank). Once configured by Vizmo Admin, the account details will appear here automatically."
-                        },
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            color = VizmoTextSecondary,
-                            lineHeight = 17.sp
+                        text = "Instant Automated Checkout & Delivery",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            color = VizmoTextPrimary,
+                            fontWeight = FontWeight.Bold
                         )
                     )
-                    OutlinedButton(
-                        onClick = onRefreshFundingBank,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("boost_retry_bank_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Refresh,
-                            contentDescription = null,
-                            tint = VizmoOrange,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Reload Bank Details",
-                            color = VizmoTextPrimary,
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                    }
                 }
+                Text(
+                    text = "Pay directly via GPay, PhonePe, Paytm, UPI ID, Net Banking, Cards, or Google Play Billing. Your campaign switches to ACTIVE immediately with an auto-generated digital voucher.",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        color = VizmoTextSecondary,
+                        lineHeight = 17.sp
+                    )
+                )
             }
 
-            // Step 3: UTR / Transaction ID Entry
-            SectionStepHeader(
-                stepNumber = "3",
-                title = "Enter Payment UTR / Transaction ID"
-            )
-            OutlinedTextField(
-                value = utrInput,
-                onValueChange = { raw ->
-                    utrInput = raw.take(64)
-                },
-                label = { Text("UTR / Reference / Transaction ID") },
-                placeholder = { Text("e.g., 432198765432 or IMPS261122001") },
-                singleLine = true,
-                isError = utrError != null,
-                supportingText = {
-                    if (utrError != null) {
-                        Text(utrError, color = VizmoLiveRed)
-                    } else {
-                        Text(
-                            text = "After completing the ${selectedPackage.formattedPriceInr} transfer, paste your bank UTR / Transaction ID so Vizmo can verify and activate your boost.",
-                            color = VizmoTextSecondary
-                        )
-                    }
-                },
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Characters,
-                    imeAction = ImeAction.Done
-                ),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = VizmoOrange,
-                    unfocusedBorderColor = VizmoDivider,
-                    focusedLabelColor = VizmoOrange,
-                    unfocusedLabelColor = VizmoTextSecondary,
-                    cursorColor = VizmoOrange,
-                    focusedTextColor = VizmoTextPrimary,
-                    unfocusedTextColor = VizmoTextPrimary,
-                    focusedContainerColor = VizmoBackground,
-                    unfocusedContainerColor = VizmoBackground
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("boost_utr_input")
-            )
-
-            // Submit CTA
+            // Instant Checkout CTA
             Button(
-                onClick = {
-                    attemptedSubmit = true
-                    if (BoostValidator.validateUtr(utrInput) == null) {
-                        onSubmitBoostRequest(selectedPackage, utrInput)
-                    }
-                },
-                enabled = !isSubmitting && utrInput.trim().length >= 6,
+                onClick = { onSelectPackageForCheckout(selectedPackage) },
+                enabled = !isSubmitting,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = VizmoOrange,
                     contentColor = Color.White,
                     disabledContainerColor = VizmoChipSurface,
                     disabledContentColor = VizmoTextMuted
                 ),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp)
-                    .testTag("boost_submit_button")
+                    .height(52.dp)
+                    .testTag("boost_pay_instantly_button")
             ) {
                 if (isSubmitting) {
                     CircularProgressIndicator(
@@ -711,28 +510,28 @@ fun BoostPromoteBottomSheet(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Submitting Request...",
+                        text = "Activating Boost...",
                         fontWeight = FontWeight.Bold
                     )
                 } else {
                     Icon(
-                        imageVector = Icons.Filled.RocketLaunch,
+                        imageVector = Icons.Filled.Bolt,
                         contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(19.dp)
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Submit Boost Request · ${selectedPackage.formattedPriceInr}",
+                        text = "Pay & Boost Instantly · ${selectedPackage.formattedPriceInr}",
                         fontWeight = FontWeight.Bold
                     )
                 }
             }
 
-            // Recent boost requests for this upload
+            // Active & recent boost campaigns for this upload
             if (existingRequestsForMedia.isNotEmpty()) {
                 HorizontalDivider(color = VizmoDivider, thickness = 0.8.dp)
                 Text(
-                    text = "Recent Boost Requests for this Upload",
+                    text = "Boost Campaigns for this Upload",
                     style = MaterialTheme.typography.titleSmall.copy(
                         color = VizmoTextPrimary,
                         fontWeight = FontWeight.Bold
@@ -740,10 +539,14 @@ fun BoostPromoteBottomSheet(
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     existingRequestsForMedia.take(5).forEach { req ->
-                        val statusColor = when (req.status.uppercase()) {
+                        val normalizedStatus = req.status.uppercase(Locale.US)
+                        val statusColor = when (normalizedStatus) {
                             "ACTIVE", "APPROVED" -> VizmoSuccessGreen
-                            "REJECTED", "EXPIRED" -> VizmoLiveRed
+                            "EXPIRED", "REJECTED" -> VizmoLiveRed
                             else -> VizmoOrange
+                        }
+                        val refLabel = req.voucherNumber.ifBlank {
+                            req.paymentId.ifBlank { req.utrNumber }
                         }
                         Row(
                             modifier = Modifier
@@ -767,7 +570,7 @@ fun BoostPromoteBottomSheet(
                                     )
                                 )
                                 Text(
-                                    text = "UTR: ${req.utrNumber} · ${req.estimatedReachLabel}",
+                                    text = "${req.paymentMethod.ifBlank { "UPI" }} · $refLabel · ${req.estimatedReachLabel}",
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         color = VizmoTextSecondary,
                                         fontFamily = FontFamily.Monospace
@@ -783,7 +586,7 @@ fun BoostPromoteBottomSheet(
                                     .padding(horizontal = 8.dp, vertical = 4.dp)
                             ) {
                                 Text(
-                                    text = req.status.uppercase(),
+                                    text = normalizedStatus,
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         color = statusColor,
                                         fontWeight = FontWeight.Bold,
@@ -796,98 +599,6 @@ fun BoostPromoteBottomSheet(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun SectionStepHeader(
-    stepNumber: String,
-    title: String
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(22.dp)
-                .clip(CircleShape)
-                .background(VizmoOrange),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = stepNumber,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    color = Color.White,
-                    fontWeight = FontWeight.ExtraBold
-                )
-            )
-        }
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall.copy(
-                color = VizmoTextPrimary,
-                fontWeight = FontWeight.Bold
-            )
-        )
-    }
-}
-
-@Composable
-private fun BankDetailCopyRow(
-    label: String,
-    value: String,
-    isMonospace: Boolean,
-    onCopy: (() -> Unit)?
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(VizmoBackground)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    color = VizmoTextSecondary,
-                    fontSize = 10.5.sp
-                )
-            )
-            Text(
-                text = value,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    color = VizmoTextPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = if (isMonospace) FontFamily.Monospace else FontFamily.Default
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        if (onCopy != null) {
-            IconButton(
-                onClick = onCopy,
-                modifier = Modifier.size(34.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.ContentCopy,
-                    contentDescription = "Copy $label",
-                    tint = VizmoOrangeLight,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-        }
-    }
-}
-
-private fun copyToClipboard(context: Context, label: String, text: String) {
-    runCatching {
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        clipboard?.setPrimaryClip(ClipData.newPlainText(label, text))
     }
 }
 

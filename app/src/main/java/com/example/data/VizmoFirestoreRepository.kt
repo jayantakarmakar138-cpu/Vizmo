@@ -486,6 +486,14 @@ class VizmoFirestoreRepository(private val appContext: Context) {
 
         return try {
             val userRef = db.collection(VizmoFirestoreCollections.USERS).document(cleanUid)
+            val existingUserSnap = runCatching { userRef.get().await() }.getOrNull()
+            val existingPayoutStatus = existingUserSnap?.getString("payoutStatus")?.trim()?.lowercase()
+            val existingSetupStatus = existingUserSnap?.getString("monetizationSetupStatus")?.trim()?.uppercase()
+            if (existingPayoutStatus == "verified" || existingSetupStatus == "APPROVED") {
+                return Result.failure(
+                    IllegalStateException("Your Bank & KYC details are already verified (one-time). Monthly payouts on the 5th & 15th run automatically.")
+                )
+            }
             val payoutSettingsRef = userRef
                 .collection(VizmoFirestoreCollections.PAYOUT_SETTINGS_SUBCOLLECTION)
                 .document(VizmoFirestoreCollections.PAYOUT_SETTINGS_DOC_ID)
@@ -619,6 +627,7 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                 "monetizationSetupCompleted" to true,
                 "monetizationSetupStatus" to "PENDING",
                 "monetizationStatus" to "pending",
+                "payoutStatus" to "pending",
                 "streetAddress" to formInput.streetAddress.trim().take(200),
                 "cityDistrict" to formInput.cityDistrict.trim().take(80),
                 "state" to formInput.state.trim().take(80),
@@ -631,7 +640,10 @@ class VizmoFirestoreRepository(private val appContext: Context) {
 
             val existingCreator = runCatching { creatorRef.get().await() }.getOrNull()
             if (existingCreator != null && existingCreator.exists()) {
-                val creatorUpdates = profileSyncUpdates.toMutableMap().apply { remove("monetizationStatus") }
+                val creatorUpdates = profileSyncUpdates.toMutableMap().apply {
+                    remove("monetizationStatus")
+                    remove("payoutStatus")
+                }
                 runCatching { creatorRef.update(creatorUpdates).await() }
             }
 
@@ -641,6 +653,7 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                     earningsRef.update(
                         mapOf(
                             "monetizationSetupStatus" to "PENDING",
+                            "payoutStatus" to "pending",
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     ).await()
@@ -722,6 +735,350 @@ class VizmoFirestoreRepository(private val appContext: Context) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Automated Dual-Schedule Payout Trigger (5th & 15th of Every Month):
+     * - Stream A (Ad Revenue): 5th of each month, min $50 USD (`adRevenueBalance`). Rolls over if < $50.
+     * - Stream B (Gifts & Memberships): 15th of each month, min ₹2,000 INR (`fanFundingBalance`). Rolls over if < ₹2,000.
+     * Only triggers for verified creators (`payoutStatus == "verified"`). Idempotent per `(uid, stream, YYYY-MM)`.
+     */
+    suspend fun ensureAutomatedMonthlyPayoutQueued(
+        uid: String,
+        creatorName: String,
+        creatorHandle: String,
+        linkedEmail: String,
+        isVerified: Boolean,
+        adRevenueBalanceUsd: Double,
+        fanFundingBalanceInr: Double,
+        payoutSettings: FirestorePayoutSettings?,
+        forceScheduleWindow: Boolean = false
+    ): Result<List<PayoutStream>> {
+        if (!isVerified || uid.isBlank()) return Result.success(emptyList())
+        val cleanUid = sanitizeId(uid)
+        val billingCycle = MonetizationEngine.currentBillingCycleKey()
+        val queuedStreams = mutableListOf<PayoutStream>()
+
+        val streamsToCheck = buildList {
+            if ((forceScheduleWindow || MonetizationEngine.isTodayScheduleDay(MonetizationEngine.AD_REVENUE_PAYOUT_DAY)) &&
+                MonetizationEngine.isAdRevenueThresholdReached(adRevenueBalanceUsd)
+            ) {
+                add(PayoutStream.AD_REVENUE)
+            }
+            if ((forceScheduleWindow || MonetizationEngine.isTodayScheduleDay(MonetizationEngine.FAN_FUNDING_PAYOUT_DAY)) &&
+                MonetizationEngine.isFanFundingThresholdReached(fanFundingBalanceInr)
+            ) {
+                add(PayoutStream.FAN_FUNDING)
+            }
+        }
+        if (streamsToCheck.isEmpty()) return Result.success(emptyList())
+
+        return try {
+            for (stream in streamsToCheck) {
+                val requestId = MonetizationEngine.automatedPayoutRequestId(cleanUid, stream, billingCycle)
+                val reqRef = db.collection(VizmoFirestoreCollections.PAYOUT_REQUESTS).document(requestId)
+                val existing = runCatching { reqRef.get().await() }.getOrNull()
+                if (existing != null && existing.exists()) {
+                    continue
+                }
+                val isFan = stream == PayoutStream.FAN_FUNDING
+                val amountInr = if (isFan) {
+                    kotlin.math.round(fanFundingBalanceInr * 100.0) / 100.0
+                } else {
+                    MonetizationEngine.usdToInr(adRevenueBalanceUsd)
+                }
+                val amountUsd = if (isFan) {
+                    MonetizationEngine.inrToUsd(amountInr)
+                } else {
+                    MonetizationEngine.roundMicroUsd(adRevenueBalanceUsd)
+                }
+                val requestModel = FirestorePayoutRequest(
+                    requestId = requestId,
+                    uid = cleanUid,
+                    userId = cleanUid,
+                    creatorId = cleanUid,
+                    creatorName = creatorName,
+                    creatorHandle = creatorHandle,
+                    payoutStream = stream.firestoreValue,
+                    scheduleDay = stream.scheduleDay,
+                    currency = stream.currency,
+                    amountUsd = amountUsd,
+                    amountInr = amountInr,
+                    transferAmountUsd = amountUsd,
+                    billingCycle = billingCycle,
+                    autoTriggered = true,
+                    payoutStatusSnapshot = "verified",
+                    shortsSplitPercent = MonetizationEngine.SHORTS_CREATOR_PERCENT,
+                    longSplitPercent = MonetizationEngine.LONG_CREATOR_PERCENT,
+                    paymentMethod = if (payoutSettings != null) "BANK_TRANSFER_NEFT_IMPS" else "GOOGLE_ADSENSE_ADMOB",
+                    linkedEmail = linkedEmail,
+                    accountHolderName = payoutSettings?.accountHolderName,
+                    bankName = payoutSettings?.bankName,
+                    ifscCode = payoutSettings?.ifscCode,
+                    maskedAccountNumber = payoutSettings?.accountNumber?.let {
+                        MonetizationFormValidator.maskAccountNumber(it)
+                    },
+                    panNumber = payoutSettings?.panNumber,
+                    status = "pending"
+                )
+                reqRef.set(requestModel.toCreateMap()).await()
+                queuedStreams += stream
+
+                val amountLabel = if (isFan) MonetizationEngine.formatInr(amountInr) else MonetizationEngine.formatUsd(amountUsd)
+                val scheduleLabel = if (isFan) "15th Monthly Gift/Join Payout" else "5th Monthly Ad Revenue Payout"
+                logAdminNotification(
+                    type = "payout_request",
+                    title = "Auto-Queued $scheduleLabel ($amountLabel)",
+                    message = "${creatorName.take(80)} (${creatorHandle.take(60)}) verified account auto-queued for $billingCycle ($amountLabel).",
+                    uid = cleanUid,
+                    creatorName = creatorName.take(80),
+                    requestId = requestId
+                )
+            }
+            Result.success(queuedStreams)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, VizmoFirestoreCollections.PAYOUT_REQUESTS)
+            Result.failure(e)
+        }
+    }
+
+    fun observeMasterPayoutRequests(): Flow<Result<List<FirestorePayoutRequest>>> {
+        val path = VizmoFirestoreCollections.PAYOUT_REQUESTS
+        return db.collection(VizmoFirestoreCollections.PAYOUT_REQUESTS)
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                val requests = snapshot.documents.mapNotNull { doc ->
+                    doc.toObject(
+                        FirestorePayoutRequest::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                Result.success(requests)
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.LIST, path)
+                emit(Result.failure(exception))
+            }
+    }
+
+    fun observeMasterPendingKycRequests(): Flow<Result<List<FirestoreKycRequest>>> {
+        val path = VizmoFirestoreCollections.KYC_REQUESTS
+        return db.collection(VizmoFirestoreCollections.KYC_REQUESTS)
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snapshot ->
+                val pending = snapshot.documents.mapNotNull { doc ->
+                    doc.toObject(
+                        FirestoreKycRequest::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }.filter {
+                    it.status.equals("pending", ignoreCase = true)
+                }.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                Result.success(pending)
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.LIST, path)
+                emit(Result.failure(exception))
+            }
+    }
+
+    suspend fun approveMasterCreatorKyc(
+        targetUid: String,
+        adminEmail: String
+    ): Result<Unit> {
+        val cleanUid = sanitizeId(targetUid)
+        val path = "${VizmoFirestoreCollections.KYC_REQUESTS}/$cleanUid"
+        return try {
+            val userRef = db.collection(VizmoFirestoreCollections.USERS).document(cleanUid)
+            val earningsRef = db.collection(VizmoFirestoreCollections.CREATOR_EARNINGS).document(cleanUid)
+            val kycRef = db.collection(VizmoFirestoreCollections.KYC_REQUESTS).document(cleanUid)
+            val appRef = db.collection(VizmoFirestoreCollections.MONETIZATION_APPLICATIONS).document(cleanUid)
+            val settingsRef = userRef
+                .collection(VizmoFirestoreCollections.PAYOUT_SETTINGS_SUBCOLLECTION)
+                .document(VizmoFirestoreCollections.PAYOUT_SETTINGS_DOC_ID)
+
+            runCatching {
+                userRef.update(
+                    mapOf(
+                        "payoutStatus" to "verified",
+                        "monetizationSetupCompleted" to true,
+                        "monetizationSetupStatus" to "APPROVED",
+                        "monetizationStatus" to "approved",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            runCatching {
+                earningsRef.update(
+                    mapOf(
+                        "payoutStatus" to "verified",
+                        "monetizationSetupStatus" to "APPROVED",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            runCatching {
+                kycRef.update(
+                    mapOf(
+                        "status" to "approved",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            runCatching {
+                appRef.update(
+                    mapOf(
+                        "status" to "APPROVED",
+                        "reviewedBy" to adminEmail.take(160),
+                        "reviewNotes" to "One-time Bank & KYC verified. Automated 5th & 15th payouts enabled.",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            runCatching {
+                settingsRef.update(
+                    mapOf(
+                        "kycStatus" to "APPROVED",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun batchDisburseVerifiedPayouts(
+        stream: PayoutStream,
+        requests: List<FirestorePayoutRequest>,
+        adminEmail: String
+    ): Result<Int> {
+        val eligible = requests.filter { req ->
+            val reqStream = PayoutStream.fromFirestoreValue(req.payoutStream)
+            val isPending = req.status.equals("pending", ignoreCase = true) ||
+                req.status.equals("approved", ignoreCase = true)
+            val isVerified = req.payoutStatusSnapshot.isNullOrBlank() ||
+                req.payoutStatusSnapshot.equals("verified", ignoreCase = true)
+            val meetsMin = if (stream == PayoutStream.FAN_FUNDING) {
+                MonetizationEngine.isFanFundingThresholdReached(req.amountInr)
+            } else {
+                MonetizationEngine.isAdRevenueThresholdReached(req.amountUsd)
+            }
+            reqStream == stream && isPending && isVerified && meetsMin
+        }
+        if (eligible.isEmpty()) return Result.success(0)
+
+        val batchId = sanitizeId("batch_${stream.firestoreValue}_${System.currentTimeMillis()}")
+        var disbursedCount = 0
+        return try {
+            for (req in eligible) {
+                val reqId = req.requestId.ifBlank { req.id }
+                val targetUid = req.userId.ifBlank { req.uid }
+                if (reqId.isBlank() || targetUid.isBlank()) continue
+                val txId = sanitizeId("ptx_${batchId.take(24)}_${UUID.randomUUID().toString().take(6)}")
+                val utrRef = "UTR_${batchId.takeLast(8).uppercase()}_${UUID.randomUUID().toString().take(4).uppercase()}"
+
+                val reqRef = db.collection(VizmoFirestoreCollections.PAYOUT_REQUESTS).document(reqId)
+                reqRef.update(
+                    mapOf(
+                        "status" to "paid",
+                        "batchId" to batchId,
+                        "transactionRef" to utrRef,
+                        "processedBy" to adminEmail.take(160),
+                        "reviewNotes" to "Batch disbursed via Vizmo Master (${stream.displayTitle} · ${stream.scheduleDay}th schedule)",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+
+                val payoutTx = FirestorePayoutTransaction(
+                    transactionId = txId,
+                    requestId = reqId,
+                    userId = targetUid,
+                    creatorId = targetUid,
+                    payoutStream = stream.firestoreValue,
+                    scheduleDay = stream.scheduleDay,
+                    currency = stream.currency,
+                    amountUsd = req.amountUsd,
+                    amountInr = req.amountInr,
+                    transferAmountUsd = if (req.transferAmountUsd > 0.0) req.transferAmountUsd else req.amountUsd,
+                    billingCycle = req.billingCycle ?: MonetizationEngine.currentBillingCycleKey(),
+                    batchId = batchId,
+                    paymentMethod = req.paymentMethod.ifBlank { "BANK_TRANSFER_NEFT_IMPS" },
+                    linkedEmail = req.linkedEmail.ifBlank { "creator@vizmo.app" },
+                    utrReference = utrRef,
+                    processedBy = adminEmail.take(160),
+                    status = "PAID"
+                )
+                db.collection(VizmoFirestoreCollections.PAYOUT_TRANSACTIONS).document(txId)
+                    .set(payoutTx.toCreateMap())
+                    .await()
+
+                // Deduct corresponding stream balance & update cumulative paid-out metrics
+                val userRef = db.collection(VizmoFirestoreCollections.USERS).document(targetUid)
+                val earningsRef = db.collection(VizmoFirestoreCollections.CREATOR_EARNINGS).document(targetUid)
+                runCatching {
+                    val userSnap = userRef.get().await()
+                    if (userSnap.exists()) {
+                        val curAd = userSnap.getDouble("adRevenueBalance") ?: 0.0
+                        val curFanInr = userSnap.getDouble("fanFundingBalance") ?: 0.0
+                        val curFanUsd = userSnap.getDouble("fanFundingBalanceUsd") ?: MonetizationEngine.inrToUsd(curFanInr)
+                        val curPaidUsd = userSnap.getDouble("totalPaidOutUsd") ?: 0.0
+                        val curPaidInr = userSnap.getDouble("totalPaidOutInr") ?: 0.0
+                        val nextAd = if (stream == PayoutStream.AD_REVENUE) (curAd - req.amountUsd).coerceAtLeast(0.0) else curAd
+                        val nextFanInr = if (stream == PayoutStream.FAN_FUNDING) (curFanInr - req.amountInr).coerceAtLeast(0.0) else curFanInr
+                        val nextFanUsd = if (stream == PayoutStream.FAN_FUNDING) (curFanUsd - req.amountUsd).coerceAtLeast(0.0) else curFanUsd
+                        val nextCombinedUsd = MonetizationEngine.roundMicroUsd(nextAd + nextFanUsd)
+                        val nextPaidUsd = MonetizationEngine.roundMicroUsd(curPaidUsd + req.amountUsd)
+                        val nextPaidInr = kotlin.math.round((curPaidInr + if (stream == PayoutStream.FAN_FUNDING) req.amountInr else 0.0) * 100.0) / 100.0
+
+                        userRef.update(
+                            mapOf(
+                                "adRevenueBalance" to MonetizationEngine.roundMicroUsd(nextAd),
+                                "fanFundingBalance" to (kotlin.math.round(nextFanInr * 100.0) / 100.0),
+                                "fanFundingBalanceUsd" to MonetizationEngine.roundMicroUsd(nextFanUsd),
+                                "creatorBalanceUsd" to nextCombinedUsd,
+                                "creatorWallet" to nextCombinedUsd,
+                                "totalPaidOutUsd" to nextPaidUsd,
+                                "totalPaidOutInr" to nextPaidInr,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+
+                        val earnSnap = runCatching { earningsRef.get().await() }.getOrNull()
+                        if (earnSnap != null && earnSnap.exists()) {
+                            earningsRef.update(
+                                mapOf(
+                                    "adRevenueBalance" to MonetizationEngine.roundMicroUsd(nextAd),
+                                    "fanFundingBalance" to (kotlin.math.round(nextFanInr * 100.0) / 100.0),
+                                    "fanFundingBalanceUsd" to MonetizationEngine.roundMicroUsd(nextFanUsd),
+                                    "balanceUsd" to nextCombinedUsd,
+                                    "creatorWallet" to nextCombinedUsd,
+                                    "totalPaidOutUsd" to nextPaidUsd,
+                                    "totalPaidOutInr" to nextPaidInr,
+                                    "readyForPayout" to (MonetizationEngine.isAdRevenueThresholdReached(nextAd) || MonetizationEngine.isFanFundingThresholdReached(nextFanInr)),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                        }
+                    }
+                }
+                disbursedCount++
+            }
+            Result.success(disbursedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, VizmoFirestoreCollections.PAYOUT_REQUESTS)
             Result.failure(e)
         }
     }
@@ -1903,6 +2260,7 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                     val currentShorts = snap.getLong("shortsViews") ?: 0L
                     val currentHours = snap.getDouble("watchHours") ?: 0.0
                     val currentBalance = snap.getDouble("creatorBalanceUsd") ?: 0.0
+                    val currentAdBalance = snap.getDouble("adRevenueBalance") ?: currentBalance
                     val currentLifetime = snap.getDouble("lifetimeCreatorEarningsUsd") ?: 0.0
 
                     val clampedSec = watchDeltaSeconds.coerceIn(0L, 3600L)
@@ -1944,6 +2302,9 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                     val nextBalance = MonetizationEngine.roundMicroUsd(currentBalance + safeCreatorCredit)
                         .coerceAtLeast(currentBalance)
                         .coerceAtMost(currentBalance + 0.10)
+                    val nextAdBalance = MonetizationEngine.roundMicroUsd(currentAdBalance + safeCreatorCredit)
+                        .coerceAtLeast(currentAdBalance)
+                        .coerceAtMost(currentAdBalance + 0.10)
                     val nextLifetime = MonetizationEngine.roundMicroUsd(currentLifetime + safeCreatorCredit)
                         .coerceAtLeast(currentLifetime)
                         .coerceAtMost(currentLifetime + 0.10)
@@ -1963,6 +2324,7 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                             "shortsMonetized" to nowShortsMonetized,
                             "longFormatMonetized" to nowLongMonetized,
                             "creatorBalanceUsd" to nextBalance,
+                            "adRevenueBalance" to nextAdBalance,
                             "lifetimeCreatorEarningsUsd" to nextLifetime,
                             "adSenseProfileStatus" to adStatus,
                             "payoutThresholdUsd" to MonetizationEngine.PAYOUT_THRESHOLD_USD,
@@ -1984,12 +2346,17 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                     }
                     if (earningsSnap != null && earningsSnap.exists()) {
                         val curEarnBalance = earningsSnap.getDouble("balanceUsd") ?: currentBalance
+                        val curEarnAdBalance = earningsSnap.getDouble("adRevenueBalance") ?: currentAdBalance
+                        val curEarnFanInr = earningsSnap.getDouble("fanFundingBalance") ?: 0.0
                         val curEarnLifetime = earningsSnap.getDouble("lifetimeEarningsUsd") ?: currentLifetime
                         val curShortsEarn = earningsSnap.getDouble("shortsEarningsUsd") ?: 0.0
                         val curLongEarn = earningsSnap.getDouble("longFormatEarningsUsd") ?: 0.0
                         val nextEarnBalance = MonetizationEngine.roundMicroUsd(curEarnBalance + safeCreatorCredit)
                             .coerceAtLeast(curEarnBalance)
                             .coerceAtMost(curEarnBalance + 0.10)
+                        val nextEarnAdBalance = MonetizationEngine.roundMicroUsd(curEarnAdBalance + safeCreatorCredit)
+                            .coerceAtLeast(curEarnAdBalance)
+                            .coerceAtMost(curEarnAdBalance + 0.10)
                         val nextEarnLifetime = MonetizationEngine.roundMicroUsd(curEarnLifetime + safeCreatorCredit)
                             .coerceAtLeast(curEarnLifetime)
                             .coerceAtMost(curEarnLifetime + 0.10)
@@ -2011,12 +2378,16 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                             earningsRef,
                             mapOf(
                                 "balanceUsd" to nextEarnBalance,
+                                "adRevenueBalance" to nextEarnAdBalance,
                                 "lifetimeEarningsUsd" to nextEarnLifetime,
                                 "shortsEarningsUsd" to nextShortsEarn,
                                 "longFormatEarningsUsd" to nextLongEarn,
                                 "shortsMonetized" to nowShortsMonetized,
                                 "longFormatMonetized" to nowLongMonetized,
-                                "readyForPayout" to MonetizationEngine.isPayoutThresholdReached(nextEarnBalance),
+                                "readyForPayout" to (
+                                    MonetizationEngine.isAdRevenueThresholdReached(nextEarnAdBalance) ||
+                                        MonetizationEngine.isFanFundingThresholdReached(curEarnFanInr)
+                                    ),
                                 "adSenseProfileStatus" to adStatus,
                                 "payoutThresholdUsd" to MonetizationEngine.PAYOUT_THRESHOLD_USD,
                                 "updatedAt" to FieldValue.serverTimestamp()
@@ -3140,6 +3511,13 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                 .document(cleanCheerId)
                 .set(normalized.toCreateMap())
                 .await()
+            if (normalized.creatorShareUsd > 0.0 && cleanCreatorId.isNotBlank() && !cleanCreatorId.startsWith("ch_") && cleanCreatorId != "guest_creator") {
+                creditCreatorWalletSplit(
+                    creatorId = cleanCreatorId,
+                    creatorShareUsd = normalized.creatorShareUsd,
+                    sourceType = "live_cheer"
+                )
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -3195,6 +3573,13 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                 docRef.update(normalized.toUpdateMap()).await()
             } else {
                 docRef.set(normalized.toCreateMap()).await()
+            }
+            if (normalized.creatorShareUsd > 0.0 && cleanCreatorId.isNotBlank() && !cleanCreatorId.startsWith("ch_") && cleanCreatorId != "guest_creator") {
+                creditCreatorWalletSplit(
+                    creatorId = cleanCreatorId,
+                    creatorShareUsd = normalized.creatorShareUsd,
+                    sourceType = "channel_membership"
+                )
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -3302,26 +3687,208 @@ class VizmoFirestoreRepository(private val appContext: Context) {
             }
     }
 
-    suspend fun submitBoostRequest(request: FirestoreBoostRequest): Result<Unit> {
-        val cleanUid = request.userId.trim()
+    suspend fun activateBoostInstantly(
+        request: FirestoreBoostRequest,
+        isShort: Boolean
+    ): Result<Long> {
+        val cleanUid = request.userId.trim().ifBlank { request.uid.trim() }
         if (cleanUid.isBlank()) {
-            return Result.failure(IllegalStateException("Authenticated user required to submit boost request"))
+            return Result.failure(IllegalStateException("Authenticated user required to activate boost"))
         }
         val requestId = sanitizeId(
             request.requestId.ifBlank { "boost_${UUID.randomUUID().toString().replace("-", "").take(16)}" }
         )
+        val cleanVideoId = sanitizeId(request.videoId)
         val path = "${VizmoFirestoreCollections.BOOST_REQUESTS}/$requestId"
+        val expiresAtMillis = System.currentTimeMillis() + request.durationHours.coerceIn(1, 720) * 3_600_000L
+        val expiresAtTimestamp = Timestamp(Date(expiresAtMillis))
         val normalized = request.copy(
             requestId = requestId,
+            videoId = cleanVideoId,
             userId = cleanUid,
+            uid = cleanUid,
             creatorId = request.creatorId.ifBlank { cleanUid },
-            status = "PENDING"
+            status = "active",
+            paymentStatus = "captured",
+            boostExpiresAt = expiresAtTimestamp
         )
         return try {
             db.collection(VizmoFirestoreCollections.BOOST_REQUESTS)
                 .document(requestId)
                 .set(normalized.toCreateMap())
                 .await()
+
+            val boostUpdateFields = mapOf<String, Any>(
+                "isBoosted" to true,
+                "boostExpiresAt" to expiresAtTimestamp,
+                "boostPackageId" to normalized.packageId,
+                "boostPaymentId" to normalized.paymentId.ifBlank { requestId }.take(128),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            runCatching {
+                db.collection(VizmoFirestoreCollections.VIDEOS)
+                    .document(cleanVideoId)
+                    .update(boostUpdateFields)
+                    .await()
+            }
+            if (isShort) {
+                runCatching {
+                    db.collection(VizmoFirestoreCollections.SHORTS)
+                        .document(cleanVideoId)
+                        .update(boostUpdateFields)
+                        .await()
+                }
+            }
+            Result.success(expiresAtMillis)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Automatically credits 70% of Live Cheer Gifts and Channel Memberships to the creator's
+     * Firestore earnings balance (`creatorWallet`) across `creator_wallets`, `creator_earnings`,
+     * and `users` so both Vizmo Main and Vizmo Master see live wallet totals immediately.
+     */
+    suspend fun creditCreatorWalletSplit(
+        creatorId: String,
+        creatorShareUsd: Double,
+        sourceType: String
+    ) {
+        val cleanCreatorId = sanitizeId(creatorId)
+        val safeDelta = MonetizationEngine.roundMicroUsd(creatorShareUsd.coerceIn(0.0, 36.0))
+        val safeInrDelta = MonetizationEngine.usdToInr(safeDelta)
+        if (cleanCreatorId.isBlank() || safeDelta <= 0.0) return
+
+        // 1. Update or initialize standardized creator_wallets/{creatorId} (Stream B fanFundingBalance in INR + USD mirror)
+        runCatching {
+            val walletRef = db.collection(VizmoFirestoreCollections.CREATOR_WALLETS).document(cleanCreatorId)
+            val cheerDelta = if (sourceType == "live_cheer") safeDelta else 0.0
+            val memberDelta = if (sourceType == "channel_membership") safeDelta else 0.0
+            val updates = mutableMapOf<String, Any>(
+                "creatorWallet" to FieldValue.increment(safeDelta),
+                "balanceUsd" to FieldValue.increment(safeDelta),
+                "fanFundingBalance" to FieldValue.increment(safeInrDelta),
+                "fanFundingBalanceUsd" to FieldValue.increment(safeDelta),
+                "lifetimeEarningsUsd" to FieldValue.increment(safeDelta),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (cheerDelta > 0.0) updates["liveCheerEarningsUsd"] = FieldValue.increment(cheerDelta)
+            if (memberDelta > 0.0) updates["membershipEarningsUsd"] = FieldValue.increment(memberDelta)
+            try {
+                walletRef.update(updates).await()
+            } catch (e: com.google.firebase.firestore.FirebaseFirestoreException) {
+                if (e.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.NOT_FOUND) {
+                    walletRef.set(
+                        mapOf(
+                            "uid" to cleanCreatorId,
+                            "creatorId" to cleanCreatorId,
+                            "creatorWallet" to safeDelta,
+                            "balanceUsd" to safeDelta,
+                            "fanFundingBalance" to safeInrDelta,
+                            "fanFundingBalanceUsd" to safeDelta,
+                            "lifetimeEarningsUsd" to safeDelta,
+                            "liveCheerEarningsUsd" to cheerDelta,
+                            "membershipEarningsUsd" to memberDelta,
+                            "totalPaidOutUsd" to 0.0,
+                            "payoutThresholdUsd" to MonetizationEngine.PAYOUT_THRESHOLD_USD,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                } else {
+                    throw e
+                }
+            }
+        }.onFailure {
+            Log.w("VizmoFirestore", "creator_wallets credit skipped for $cleanCreatorId: ${it.message}")
+        }
+
+        // 2. Credit creator_earnings/{creatorId} Stream B fanFundingBalance (INR) & USD totals
+        runCatching {
+            val earningsRef = db.collection(VizmoFirestoreCollections.CREATOR_EARNINGS).document(cleanCreatorId)
+            val updates = mutableMapOf<String, Any>(
+                "creatorWallet" to FieldValue.increment(safeDelta),
+                "balanceUsd" to FieldValue.increment(safeDelta),
+                "fanFundingBalance" to FieldValue.increment(safeInrDelta),
+                "fanFundingBalanceUsd" to FieldValue.increment(safeDelta),
+                "lifetimeEarningsUsd" to FieldValue.increment(safeDelta),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (sourceType == "live_cheer") {
+                updates["liveCheerEarningsUsd"] = FieldValue.increment(safeDelta)
+            } else if (sourceType == "channel_membership") {
+                updates["membershipEarningsUsd"] = FieldValue.increment(safeDelta)
+            }
+            earningsRef.update(updates).await()
+        }.onFailure {
+            Log.w("VizmoFirestore", "creator_earnings wallet credit skipped for $cleanCreatorId: ${it.message}")
+        }
+
+        // 3. Mirror into users/{creatorId} fanFundingBalance (INR), fanFundingBalanceUsd, creatorWallet & creatorBalanceUsd
+        runCatching {
+            db.collection(VizmoFirestoreCollections.USERS)
+                .document(cleanCreatorId)
+                .update(
+                    mapOf(
+                        "creatorWallet" to FieldValue.increment(safeDelta),
+                        "creatorBalanceUsd" to FieldValue.increment(safeDelta),
+                        "fanFundingBalance" to FieldValue.increment(safeInrDelta),
+                        "fanFundingBalanceUsd" to FieldValue.increment(safeDelta),
+                        "lifetimeCreatorEarningsUsd" to FieldValue.increment(safeDelta),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+        }.onFailure {
+            Log.w("VizmoFirestore", "users creatorWallet credit skipped for $cleanCreatorId: ${it.message}")
+        }
+    }
+
+    /**
+     * Records an auto-generated digital payment voucher (`payment_vouchers/{voucherId}`),
+     * logs automated platform revenue (`platform_revenue/{revenueId}`) for Vizmo Master's live
+     * revenue counters, and dispatches a real-time `admin_notifications` log.
+     */
+    suspend fun recordAutomatedPaymentVoucherAndRevenue(
+        voucher: FirestorePaymentVoucher,
+        revenue: FirestorePlatformRevenueEntry
+    ): Result<Unit> {
+        val cleanUid = voucher.uid.trim().ifBlank { voucher.payerUserId.trim() }
+        if (cleanUid.isBlank()) {
+            return Result.failure(IllegalStateException("Authenticated user required to record payment voucher"))
+        }
+        val cleanVoucherId = sanitizeId(voucher.voucherId.ifBlank { "vch_${UUID.randomUUID().toString().replace("-", "").take(16)}" })
+        val cleanRevenueId = sanitizeId(revenue.revenueId.ifBlank { "rev_${UUID.randomUUID().toString().replace("-", "").take(16)}" })
+        val path = "${VizmoFirestoreCollections.PAYMENT_VOUCHERS}/$cleanVoucherId"
+        return try {
+            db.collection(VizmoFirestoreCollections.PAYMENT_VOUCHERS)
+                .document(cleanVoucherId)
+                .set(voucher.copy(voucherId = cleanVoucherId, uid = cleanUid, payerUserId = cleanUid).toCreateMap())
+                .await()
+
+            runCatching {
+                db.collection(VizmoFirestoreCollections.PLATFORM_REVENUE)
+                    .document(cleanRevenueId)
+                    .set(revenue.copy(revenueId = cleanRevenueId, payerUid = cleanUid).toCreateMap())
+                    .await()
+            }.onFailure {
+                handleFirestoreError(it as? Exception ?: Exception(it), OperationType.CREATE, "${VizmoFirestoreCollections.PLATFORM_REVENUE}/$cleanRevenueId")
+            }
+
+            logAdminNotification(
+                type = "automated_payment",
+                title = "Auto-Captured: ${voucher.itemTitle}",
+                message = "${voucher.payerName} paid ${com.example.data.model.BoostPackageTier.formatInr(voucher.grossAmountInr)} (${MonetizationEngine.formatUsd(voucher.grossAmountUsd)}) via ${voucher.paymentMethod} · Platform: ${MonetizationEngine.formatUsd(voucher.platformCommissionUsd)} · Voucher ${voucher.voucherNumber}",
+                uid = cleanUid,
+                creatorName = voucher.creatorName,
+                contentType = voucher.actionType,
+                contentId = voucher.targetId.takeIf { it.isNotBlank() },
+                requestId = cleanVoucherId
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -3329,6 +3896,34 @@ class VizmoFirestoreRepository(private val appContext: Context) {
             handleFirestoreError(e, OperationType.CREATE, path)
             Result.failure(e)
         }
+    }
+
+    fun observeUserPaymentVouchers(uid: String): Flow<Result<List<FirestorePaymentVoucher>>> {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) {
+            return kotlinx.coroutines.flow.flowOf(Result.success(emptyList()))
+        }
+        val path = VizmoFirestoreCollections.PAYMENT_VOUCHERS
+        return db.collection(VizmoFirestoreCollections.PAYMENT_VOUCHERS)
+            .whereEqualTo("uid", cleanUid)
+            .limit(40)
+            .snapshots(MetadataChanges.EXCLUDE)
+            .map { snapshot ->
+                val list = snapshot.documents.mapNotNull { doc ->
+                    runCatching {
+                        doc.toObject(
+                            FirestorePaymentVoucher::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    }.getOrNull()
+                }.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                Result.success(list)
+            }
+            .catch { error ->
+                if (error is CancellationException) throw error
+                handleFirestoreError(error, OperationType.LIST, path)
+                emit(Result.failure(error))
+            }
     }
 
     data class CreatorStrikeOutcome(
