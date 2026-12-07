@@ -60,9 +60,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.ads.VizmoAdNetworkCampaign
-import com.example.ads.VizmoAdNetworkFormat
-import com.example.ads.VizmoAdNetworkNativeFeedCard
 import com.example.data.model.Channel
 import com.example.data.model.CreatorPost
 import com.example.data.model.ShortItem
@@ -118,9 +115,6 @@ fun HomeScreen(
     onOpenPostComments: (String) -> Unit = {},
     onSharePost: (CreatorPost) -> Unit = {},
     onDeletePost: (CreatorPost) -> Unit = {},
-    vizmoAdNetworkCampaigns: List<VizmoAdNetworkCampaign> = emptyList(),
-    onVizmoFeedAdImpression: (VizmoAdNetworkCampaign, String) -> Unit = { _, _ -> },
-    onVizmoFeedAdClick: (VizmoAdNetworkCampaign) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -373,9 +367,6 @@ fun HomeScreen(
                                 )
                             }
                         }
-                        val feedAdCandidatesWide = vizmoAdNetworkCampaigns.filter {
-                            it.matchesFormat(VizmoAdNetworkFormat.NATIVE) || it.matchesFormat(VizmoAdNetworkFormat.BANNER)
-                        }.ifEmpty { vizmoAdNetworkCampaigns }
                         items(
                             items = videos,
                             key = { it.id }
@@ -398,18 +389,6 @@ fun HomeScreen(
                                 onCardShown = { onVideoImpression(video) },
                                 isGridCard = true
                             )
-                        }
-                        if (feedAdCandidatesWide.isNotEmpty() && videos.isNotEmpty()) {
-                            item(span = { GridItemSpan(columns) }, key = "vizmo_adnetwork_wide_slot_0") {
-                                val adCampaign = feedAdCandidatesWide.first()
-                                VizmoAdNetworkNativeFeedCard(
-                                    campaign = adCampaign,
-                                    slotKey = "home_wide_0",
-                                    onImpression = onVizmoFeedAdImpression,
-                                    onClick = onVizmoFeedAdClick,
-                                    isGridCard = true
-                                )
-                            }
                         }
                         if (shorts.isNotEmpty() && selectedCategory != VideoCategory.SHORTS) {
                             item(span = { GridItemSpan(columns) }, key = "shorts_shelf_wide") {
@@ -517,9 +496,6 @@ fun HomeScreen(
                                 }
                             }
                         }
-                        val feedAdCandidatesMobile = vizmoAdNetworkCampaigns.filter {
-                            it.matchesFormat(VizmoAdNetworkFormat.NATIVE) || it.matchesFormat(VizmoAdNetworkFormat.BANNER)
-                        }.ifEmpty { vizmoAdNetworkCampaigns }
                         itemsIndexed(
                             items = videos,
                             key = { _, item -> item.id }
@@ -549,18 +525,6 @@ fun HomeScreen(
                                     onShortClick = onShortShelfClick,
                                     modifier = Modifier.widthIn(max = 600.dp)
                                 )
-                            }
-                            if (feedAdCandidatesMobile.isNotEmpty() && (index == 2 || (index > 2 && (index - 2) % 4 == 0))) {
-                                val slotOrdinal = (index - 2) / 4
-                                val adCampaign = feedAdCandidatesMobile[slotOrdinal % feedAdCandidatesMobile.size]
-                                Box(modifier = Modifier.widthIn(max = 600.dp)) {
-                                    VizmoAdNetworkNativeFeedCard(
-                                        campaign = adCampaign,
-                                        slotKey = "home_feed_$slotOrdinal",
-                                        onImpression = onVizmoFeedAdImpression,
-                                        onClick = onVizmoFeedAdClick
-                                    )
-                                }
                             }
                         }
                         if (isSearchActive && videos.size <= 1 && shorts.isNotEmpty() && selectedCategory != VideoCategory.SHORTS) {

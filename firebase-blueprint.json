@@ -1066,78 +1066,6 @@
         "platformCommissionUsd", "paymentGateway", "paymentId", "voucherNumber",
         "paymentMethod", "status", "createdAt", "updatedAt"
       ]
-    },
-    "AdCampaign": {
-      "title": "AdCampaign",
-      "description": "Active, approved Vizmo AdNetwork campaign fetched for Ad Unit Key vizmo_pub_jfwixlnrtwq (strictly geo-blocked for Pakistan / PK)",
-      "type": "object",
-      "properties": {
-        "campaignId": { "type": "string" },
-        "adUnitKey": { "type": "string", "description": "Target publisher Ad Unit Key (vizmo_pub_jfwixlnrtwq)" },
-        "title": { "type": "string" },
-        "description": { "type": "string" },
-        "advertiserName": { "type": "string" },
-        "callToAction": { "type": "string" },
-        "creativeUrl": { "type": "string" },
-        "landingUrl": { "type": "string" },
-        "format": { "type": "string", "enum": ["native", "banner", "interstitial", "all"] },
-        "status": { "type": "string", "enum": ["active", "ACTIVE", "approved", "APPROVED", "paused", "rejected"] },
-        "approvalStatus": { "type": "string", "enum": ["approved", "pending", "rejected"] },
-        "blockedCountries": { "type": "array", "description": "Always includes PK (Pakistan)" },
-        "cpmUsd": { "type": "number" },
-        "cpcUsd": { "type": "number" },
-        "priority": { "type": "integer" },
-        "impressionsCount": { "type": "integer" },
-        "clicksCount": { "type": "integer" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["campaignId", "adUnitKey", "title", "landingUrl", "status", "createdAt", "updatedAt"]
-    },
-    "AdNetworkEvent": {
-      "title": "AdNetworkEvent",
-      "description": "Immutable real-time impression or click event tracked back to Vizmo AdNetwork for vizmo_pub_jfwixlnrtwq under the 100% Vizmo-Owned App revenue rule",
-      "type": "object",
-      "properties": {
-        "eventId": { "type": "string" },
-        "uid": { "type": "string" },
-        "adUnitKey": { "type": "string", "enum": ["vizmo_pub_jfwixlnrtwq"] },
-        "campaignId": { "type": "string" },
-        "advertiserName": { "type": "string" },
-        "eventType": { "type": "string", "enum": ["impression", "click"] },
-        "placement": { "type": "string", "enum": ["home_video_feed", "shorts_interval", "video_watch_banner", "video_watch_interstitial"] },
-        "adFormat": { "type": "string", "enum": ["native", "banner", "interstitial", "all"] },
-        "countryCode": { "type": "string", "description": "ISO country code (PK strictly blocked)" },
-        "landingUrl": { "type": "string" },
-        "revenueRule": { "type": "string", "enum": ["VIZMO_OWNED_100_PERCENT"] },
-        "vizmoOwnedRevenuePercent": { "type": "integer", "enum": [100] },
-        "platformCommissionPercent": { "type": "integer", "enum": [0] },
-        "estimatedRevenueUsd": { "type": "number" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": [
-        "eventId", "uid", "adUnitKey", "campaignId", "advertiserName", "eventType",
-        "placement", "adFormat", "countryCode", "landingUrl", "revenueRule",
-        "vizmoOwnedRevenuePercent", "platformCommissionPercent", "estimatedRevenueUsd",
-        "createdAt", "updatedAt"
-      ]
-    },
-    "AdNetworkStats": {
-      "title": "AdNetworkStats",
-      "description": "Real-time aggregate impressions, clicks, and 100% Vizmo-Owned App revenue for Ad Unit Key vizmo_pub_jfwixlnrtwq",
-      "type": "object",
-      "properties": {
-        "adUnitKey": { "type": "string", "enum": ["vizmo_pub_jfwixlnrtwq"] },
-        "networkName": { "type": "string" },
-        "revenueRule": { "type": "string", "enum": ["VIZMO_OWNED_100_PERCENT"] },
-        "vizmoOwnedRevenuePercent": { "type": "integer", "enum": [100] },
-        "impressionsCount": { "type": "integer" },
-        "clicksCount": { "type": "integer" },
-        "vizmoOwnedRevenueUsd": { "type": "number" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["adUnitKey", "networkName", "revenueRule", "vizmoOwnedRevenuePercent", "impressionsCount", "clicksCount", "vizmoOwnedRevenueUsd", "updatedAt"]
     }
   },
   "firestore": {
@@ -1308,18 +1236,6 @@
     "/platform_revenue/{revenueId}": {
       "schema": { "$ref": "#/entities/PlatformRevenueEntry" },
       "description": "Live automated platform commission and boost revenue entries powering Vizmo Master revenue counters"
-    },
-    "/ad_campaigns/{campaignId}": {
-      "schema": { "$ref": "#/entities/AdCampaign" },
-      "description": "Vizmo AdNetwork active & approved campaigns served for vizmo_pub_jfwixlnrtwq with strict Pakistan (PK) geo-blocking"
-    },
-    "/ad_network_events/{eventId}": {
-      "schema": { "$ref": "#/entities/AdNetworkEvent" },
-      "description": "Real-time immutable impression and click events for Vizmo AdNetwork (100% Vizmo-Owned App revenue rule)"
-    },
-    "/ad_network_stats/{adUnitKey}": {
-      "schema": { "$ref": "#/entities/AdNetworkStats" },
-      "description": "Live aggregate impressions, clicks, and 100% Vizmo-Owned revenue totals for vizmo_pub_jfwixlnrtwq"
     }
   }
 }

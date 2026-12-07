@@ -7,10 +7,6 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.example.ads.VizmoAdNetworkCampaign
-import com.example.ads.VizmoAdNetworkFormat
-import com.example.ads.VizmoAdNetworkManager
-import com.example.ads.VizmoAdNetworkPlacement
 import com.example.ai.CommentModerationResult
 import com.example.ai.UploadModerationRequest
 import com.example.ai.UploadModerationResult
@@ -335,11 +331,6 @@ data class VizmoUiState(
     val masterPendingKycRequests: List<MasterKycPendingItem> = emptyList(),
     val isMasterBatchDisbursing: Boolean = false,
     val masterApprovingKycUid: String? = null,
-    val vizmoAdNetworkCampaigns: List<VizmoAdNetworkCampaign> = emptyList(),
-    val isVizmoAdNetworkGeoBlocked: Boolean = false,
-    val activeVizmoAdNetworkInterstitial: VizmoAdNetworkCampaign? = null,
-    val activeVizmoAdNetworkInterstitialPlacement: VizmoAdNetworkPlacement = VizmoAdNetworkPlacement.VIDEO_WATCH_INTERSTITIAL,
-    val activeVizmoAdNetworkInterstitialKey: String = "",
     val snackbarMessage: String? = null
 ) {
     val unreadNotificationsCount: Int
@@ -726,11 +717,6 @@ private data class TransientUiState(
     val masterPendingKycRequests: List<MasterKycPendingItem> = emptyList(),
     val isMasterBatchDisbursing: Boolean = false,
     val masterApprovingKycUid: String? = null,
-    val vizmoAdNetworkCampaigns: List<VizmoAdNetworkCampaign> = emptyList(),
-    val isVizmoAdNetworkGeoBlocked: Boolean = false,
-    val activeVizmoAdNetworkInterstitial: VizmoAdNetworkCampaign? = null,
-    val activeVizmoAdNetworkInterstitialPlacement: VizmoAdNetworkPlacement = VizmoAdNetworkPlacement.VIDEO_WATCH_INTERSTITIAL,
-    val activeVizmoAdNetworkInterstitialKey: String = "",
     val snackbarMessage: String? = null
 )
 
@@ -760,11 +746,6 @@ class VizmoViewModel(
     private val safetyModerationService: VizmoSafetyModerationService by lazy {
         VizmoSafetyModerationService(appContext)
     }
-    private val vizmoAdNetworkManager: VizmoAdNetworkManager? by lazy {
-        appContext?.let { VizmoAdNetworkManager(it.applicationContext) }
-    }
-    @Volatile
-    private var lastVizmoAdInterstitialShownMs: Long = 0L
     private val transientState = MutableStateFlow(TransientUiState())
     private val paginatedPublicVideosFlow = MutableStateFlow<Result<List<FirestoreVideoRecord>>>(Result.success(emptyList()))
     @Volatile
@@ -1644,19 +1625,6 @@ class VizmoViewModel(
             masterPendingKycRequests = transient.masterPendingKycRequests,
             isMasterBatchDisbursing = transient.isMasterBatchDisbursing,
             masterApprovingKycUid = transient.masterApprovingKycUid,
-            vizmoAdNetworkCampaigns = if (transient.isVizmoAdNetworkGeoBlocked) {
-                emptyList()
-            } else {
-                transient.vizmoAdNetworkCampaigns
-            },
-            isVizmoAdNetworkGeoBlocked = transient.isVizmoAdNetworkGeoBlocked,
-            activeVizmoAdNetworkInterstitial = if (transient.isVizmoAdNetworkGeoBlocked) {
-                null
-            } else {
-                transient.activeVizmoAdNetworkInterstitial
-            },
-            activeVizmoAdNetworkInterstitialPlacement = transient.activeVizmoAdNetworkInterstitialPlacement,
-            activeVizmoAdNetworkInterstitialKey = transient.activeVizmoAdNetworkInterstitialKey,
             snackbarMessage = transient.snackbarMessage
         )
     }.catch { error ->
@@ -1689,116 +1657,10 @@ class VizmoViewModel(
         hydrateYouTubeMetadata()
         observeAutoPayoutThreshold()
         observeMasterAdminPayoutQueuesIfAdmin()
-        observeVizmoAdNetworkCampaigns()
         observePushTopicsAndRealTimeAlerts()
         observeExpiredCorrectionWindows()
         observeExpiredLiveReplays()
         runLiveReplayAutoCleanup()
-    }
-
-    private fun observeVizmoAdNetworkCampaigns() {
-        val manager = vizmoAdNetworkManager ?: return
-        val geoStatus = manager.currentGeoStatus()
-        transientState.update {
-            it.copy(
-                isVizmoAdNetworkGeoBlocked = geoStatus.isBlocked,
-                vizmoAdNetworkCampaigns = if (geoStatus.isBlocked) emptyList() else it.vizmoAdNetworkCampaigns
-            )
-        }
-        if (geoStatus.isBlocked || currentUserId.isBlank()) return
-        viewModelScope.launch {
-            manager.observeActiveApprovedCampaigns(currentUserId).collect { campaigns ->
-                transientState.update { state ->
-                    state.copy(
-                        vizmoAdNetworkCampaigns = if (state.isVizmoAdNetworkGeoBlocked) emptyList() else campaigns
-                    )
-                }
-            }
-        }
-    }
-
-    fun pickVizmoAdCampaignForSlot(
-        format: VizmoAdNetworkFormat,
-        slotIndex: Int
-    ): VizmoAdNetworkCampaign? {
-        val manager = vizmoAdNetworkManager ?: return null
-        val state = transientState.value
-        if (state.isVizmoAdNetworkGeoBlocked || state.vizmoAdNetworkCampaigns.isEmpty()) return null
-        return manager.pickCampaignForSlot(
-            campaigns = state.vizmoAdNetworkCampaigns,
-            format = format,
-            slotIndex = slotIndex
-        )
-    }
-
-    fun maybeTriggerVizmoAdNetworkInterstitial(
-        placement: VizmoAdNetworkPlacement,
-        contextKey: String
-    ): Boolean {
-        val manager = vizmoAdNetworkManager ?: return false
-        val state = transientState.value
-        if (state.isVizmoAdNetworkGeoBlocked || state.vizmoAdNetworkCampaigns.isEmpty()) return false
-        if (state.activeVizmoAdNetworkInterstitial != null) return true
-        val now = System.currentTimeMillis()
-        if (now - lastVizmoAdInterstitialShownMs < 45_000L) return false
-        val selected = manager.pickNextInterstitialCampaign(state.vizmoAdNetworkCampaigns) ?: return false
-        lastVizmoAdInterstitialShownMs = now
-        transientState.update {
-            it.copy(
-                activeVizmoAdNetworkInterstitial = selected,
-                activeVizmoAdNetworkInterstitialPlacement = placement,
-                activeVizmoAdNetworkInterstitialKey = "${placement.wireValue}_${contextKey}_$now"
-            )
-        }
-        return true
-    }
-
-    fun dismissVizmoAdNetworkInterstitial() {
-        transientState.update {
-            it.copy(
-                activeVizmoAdNetworkInterstitial = null,
-                activeVizmoAdNetworkInterstitialKey = ""
-            )
-        }
-    }
-
-    fun trackVizmoAdImpression(
-        campaign: VizmoAdNetworkCampaign,
-        placement: VizmoAdNetworkPlacement,
-        adFormat: VizmoAdNetworkFormat,
-        dedupeKey: String
-    ) {
-        val manager = vizmoAdNetworkManager ?: return
-        if (transientState.value.isVizmoAdNetworkGeoBlocked || currentUserId.isBlank()) return
-        viewModelScope.launch {
-            manager.recordImpression(
-                currentUid = currentUserId,
-                campaign = campaign,
-                placement = placement,
-                adFormat = adFormat,
-                dedupeKey = dedupeKey
-            )
-        }
-    }
-
-    fun onVizmoAdClicked(
-        context: Context,
-        campaign: VizmoAdNetworkCampaign,
-        placement: VizmoAdNetworkPlacement,
-        adFormat: VizmoAdNetworkFormat
-    ) {
-        val manager = vizmoAdNetworkManager ?: return
-        if (transientState.value.isVizmoAdNetworkGeoBlocked) return
-        manager.openLandingUrl(context, campaign.landingUrl)
-        if (currentUserId.isBlank()) return
-        viewModelScope.launch {
-            manager.recordClick(
-                currentUid = currentUserId,
-                campaign = campaign,
-                placement = placement,
-                adFormat = adFormat
-            )
-        }
     }
 
     /**
