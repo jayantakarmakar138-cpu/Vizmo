@@ -28,6 +28,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MenuOpen
 import androidx.compose.material.icons.outlined.Cast
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Search
@@ -59,6 +61,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -81,6 +84,11 @@ fun VizmoTopBar(
     onNotificationsClick: () -> Unit,
     onCastClick: () -> Unit,
     onLogoClick: () -> Unit,
+    showSidebarToggle: Boolean = false,
+    isSidebarExpanded: Boolean = false,
+    onToggleSidebar: () -> Unit = {},
+    maxContentWidth: Dp = 1440.dp,
+    isTvMode: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val searchFocusRequester = remember { FocusRequester() }
@@ -104,15 +112,15 @@ fun VizmoTopBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .height(56.dp)
-                .padding(horizontal = 12.dp),
+                .height(if (isTvMode) 64.dp else 56.dp)
+                .padding(horizontal = if (isTvMode) 24.dp else 12.dp),
             contentAlignment = Alignment.Center
         ) {
         AnimatedContent(
             targetState = isSearchActive,
             label = "TopBarSearchTransition",
             modifier = Modifier
-                .widthIn(max = 1360.dp)
+                .widthIn(max = maxContentWidth)
                 .fillMaxWidth()
         ) { searching ->
             if (searching) {
@@ -198,64 +206,100 @@ fun VizmoTopBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Brand Logo: Crisp solid White (#FFFFFF) rounded badge behind orange-and-black Vizmo logo + wordmark
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(onClick = onLogoClick)
-                            .padding(horizontal = 4.dp, vertical = 4.dp)
-                            .testTag("vizmo_brand_logo")
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .shadow(
-                                    elevation = 2.dp,
-                                    shape = RoundedCornerShape(11.dp),
-                                    ambientColor = Color.Black.copy(alpha = 0.12f),
-                                    spotColor = Color.Black.copy(alpha = 0.12f)
+                        if (showSidebarToggle) {
+                            IconButton(
+                                onClick = onToggleSidebar,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .vizmoFocusHighlight(
+                                        shape = CircleShape,
+                                        isTvMode = isTvMode,
+                                        onActivate = onToggleSidebar
+                                    )
+                                    .testTag("sidebar_toggle_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isSidebarExpanded) Icons.Filled.MenuOpen else Icons.Filled.Menu,
+                                    contentDescription = if (isSidebarExpanded) "Collapse sidebar" else "Expand sidebar",
+                                    tint = VizmoTextPrimary,
+                                    modifier = Modifier.size(if (isTvMode) 26.dp else 24.dp)
                                 )
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(Color.White)
-                                .border(1.dp, VizmoDivider, RoundedCornerShape(11.dp))
-                                .padding(3.dp),
-                            contentAlignment = Alignment.Center
+                            }
+                        }
+
+                        // Brand Logo: Crisp solid White (#FFFFFF) rounded badge behind orange-and-black Vizmo logo + wordmark
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .vizmoFocusHighlight(
+                                    shape = RoundedCornerShape(12.dp),
+                                    isTvMode = isTvMode,
+                                    onActivate = onLogoClick
+                                )
+                                .clickable(onClick = onLogoClick)
+                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                                .testTag("vizmo_brand_logo")
                         ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.vizmo_icon_fg),
-                                contentDescription = "Vizmo Logo",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxSize()
+                            Box(
+                                modifier = Modifier
+                                    .size(if (isTvMode) 42.dp else 38.dp)
+                                    .shadow(
+                                        elevation = 2.dp,
+                                        shape = RoundedCornerShape(11.dp),
+                                        ambientColor = Color.Black.copy(alpha = 0.12f),
+                                        spotColor = Color.Black.copy(alpha = 0.12f)
+                                    )
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(Color.White)
+                                    .border(1.dp, VizmoDivider, RoundedCornerShape(11.dp))
+                                    .padding(3.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Image(
+                                    painter = painterResource(id = R.drawable.vizmo_icon_fg),
+                                    contentDescription = "Vizmo Logo",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(id = R.string.app_name),
+                                fontFamily = OutfitFontFamily,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = if (isTvMode) 26.sp else 23.sp,
+                                letterSpacing = (-0.6).sp,
+                                color = VizmoTextPrimary
                             )
                         }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(id = R.string.app_name),
-                            fontFamily = OutfitFontFamily,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 23.sp,
-                            letterSpacing = (-0.6).sp,
-                            color = VizmoTextPrimary
-                        )
                     }
 
                     // Right action icons: Cast, Notification Bell, Search
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(if (isTvMode) 8.dp else 2.dp)
                     ) {
                         IconButton(
                             onClick = onCastClick,
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
+                                .vizmoFocusHighlight(
+                                    shape = CircleShape,
+                                    isTvMode = isTvMode,
+                                    onActivate = onCastClick
+                                )
                                 .testTag("cast_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Cast,
                                 contentDescription = "Cast to screen",
                                 tint = VizmoTextPrimary,
-                                modifier = Modifier.size(23.dp)
+                                modifier = Modifier.size(if (isTvMode) 26.dp else 23.dp)
                             )
                         }
 
@@ -264,13 +308,18 @@ fun VizmoTopBar(
                                 onClick = onNotificationsClick,
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
+                                    .vizmoFocusHighlight(
+                                        shape = CircleShape,
+                                        isTvMode = isTvMode,
+                                        onActivate = onNotificationsClick
+                                    )
                                     .testTag("notifications_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Notifications,
                                     contentDescription = "Notifications",
                                     tint = VizmoTextPrimary,
-                                    modifier = Modifier.size(24.dp)
+                                    modifier = Modifier.size(if (isTvMode) 27.dp else 24.dp)
                                 )
                             }
                             if (unreadNotificationsCount > 0) {
@@ -299,13 +348,18 @@ fun VizmoTopBar(
                             onClick = { onSearchToggle(true) },
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
+                                .vizmoFocusHighlight(
+                                    shape = CircleShape,
+                                    isTvMode = isTvMode,
+                                    onActivate = { onSearchToggle(true) }
+                                )
                                 .testTag("search_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Search,
                                 contentDescription = "Search",
                                 tint = VizmoTextPrimary,
-                                modifier = Modifier.size(25.dp)
+                                modifier = Modifier.size(if (isTvMode) 28.dp else 25.dp)
                             )
                         }
                     }

@@ -32,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -62,9 +63,10 @@ import com.example.ui.theme.VizmoTextPrimary
 import com.example.ui.theme.VizmoTextSecondary
 
 private enum class MasterPayoutTab(val shortLabel: String, val fullHeader: String) {
-    AD_5TH("5th Ad ($50+)", "5th Monthly Ad Payouts ($50+)"),
-    FAN_15TH("15th Gift/Join (₹2K+)", "15th Monthly Gift/Join Payouts (₹2,000+)"),
-    KYC_VERIFY("KYC Verify", "One-Time Bank & KYC Verification Queue")
+    AD_5TH("5th Ad", "5th Monthly Ad Payouts ($50+)"),
+    FAN_15TH("15th Gifts", "15th Monthly Gift/Join Payouts (₹2,000+)"),
+    KYC_VERIFY("KYC", "One-Time Bank & KYC Verification Queue"),
+    LIVE_OTA("Live OTA", "Over-The-Air Live Config & Version Sync")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -75,8 +77,11 @@ fun MasterPayoutManagementSheet(
     pendingKycRequests: List<MasterKycPendingItem>,
     isBatchDisbursing: Boolean,
     approvingKycUid: String?,
+    liveReleaseConfig: com.example.data.VizmoLiveReleaseConfig = com.example.data.VizmoLiveReleaseConfig(),
+    isPublishingLiveUpdate: Boolean = false,
     onBatchDisburseStream: (PayoutStream) -> Unit,
     onApproveKyc: (String) -> Unit,
+    onPublishLiveUpdate: (version: String, notes: String, banner: String, webUrl: String) -> Unit = { _, _, _, _ -> },
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -186,11 +191,13 @@ fun MasterPayoutManagementSheet(
                         MasterPayoutTab.AD_5TH -> pendingAdVerified.size
                         MasterPayoutTab.FAN_15TH -> pendingFanVerified.size
                         MasterPayoutTab.KYC_VERIFY -> pendingKycRequests.size
+                        MasterPayoutTab.LIVE_OTA -> 0
                     }
                     val accent = when (tab) {
                         MasterPayoutTab.AD_5TH -> VizmoOrange
                         MasterPayoutTab.FAN_15TH -> Color(0xFF1DB954)
                         MasterPayoutTab.KYC_VERIFY -> Color(0xFF3B82F6)
+                        MasterPayoutTab.LIVE_OTA -> Color(0xFF8B5CF6)
                     }
                     Box(
                         modifier = Modifier
@@ -383,6 +390,115 @@ fun MasterPayoutManagementSheet(
                                             Text("Approve & Mark payoutStatus: verified", fontWeight = FontWeight.Bold)
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    MasterPayoutTab.LIVE_OTA -> {
+                        var versionInput by remember(liveReleaseConfig.bundleVersion) {
+                            mutableStateOf(liveReleaseConfig.bundleVersion)
+                        }
+                        var notesInput by remember(liveReleaseConfig.releaseNotes) {
+                            mutableStateOf(liveReleaseConfig.releaseNotes)
+                        }
+                        var bannerInput by remember(liveReleaseConfig.announcementBanner) {
+                            mutableStateOf(liveReleaseConfig.announcementBanner)
+                        }
+                        var webUrlInput by remember(liveReleaseConfig.webBundleUrl) {
+                            mutableStateOf(liveReleaseConfig.webBundleUrl)
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(VizmoSurfaceElevated)
+                                .border(1.dp, VizmoDivider, RoundedCornerShape(14.dp))
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Current Live Version: v${liveReleaseConfig.bundleVersion}",
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    color = Color(0xFF8B5CF6),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                            Text(
+                                text = "Push live config, feature updates, and hosted manifest versions to all installed Vizmo apps immediately—no Play Store re-download required.",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = VizmoTextSecondary,
+                                    lineHeight = 16.sp
+                                )
+                            )
+                            OutlinedTextField(
+                                value = versionInput,
+                                onValueChange = { versionInput = it.take(32) },
+                                label = { Text("Live Bundle / Config Version (e.g. 1.1.0)") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("master_ota_version_input")
+                            )
+                            OutlinedTextField(
+                                value = notesInput,
+                                onValueChange = { notesInput = it.take(300) },
+                                label = { Text("Release Notes") },
+                                maxLines = 2,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("master_ota_notes_input")
+                            )
+                            OutlinedTextField(
+                                value = bannerInput,
+                                onValueChange = { bannerInput = it.take(240) },
+                                label = { Text("Live Announcement Banner (optional)") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("master_ota_banner_input")
+                            )
+                            OutlinedTextField(
+                                value = webUrlInput,
+                                onValueChange = { webUrlInput = it.take(512) },
+                                label = { Text("HTTPS Web Manifest URL (optional)") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("master_ota_weburl_input")
+                            )
+                            Button(
+                                onClick = {
+                                    onPublishLiveUpdate(
+                                        versionInput.trim(),
+                                        notesInput.trim(),
+                                        bannerInput.trim(),
+                                        webUrlInput.trim()
+                                    )
+                                },
+                                enabled = versionInput.isNotBlank() && !isPublishingLiveUpdate,
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF8B5CF6),
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp)
+                                    .testTag("master_publish_ota_button")
+                            ) {
+                                if (isPublishingLiveUpdate) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                } else {
+                                    Text(
+                                        text = "Publish Live Update Now",
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
                         }

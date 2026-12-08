@@ -66,20 +66,33 @@ class YouTubePlayerController {
     }
 
     fun loadVideo(videoId: String) {
-        if (videoId.isBlank()) return
-        if (currentLoadedVideoId == videoId && isReady && errorCode == null) return
+        val cleanId = videoId.trim()
+        if (cleanId.isBlank()) return
+        if (currentLoadedVideoId == cleanId && isReady && errorCode == null) return
         errorCode = null
         isVideoLoading = true
         isPlaying = false
         currentTimeSeconds = 0f
         durationSeconds = 0f
         if (!isReady || webView == null) {
-            pendingVideoId = videoId
+            pendingVideoId = cleanId
             return
         }
-        currentLoadedVideoId = videoId
+        currentLoadedVideoId = cleanId
         pendingVideoId = null
-        webView?.evaluateJavascript("if(window.vizmoLoad) vizmoLoad('$videoId');", null)
+        val escapedId = cleanId.replace("\\", "\\\\").replace("'", "\\'")
+        webView?.evaluateJavascript("if(window.vizmoLoad) vizmoLoad('$escapedId');", null)
+    }
+
+    fun stopAndClear() {
+        webView?.evaluateJavascript("if(window.vizmoStop) vizmoStop();", null)
+        isVideoLoading = false
+        isPlaying = false
+        errorCode = null
+        currentTimeSeconds = 0f
+        durationSeconds = 0f
+        pendingVideoId = null
+        currentLoadedVideoId = null
     }
 
     fun resetState() {
@@ -111,12 +124,14 @@ fun YouTubeIFramePlayer(
     isVerticalShortCrop: Boolean = false,
     onReady: () -> Unit = {},
     onStateChanged: (Boolean) -> Unit = {},
+    onEnded: () -> Unit = {},
     onError: (Int) -> Unit = {}
 ) {
     val context = LocalContext.current
     val appOrigin = remember(context) { "https://${context.packageName}" }
     val latestOnReady by rememberUpdatedState(onReady)
     val latestOnStateChanged by rememberUpdatedState(onStateChanged)
+    val latestOnEnded by rememberUpdatedState(onEnded)
     val latestOnError by rememberUpdatedState(onError)
 
     val initialVideoId = remember { videoId }
@@ -254,12 +269,15 @@ fun YouTubeIFramePlayer(
                             post {
                                 val playing = state == 1
                                 controller.isPlaying = playing
-                                if (state == 1 || state == 2 || state == 5) {
+                                if (state == 0 || state == 1 || state == 2 || state == 5) {
                                     controller.isVideoLoading = false
                                 } else if (state == 3) {
                                     controller.isVideoLoading = true
                                 }
                                 latestOnStateChanged(playing)
+                                if (state == 0) {
+                                    latestOnEnded()
+                                }
                             }
                         }
 
@@ -388,6 +406,8 @@ private fun buildYouTubeIFrameHtml(
             </div>
             <script>
                 var player = null;
+                var playerReady = false;
+                var pendingLoadId = null;
                 var progressTimer = null;
                 var tag = document.createElement('script');
                 tag.src = "https://www.youtube.com/iframe_api";
@@ -398,8 +418,14 @@ private fun buildYouTubeIFrameHtml(
                     player = new YT.Player('player', {
                         events: {
                             onReady: function(e) {
+                                playerReady = true;
                                 if (window.VizmoBridge) VizmoBridge.onPlayerReady();
-                                if ($autoVal === 1) {
+                                if (pendingLoadId) {
+                                    var nextId = pendingLoadId;
+                                    pendingLoadId = null;
+                                    try { e.target.loadVideoById({ videoId: nextId, startSeconds: 0 }); } catch (err) {}
+                                    try { e.target.playVideo(); } catch (err) {}
+                                } else if ($autoVal === 1) {
                                     e.target.playVideo();
                                 }
                                 startProgressLoop();
@@ -427,12 +453,22 @@ private fun buildYouTubeIFrameHtml(
 
                 window.vizmoPlay = function() { if (player && player.playVideo) player.playVideo(); };
                 window.vizmoPause = function() { if (player && player.pauseVideo) player.pauseVideo(); };
+                window.vizmoStop = function() {
+                    pendingLoadId = null;
+                    if (player && player.stopVideo) {
+                        try { player.stopVideo(); } catch (e) {}
+                    }
+                };
                 window.vizmoSeek = function(sec) { if (player && player.seekTo) player.seekTo(sec, true); };
                 window.vizmoSetRate = function(rate) { if (player && player.setPlaybackRate) player.setPlaybackRate(rate); };
                 window.vizmoLoad = function(id) {
-                    if (player && player.loadVideoById) {
-                        player.loadVideoById(id);
-                        if (player.playVideo) player.playVideo();
+                    if (!id) return;
+                    if (player && playerReady && player.loadVideoById) {
+                        pendingLoadId = null;
+                        try { player.loadVideoById({ videoId: id, startSeconds: 0 }); } catch (e) { player.loadVideoById(id); }
+                        try { if (player.playVideo) player.playVideo(); } catch (e) {}
+                    } else {
+                        pendingLoadId = id;
                     }
                 };
                 window.vizmoShutdown = function() {

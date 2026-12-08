@@ -210,6 +210,7 @@ data class FirestoreUserLibrary(
     val likedShortIds: List<String> = emptyList(),
     val historyVideoIds: List<String> = emptyList(),
     val categoryInterests: Map<String, Long> = emptyMap(),
+    val appSettings: Map<String, Any>? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -223,27 +224,137 @@ data class FirestoreUserLibrary(
         .take(20)
         .toMap()
 
-    fun toCreateMap(): Map<String, Any> = mapOf(
-        "userId" to userId,
-        "subscribedChannelIds" to subscribedChannelIds.take(250),
-        "likedVideoIds" to likedVideoIds.take(250),
-        "dislikedVideoIds" to dislikedVideoIds.take(250),
-        "watchLaterIds" to watchLaterIds.take(250),
-        "likedShortIds" to likedShortIds.take(250),
-        "historyVideoIds" to historyVideoIds.take(250),
-        "categoryInterests" to categoryInterests.entries
-            .mapNotNull { (k, v) ->
-                val cleanKey = k.trim().uppercase().take(32)
-                val cleanVal = v.coerceIn(0L, 10_000L)
-                if (cleanKey.isNotBlank() && cleanVal > 0L) cleanKey to cleanVal else null
+    fun parsedAppSettings(): com.example.data.model.VizmoAppSettings? {
+        val raw = appSettings ?: return null
+        if (raw.isEmpty()) return null
+        val d = com.example.data.model.VizmoAppSettings()
+        fun str(key: String, fallback: String): String =
+            (raw[key] as? String)?.takeIf { it.isNotBlank() } ?: fallback
+        fun bool(key: String, fallback: Boolean): Boolean =
+            (raw[key] as? Boolean) ?: fallback
+        fun intVal(key: String, fallback: Int): Int =
+            when (val v = raw[key]) {
+                is Number -> v.toInt()
+                else -> fallback
             }
-            .sortedByDescending { it.second }
-            .take(20)
-            .toMap(),
-        "createdAt" to FieldValue.serverTimestamp(),
-        "updatedAt" to FieldValue.serverTimestamp()
-    )
+        return com.example.data.model.VizmoAppSettings(
+            appearanceMode = str("appearanceMode", d.appearanceMode),
+            restrictedMode = bool("restrictedMode", d.restrictedMode),
+            doubleTapSeekSeconds = intVal("doubleTapSeekSeconds", d.doubleTapSeekSeconds).coerceIn(5, 60),
+            zoomToFillScreen = bool("zoomToFillScreen", d.zoomToFillScreen),
+            supervisedExperienceEnabled = bool("supervisedExperienceEnabled", d.supervisedExperienceEnabled),
+            contentAgeFilter = str("contentAgeFilter", d.contentAgeFilter),
+            appLanguage = str("appLanguage", d.appLanguage),
+            preferredAudioLanguage = str("preferredAudioLanguage", d.preferredAudioLanguage),
+            remindBreakEnabled = bool("remindBreakEnabled", d.remindBreakEnabled),
+            breakReminderMinutes = intVal("breakReminderMinutes", d.breakReminderMinutes).coerceIn(15, 240),
+            bedtimeReminderEnabled = bool("bedtimeReminderEnabled", d.bedtimeReminderEnabled),
+            bedtimeWindowLabel = str("bedtimeWindowLabel", d.bedtimeWindowLabel),
+            notifySubscriptions = bool("notifySubscriptions", d.notifySubscriptions),
+            notifyRecommended = bool("notifyRecommended", d.notifyRecommended),
+            notifyCommentsReplies = bool("notifyCommentsReplies", d.notifyCommentsReplies),
+            notifyLiveStreams = bool("notifyLiveStreams", d.notifyLiveStreams),
+            notifyDigestOnly = bool("notifyDigestOnly", d.notifyDigestOnly),
+            pauseWatchHistory = bool("pauseWatchHistory", d.pauseWatchHistory),
+            pauseSearchHistory = bool("pauseSearchHistory", d.pauseSearchHistory),
+            keepSubscriptionsPrivate = bool("keepSubscriptionsPrivate", d.keepSubscriptionsPrivate),
+            keepSavedPlaylistsPrivate = bool("keepSavedPlaylistsPrivate", d.keepSavedPlaylistsPrivate),
+            personalizedAdsEnabled = bool("personalizedAdsEnabled", d.personalizedAdsEnabled),
+            mobileVideoQuality = str("mobileVideoQuality", d.mobileVideoQuality),
+            wifiVideoQuality = str("wifiVideoQuality", d.wifiVideoQuality),
+            autoplayNextVideo = bool("autoplayNextVideo", d.autoplayNextVideo),
+            playbackInFeeds = str("playbackInFeeds", d.playbackInFeeds),
+            pictureInPicture = bool("pictureInPicture", d.pictureInPicture),
+            defaultPlaybackSpeed = str("defaultPlaybackSpeed", d.defaultPlaybackSpeed),
+            captionsEnabled = bool("captionsEnabled", d.captionsEnabled),
+            captionLanguage = str("captionLanguage", d.captionLanguage),
+            captionTextSize = str("captionTextSize", d.captionTextSize),
+            captionStyle = str("captionStyle", d.captionStyle),
+            dataSavingMode = bool("dataSavingMode", d.dataSavingMode),
+            reduceVideoQualityOnMobile = bool("reduceVideoQualityOnMobile", d.reduceVideoQualityOnMobile),
+            reduceDownloadQuality = bool("reduceDownloadQuality", d.reduceDownloadQuality),
+            uploadOverWifiOnly = bool("uploadOverWifiOnly", d.uploadOverWifiOnly),
+            downloadQuality = str("downloadQuality", d.downloadQuality),
+            downloadOverWifiOnly = bool("downloadOverWifiOnly", d.downloadOverWifiOnly),
+            smartDownloadsEnabled = bool("smartDownloadsEnabled", d.smartDownloadsEnabled),
+            liveChatDefaultView = str("liveChatDefaultView", d.liveChatDefaultView),
+            holdPotentiallyInappropriateChat = bool("holdPotentiallyInappropriateChat", d.holdPotentiallyInappropriateChat),
+            showLiveGiftAnimations = bool("showLiveGiftAnimations", d.showLiveGiftAnimations)
+        )
+    }
+
+    fun toCreateMap(): Map<String, Any> {
+        val base = mutableMapOf<String, Any>(
+            "userId" to userId,
+            "subscribedChannelIds" to subscribedChannelIds.take(250),
+            "likedVideoIds" to likedVideoIds.take(250),
+            "dislikedVideoIds" to dislikedVideoIds.take(250),
+            "watchLaterIds" to watchLaterIds.take(250),
+            "likedShortIds" to likedShortIds.take(250),
+            "historyVideoIds" to historyVideoIds.take(250),
+            "categoryInterests" to categoryInterests.entries
+                .mapNotNull { (k, v) ->
+                    val cleanKey = k.trim().uppercase().take(32)
+                    val cleanVal = v.coerceIn(0L, 10_000L)
+                    if (cleanKey.isNotBlank() && cleanVal > 0L) cleanKey to cleanVal else null
+                }
+                .sortedByDescending { it.second }
+                .take(20)
+                .toMap(),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (!appSettings.isNullOrEmpty()) {
+            base["appSettings"] = appSettings
+        }
+        return base
+    }
 }
+
+fun com.example.data.model.VizmoAppSettings.toFirestoreMap(): Map<String, Any> = mapOf(
+    "appearanceMode" to appearanceMode.take(40),
+    "restrictedMode" to restrictedMode,
+    "doubleTapSeekSeconds" to doubleTapSeekSeconds.coerceIn(5, 60),
+    "zoomToFillScreen" to zoomToFillScreen,
+    "supervisedExperienceEnabled" to supervisedExperienceEnabled,
+    "contentAgeFilter" to contentAgeFilter.take(40),
+    "appLanguage" to appLanguage.take(40),
+    "preferredAudioLanguage" to preferredAudioLanguage.take(40),
+    "remindBreakEnabled" to remindBreakEnabled,
+    "breakReminderMinutes" to breakReminderMinutes.coerceIn(15, 240),
+    "bedtimeReminderEnabled" to bedtimeReminderEnabled,
+    "bedtimeWindowLabel" to bedtimeWindowLabel.take(40),
+    "notifySubscriptions" to notifySubscriptions,
+    "notifyRecommended" to notifyRecommended,
+    "notifyCommentsReplies" to notifyCommentsReplies,
+    "notifyLiveStreams" to notifyLiveStreams,
+    "notifyDigestOnly" to notifyDigestOnly,
+    "pauseWatchHistory" to pauseWatchHistory,
+    "pauseSearchHistory" to pauseSearchHistory,
+    "keepSubscriptionsPrivate" to keepSubscriptionsPrivate,
+    "keepSavedPlaylistsPrivate" to keepSavedPlaylistsPrivate,
+    "personalizedAdsEnabled" to personalizedAdsEnabled,
+    "mobileVideoQuality" to mobileVideoQuality.take(40),
+    "wifiVideoQuality" to wifiVideoQuality.take(40),
+    "autoplayNextVideo" to autoplayNextVideo,
+    "playbackInFeeds" to playbackInFeeds.take(40),
+    "pictureInPicture" to pictureInPicture,
+    "defaultPlaybackSpeed" to defaultPlaybackSpeed.take(40),
+    "captionsEnabled" to captionsEnabled,
+    "captionLanguage" to captionLanguage.take(40),
+    "captionTextSize" to captionTextSize.take(40),
+    "captionStyle" to captionStyle.take(60),
+    "dataSavingMode" to dataSavingMode,
+    "reduceVideoQualityOnMobile" to reduceVideoQualityOnMobile,
+    "reduceDownloadQuality" to reduceDownloadQuality,
+    "uploadOverWifiOnly" to uploadOverWifiOnly,
+    "downloadQuality" to downloadQuality.take(40),
+    "downloadOverWifiOnly" to downloadOverWifiOnly,
+    "smartDownloadsEnabled" to smartDownloadsEnabled,
+    "liveChatDefaultView" to liveChatDefaultView.take(40),
+    "holdPotentiallyInappropriateChat" to holdPotentiallyInappropriateChat,
+    "showLiveGiftAnimations" to showLiveGiftAnimations
+)
 
 @Keep
 @IgnoreExtraProperties

@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import com.example.ui.components.SubscribeButtonStyle
+import com.example.ui.components.SubscribeControlButton
+
 import android.media.MediaCodec
 import android.view.ViewGroup
 import androidx.compose.animation.AnimatedVisibility
@@ -38,12 +41,10 @@ import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.CameraAlt
-import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -435,26 +436,6 @@ fun ShortsScreen(
                         tint = Color.White,
                         onClick = { onShareShort(item) }
                     )
-                    val isOwnShort = item.isUserUploaded && currentUserId.isNotBlank() &&
-                        (item.ownerUid == currentUserId || item.creator.id == currentUserId)
-                    if (isOwnShort && onBoostShortClick != null) {
-                        ShortRailAction(
-                            icon = Icons.Filled.RocketLaunch,
-                            label = if (item.isActivelyBoosted()) "Boosted" else "Boost",
-                            tint = VizmoOrange,
-                            onClick = { onBoostShortClick(item) },
-                            modifier = Modifier.testTag("short_boost_${item.id}")
-                        )
-                    }
-                    if (isOwnShort && onDeleteShortClick != null) {
-                        ShortRailAction(
-                            icon = Icons.Outlined.DeleteOutline,
-                            label = "Delete",
-                            tint = Color(0xFFFF6B6B),
-                            onClick = { onDeleteShortClick(item) },
-                            modifier = Modifier.testTag("short_delete_${item.id}")
-                        )
-                    }
 
                     Box(
                         modifier = Modifier
@@ -701,43 +682,15 @@ fun ShortsScreen(
                                 softWrap = false
                             )
                         }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(if (isSubscribed) Color.Black.copy(alpha = 0.62f) else VizmoOrange)
-                                .then(
-                                    if (isSubscribed) {
-                                        Modifier.border(1.dp, Color.White.copy(alpha = 0.38f), RoundedCornerShape(18.dp))
-                                    } else Modifier
-                                )
-                                .clickable { onToggleSubscribe(item.creator.id) }
-                                .padding(horizontal = 12.dp, vertical = 7.dp)
-                                .testTag("short_subscribe_${item.id}"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = if (isSubscribed) "Subscribed" else "Subscribe",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Clip
+                        if (item.creator.id != currentUserId) {
+                            SubscribeControlButton(
+                                isSubscribed = isSubscribed,
+                                channelName = item.creator.name,
+                                onToggleSubscribe = { onToggleSubscribe(item.creator.id) },
+                                style = SubscribeButtonStyle.SHORTS_OVERLAY,
+                                testTagPrefix = "short_subscribe_${item.id}"
                             )
                         }
-                    }
-
-                    if (com.example.data.MonetizationEngine.isVideoMonetizationOn(
-                            creator = item.creator,
-                            formatType = com.example.data.model.VideoFormatType.SHORTS
-                        )
-                    ) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        com.example.ui.components.MonetizationOnBadge(
-                            tagId = "short_${item.id}",
-                            compact = true
-                        )
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))

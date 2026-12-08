@@ -23,13 +23,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonChecked
-import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -68,15 +66,12 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.R
-import com.example.data.DistributionTier
-import com.example.data.MonetizationEngine
-import com.example.data.RevenueBeneficiary
-import com.example.data.VideoRankingEngine
 import com.example.data.model.VideoItem
 import com.example.ui.theme.VizmoBadgeDark
-import com.example.ui.theme.VizmoChipSurface
+import com.example.ui.theme.VizmoDivider
 import com.example.ui.theme.VizmoLiveRed
 import com.example.ui.theme.VizmoOrange
+import com.example.ui.theme.VizmoSurfaceElevated
 import com.example.ui.theme.VizmoTextPrimary
 import com.example.ui.theme.VizmoTextSecondary
 
@@ -84,7 +79,7 @@ import com.example.ui.theme.VizmoTextSecondary
 fun VideoCard(
     video: VideoItem,
     isInlinePlaying: Boolean = false,
-    onInlinePlayClick: () -> Unit = {},
+    onInlinePlayClick: (() -> Unit)? = null,
     onVideoClick: () -> Unit,
     onChannelClick: () -> Unit,
     onOptionsClick: () -> Unit,
@@ -92,17 +87,41 @@ fun VideoCard(
     onBoostClick: (() -> Unit)? = null,
     onCardShown: () -> Unit = {},
     isGridCard: Boolean = false,
+    isUpNextCard: Boolean = false,
+    isTvLargeCard: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     LaunchedEffect(video.id) {
         onCardShown()
     }
 
+    val cardShape = RoundedCornerShape(if (isTvLargeCard) 16.dp else if (isGridCard) 12.dp else 8.dp)
+
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .then(
+                if (isTvLargeCard) {
+                    Modifier
+                        .clip(cardShape)
+                        .background(VizmoSurfaceElevated)
+                        .border(1.dp, VizmoDivider, cardShape)
+                } else {
+                    Modifier.clip(cardShape)
+                }
+            )
+            .vizmoFocusHighlight(
+                shape = cardShape,
+                isTvMode = isTvLargeCard,
+                onActivate = onVideoClick
+            )
             .clickable(onClick = onVideoClick)
-            .padding(bottom = 18.dp)
+            .padding(
+                start = if (isTvLargeCard) 10.dp else 0.dp,
+                end = if (isTvLargeCard) 10.dp else 0.dp,
+                top = if (isTvLargeCard) 10.dp else 0.dp,
+                bottom = if (isTvLargeCard) 14.dp else 18.dp
+            )
             .testTag("video_card_${video.id}")
     ) {
         // 16:9 Embedded YouTube IFrame Player (with zero native YT chrome + tap shield + ExoPlayer safety fallback)
@@ -110,7 +129,13 @@ fun VideoCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
-                .then(if (isGridCard) Modifier.clip(RoundedCornerShape(12.dp)) else Modifier)
+                .then(
+                    when {
+                        isTvLargeCard -> Modifier.clip(RoundedCornerShape(12.dp))
+                        isGridCard -> Modifier.clip(RoundedCornerShape(12.dp))
+                        else -> Modifier
+                    }
+                )
                 .background(Color.Black)
         ) {
             if (isInlinePlaying && !video.youtubeVideoId.isNullOrBlank()) {
@@ -232,7 +257,7 @@ fun VideoCard(
                     modifier = Modifier.matchParentSize()
                 )
 
-                // Center interactive Inline-Play button for embedded streaming cards
+                // Center interactive play button (inline play on feeds, direct watch-switch on Up Next cards)
                 if (!video.youtubeVideoId.isNullOrBlank()) {
                     Box(
                         modifier = Modifier
@@ -241,13 +266,19 @@ fun VideoCard(
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.62f))
                             .border(1.5.dp, VizmoOrange.copy(alpha = 0.9f), CircleShape)
-                            .clickable(onClick = onInlinePlayClick)
+                            .clickable(onClick = {
+                                if (isUpNextCard || onInlinePlayClick == null) {
+                                    onVideoClick()
+                                } else {
+                                    onInlinePlayClick()
+                                }
+                            })
                             .testTag("inline_play_${video.id}"),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Filled.PlayArrow,
-                            contentDescription = "Play embedded stream",
+                            contentDescription = if (isUpNextCard) "Play ${video.title}" else "Play embedded stream",
                             tint = Color.White,
                             modifier = Modifier.size(30.dp)
                         )
@@ -289,55 +320,6 @@ fun VideoCard(
                                         color = VizmoOrange
                                     )
                                 )
-                            }
-                        }
-                    }
-                }
-
-                // Top-right Boost + pencil thumbnail edit controls for creator's own uploaded video
-                if (onEditThumbnailClick != null || onBoostClick != null) {
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        if (onBoostClick != null) {
-                            Box(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("boost_video_button_${video.id}"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                BoostActionPill(
-                                    onClick = onBoostClick,
-                                    isCurrentlyBoosted = video.isActivelyBoosted()
-                                )
-                            }
-                        }
-                        if (onEditThumbnailClick != null) {
-                            IconButton(
-                                onClick = onEditThumbnailClick,
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("edit_video_thumbnail_${video.id}")
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.Black.copy(alpha = 0.72f))
-                                        .border(1.dp, VizmoOrange.copy(alpha = 0.85f), CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Edit,
-                                        contentDescription = "Edit thumbnail for ${video.title}",
-                                        tint = VizmoOrange,
-                                        modifier = Modifier.size(17.dp)
-                                    )
-                                }
                             }
                         }
                     }
@@ -408,9 +390,9 @@ fun VideoCard(
                 modifier = Modifier
                     .padding(top = 2.dp)
                     .clip(CircleShape)
-                    .clickable(onClick = onChannelClick)
+                    .then(if (isUpNextCard) Modifier else Modifier.clickable(onClick = onChannelClick))
             ) {
-                ChannelAvatar(channel = video.channel, size = 38.dp)
+                ChannelAvatar(channel = video.channel, size = if (isTvLargeCard) 44.dp else 38.dp)
             }
 
             Spacer(modifier = Modifier.width(12.dp))
@@ -422,8 +404,9 @@ fun VideoCard(
                     text = video.title,
                     style = MaterialTheme.typography.titleMedium.copy(
                         color = VizmoTextPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                        lineHeight = 20.sp
+                        fontSize = if (isTvLargeCard) 17.sp else 15.sp,
+                        fontWeight = if (isTvLargeCard) FontWeight.Bold else FontWeight.SemiBold,
+                        lineHeight = if (isTvLargeCard) 23.sp else 20.sp
                     ),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
@@ -431,13 +414,13 @@ fun VideoCard(
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable(onClick = onChannelClick)
+                    modifier = if (isUpNextCard) Modifier else Modifier.clickable(onClick = onChannelClick)
                 ) {
                     Text(
                         text = video.channel.name,
                         style = MaterialTheme.typography.bodySmall.copy(
                             color = VizmoTextSecondary,
-                            fontSize = 12.5.sp
+                            fontSize = if (isTvLargeCard) 13.5.sp else 12.5.sp
                         ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -448,14 +431,14 @@ fun VideoCard(
                             imageVector = Icons.Filled.CheckCircle,
                             contentDescription = "Verified channel",
                             tint = VizmoTextSecondary,
-                            modifier = Modifier.size(12.dp)
+                            modifier = Modifier.size(if (isTvLargeCard) 14.dp else 12.dp)
                         )
                     }
                     Text(
                         text = " · ${video.viewsCountLabel} · ${video.timeAgoLabel}",
                         style = MaterialTheme.typography.bodySmall.copy(
                             color = VizmoTextSecondary,
-                            fontSize = 12.5.sp
+                            fontSize = if (isTvLargeCard) 13.5.sp else 12.5.sp
                         ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -472,96 +455,6 @@ fun VideoCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-                val isMonetizationOn = MonetizationEngine.isVideoMonetizationOn(
-                    creator = video.channel,
-                    formatType = video.formatType
-                )
-                val beneficiary = MonetizationEngine.evaluateRevenueBeneficiary(
-                    creator = video.channel,
-                    formatType = video.formatType,
-                    viewCount = video.viewCount
-                )
-                if (isMonetizationOn) {
-                    Spacer(modifier = Modifier.height(5.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        MonetizationOnBadge(
-                            tagId = video.id,
-                            compact = true
-                        )
-                        Text(
-                            text = if (video.formatType == com.example.data.model.VideoFormatType.SHORTS) {
-                                "70/30 Split"
-                            } else {
-                                "65/35 Split"
-                            },
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                color = VizmoTextSecondary,
-                                fontSize = 10.sp
-                            )
-                        )
-                    }
-                } else if (beneficiary == RevenueBeneficiary.PLATFORM_ADMOB) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "AdMob Active · ${video.viewCount} views (Platform Revenue)",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            color = VizmoOrange,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    )
-                }
-                if (video.distributionTier != DistributionTier.STANDARD_FEED) {
-                    Spacer(modifier = Modifier.height(5.dp))
-                    val pillText = when (video.distributionTier) {
-                        DistributionTier.TRENDING_VIRAL ->
-                            "TRENDING · ${video.retentionPercent}% retention · ${video.ctrPercent}% CTR"
-                        DistributionTier.ALGORITHMIC_BOOST ->
-                            "BOOSTED · Score ${video.rankingScore.toInt()} · ${video.retentionPercent}% retention"
-                        DistributionTier.INITIAL_TESTING_POOL ->
-                            "TESTING FEED · Sample audience ${video.impressionsCount}/${VideoRankingEngine.INITIAL_TEST_IMPRESSION_BUDGET}"
-                        DistributionTier.STANDARD_FEED -> ""
-                    }
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(
-                                if (video.distributionTier == DistributionTier.INITIAL_TESTING_POOL) {
-                                    VizmoChipSurface
-                                } else {
-                                    VizmoOrange.copy(alpha = 0.14f)
-                                }
-                            )
-                            .padding(horizontal = 7.dp, vertical = 3.dp)
-                            .testTag("ranking_tier_badge_${video.id}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.TrendingUp,
-                            contentDescription = null,
-                            tint = VizmoOrange,
-                            modifier = Modifier.size(12.dp)
-                        )
-                        Text(
-                            text = pillText,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                color = if (video.distributionTier == DistributionTier.INITIAL_TESTING_POOL) {
-                                    VizmoTextPrimary
-                                } else {
-                                    VizmoOrange
-                                },
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
                 }
             }
 

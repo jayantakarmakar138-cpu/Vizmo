@@ -152,6 +152,10 @@ service cloud.firestore {
       return interests is map && interests.size() <= 20;
     }
 
+    function isValidAppSettingsMap(settings) {
+      return settings is map && settings.size() <= 50;
+    }
+
     function isValidUserLibraryState(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              isValidBoundedStringList(data.subscribedChannelIds, 250) &&
@@ -160,7 +164,8 @@ service cloud.firestore {
              isValidBoundedStringList(data.watchLaterIds, 250) &&
              isValidBoundedStringList(data.likedShortIds, 250) &&
              isValidBoundedStringList(data.historyVideoIds, 250) &&
-             (!('categoryInterests' in data) || isValidCategoryInterestsMap(data.categoryInterests));
+             (!('categoryInterests' in data) || isValidCategoryInterestsMap(data.categoryInterests)) &&
+             (!('appSettings' in data) || isValidAppSettingsMap(data.appSettings));
     }
 
     function isValidPayoutSettings(data) {
@@ -929,6 +934,26 @@ service cloud.firestore {
                        incoming().userId == request.auth.uid &&
                        (!('monetizationSetupStatus' in incoming()) || incoming().monetizationSetupStatus == 'NOT_SUBMITTED') &&
                        (!('payoutStatus' in incoming()) || incoming().payoutStatus == 'unverified') &&
+                       (
+                         isMasterAdmin() || (
+                           incoming().subscriberCount == 0 &&
+                           incoming().get('subscribersCount', 0) == 0 &&
+                           incoming().totalViews == 0 &&
+                           incoming().shortsViews == 0 &&
+                           incoming().watchHours == 0 &&
+                           incoming().shortsMonetized == false &&
+                           incoming().longFormatMonetized == false &&
+                           incoming().get('monetizationSetupCompleted', false) == false &&
+                           incoming().get('creatorWallet', 0) == 0 &&
+                           incoming().get('creatorBalanceUsd', 0) == 0 &&
+                           incoming().get('adRevenueBalance', 0) == 0 &&
+                           incoming().get('fanFundingBalance', 0) == 0 &&
+                           incoming().get('fanFundingBalanceUsd', 0) == 0 &&
+                           incoming().get('lifetimeCreatorEarningsUsd', 0) == 0 &&
+                           incoming().get('totalPaidOutUsd', 0) == 0 &&
+                           incoming().get('totalPaidOutInr', 0) == 0
+                         )
+                       ) &&
                        incoming().keys().hasAll([
                          'userId', 'displayName', 'handle', 'avatarInitials', 'avatarColorHex',
                          'subscriberCount', 'totalViews', 'shortsViews', 'watchHours',
@@ -964,89 +989,50 @@ service cloud.firestore {
                (cur.get('accountSuspended', false) == false || next.get('accountSuspended', false) == true) &&
                (
                  !('monetizationSetupStatus' in next) ||
-                 next.monetizationSetupStatus == 'NOT_SUBMITTED' ||
-                 next.monetizationSetupStatus == 'PENDING' ||
+                 (cur.get('monetizationSetupStatus', 'NOT_SUBMITTED') != 'APPROVED' && next.monetizationSetupStatus in ['NOT_SUBMITTED', 'PENDING']) ||
                  (('monetizationSetupStatus' in cur) && next.monetizationSetupStatus == cur.monetizationSetupStatus)
                ) &&
                (
                  !('payoutStatus' in next) ||
-                 next.payoutStatus == 'unverified' ||
-                 next.payoutStatus == 'pending' ||
+                 (cur.get('payoutStatus', 'unverified') != 'verified' && next.payoutStatus in ['unverified', 'pending']) ||
                  (('payoutStatus' in cur) && next.payoutStatus == cur.payoutStatus)
                ) &&
                affected.hasOnly([
                  'uid', 'displayName', 'name', 'handle', 'email', 'avatar',
                  'avatarInitials', 'avatarColorHex',
                  'bio', 'avatarPhotoUri', 'coverPhotoUri',
-                 'subscriberCount', 'subscribersCount', 'totalViews', 'shortsViews', 'watchHours',
-                 'shortsMonetized', 'longFormatMonetized', 'publicCreator',
-                 'monetizationSetupCompleted', 'monetizationSetupStatus', 'monetizationStatus', 'payoutStatus',
+                 'publicCreator',
+                 'monetizationSetupCompleted', 'monetizationSetupStatus', 'payoutStatus',
                  'streetAddress', 'cityDistrict', 'state', 'pinCode', 'contactPhone', 'fullAddress',
-                 'creatorWallet', 'creatorBalanceUsd', 'adRevenueBalance', 'fanFundingBalance', 'fanFundingBalanceUsd',
-                 'lifetimeCreatorEarningsUsd', 'totalPaidOutUsd', 'totalPaidOutInr',
-                 'adSenseProfileStatus', 'payoutThresholdUsd',
-                 'strikeCount', 'monetizationEnabled', 'accountSuspended', 'suspensionReason', 'lastStrikeReason',
+                 'strikeCount', 'accountSuspended', 'suspensionReason', 'lastStrikeReason',
                  'updatedAt'
                ]);
       }
 
-      function canNonOwnerFanCredit(affected, cur, next) {
-        let cwNext = next.get('creatorWallet', 0.0);
-        let cwCur = cur.get('creatorWallet', 0.0);
-        let cbNext = next.get('creatorBalanceUsd', 0.0);
-        let cbCur = cur.get('creatorBalanceUsd', 0.0);
-        let ffNext = next.get('fanFundingBalance', 0.0);
-        let ffCur = cur.get('fanFundingBalance', 0.0);
-        let ffUsdNext = next.get('fanFundingBalanceUsd', 0.0);
-        let ffUsdCur = cur.get('fanFundingBalanceUsd', 0.0);
-        let lifeNext = next.get('lifetimeCreatorEarningsUsd', 0.0);
-        let lifeCur = cur.get('lifetimeCreatorEarningsUsd', 0.0);
-        return affected.hasOnly([
-          'creatorWallet', 'creatorBalanceUsd', 'fanFundingBalance', 'fanFundingBalanceUsd',
-          'lifetimeCreatorEarningsUsd', 'updatedAt'
-        ]) &&
-        cwNext >= cwCur && cwNext <= cwCur + 36.0 &&
-        cbNext >= cbCur && cbNext <= cbCur + 36.0 &&
-        ffNext >= ffCur && ffNext <= ffCur + 3050.0 &&
-        ffUsdNext >= ffUsdCur && ffUsdNext <= ffUsdCur + 36.0 &&
-        lifeNext >= lifeCur && lifeNext <= lifeCur + 36.0;
-      }
-
       function canNonOwnerSubUpdate(affected, cur, next) {
         return cur.publicCreator == true &&
-               affected.hasOnly(['subscriberCount', 'subscribersCount', 'shortsMonetized', 'longFormatMonetized', 'updatedAt']) &&
+               affected.hasOnly(['subscriberCount', 'subscribersCount', 'updatedAt']) &&
                next.subscriberCount is int && next.subscriberCount >= 0 &&
                (next.subscriberCount == cur.subscriberCount + 1 || next.subscriberCount == cur.subscriberCount - 1) &&
-               (!('subscribersCount' in next) || next.subscribersCount == next.subscriberCount) &&
-               next.shortsMonetized is bool && next.longFormatMonetized is bool &&
-               (!next.shortsMonetized || (next.subscriberCount >= 500 && (next.totalViews >= 100000 || next.shortsViews >= 100000))) &&
-               (!next.longFormatMonetized || (next.subscriberCount >= 1000 && next.watchHours >= 2000));
+               (!('subscribersCount' in next) || next.subscribersCount == next.subscriberCount);
       }
 
       function canNonOwnerViewUpdate(affected, cur, next) {
-        let cbNext = next.get('creatorBalanceUsd', 0.0);
-        let cbCur = cur.get('creatorBalanceUsd', 0.0);
-        let adNext = next.get('adRevenueBalance', 0.0);
-        let adCur = cur.get('adRevenueBalance', 0.0);
-        let lifeNext = next.get('lifetimeCreatorEarningsUsd', 0.0);
-        let lifeCur = cur.get('lifetimeCreatorEarningsUsd', 0.0);
         return cur.publicCreator == true &&
                affected.hasOnly([
-                 'totalViews', 'shortsViews', 'watchHours',
-                 'shortsMonetized', 'longFormatMonetized',
-                 'creatorBalanceUsd', 'adRevenueBalance', 'lifetimeCreatorEarningsUsd',
-                 'adSenseProfileStatus', 'payoutThresholdUsd', 'updatedAt'
+                 'totalViews', 'shortsViews', 'watchHours', 'updatedAt'
                ]) &&
                next.totalViews is int && next.totalViews >= cur.totalViews && next.totalViews <= cur.totalViews + 1 &&
                next.shortsViews is int && next.shortsViews >= cur.shortsViews && next.shortsViews <= cur.shortsViews + 1 &&
-               isNonNegNumber(next.watchHours) && next.watchHours >= cur.watchHours && next.watchHours <= cur.watchHours + 1.0 &&
-               cbNext >= cbCur && cbNext <= cbCur + 0.10 &&
-               adNext >= adCur && adNext <= adCur + 0.10 &&
-               lifeNext >= lifeCur && lifeNext <= lifeCur + 0.10 &&
-               next.shortsMonetized is bool && next.longFormatMonetized is bool &&
-               (!next.shortsMonetized || (next.subscriberCount >= 500 && (next.totalViews >= 100000 || next.shortsViews >= 100000))) &&
-               (!next.longFormatMonetized || (next.subscriberCount >= 1000 && next.watchHours >= 2000));
+               isNonNegNumber(next.watchHours) && next.watchHours >= cur.watchHours && next.watchHours <= cur.watchHours + 1.0;
       }
+
+      allow update: if isMasterAdmin() &&
+                       isValidId(userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidUserCreator(incoming());
 
       allow update: if isSignedIn() &&
                        isOwner(userId) &&
@@ -1064,7 +1050,6 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        isValidTimestamp(incoming().updatedAt) &&
                        (
-                         canNonOwnerFanCredit(request.resource.data.diff(resource.data).affectedKeys(), resource.data, request.resource.data) ||
                          canNonOwnerSubUpdate(request.resource.data.diff(resource.data).affectedKeys(), resource.data, request.resource.data) ||
                          canNonOwnerViewUpdate(request.resource.data.diff(resource.data).affectedKeys(), resource.data, request.resource.data)
                        );
@@ -1110,6 +1095,7 @@ service cloud.firestore {
                            isMasterAdmin() ||
                            (
                              isOwner(userId) &&
+                             existing().kycStatus != 'APPROVED' &&
                              incoming().kycStatus == 'PENDING' &&
                              incoming().diff(existing()).affectedKeys().hasOnly([
                                'accountHolderName', 'bankName', 'accountNumber', 'ifscCode', 'panNumber',
@@ -1140,7 +1126,7 @@ service cloud.firestore {
                          incoming().keys().hasOnly([
                            'userId', 'subscribedChannelIds', 'likedVideoIds',
                            'dislikedVideoIds', 'watchLaterIds', 'likedShortIds',
-                           'historyVideoIds', 'categoryInterests', 'createdAt', 'updatedAt'
+                           'historyVideoIds', 'categoryInterests', 'appSettings', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidTimestamp(incoming().createdAt) &&
                          isValidTimestamp(incoming().updatedAt) &&
@@ -1157,7 +1143,7 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'subscribedChannelIds', 'likedVideoIds', 'dislikedVideoIds',
                            'watchLaterIds', 'likedShortIds', 'historyVideoIds',
-                           'categoryInterests', 'updatedAt'
+                           'categoryInterests', 'appSettings', 'updatedAt'
                          ]);
 
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(docId) && (isOwner(userId) || isMasterAdmin());
@@ -1167,10 +1153,9 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(userId) && isValidId(payoutId) && (isOwner(userId) || isMasterAdmin());
         allow list: if isSignedIn() && (isOwner(userId) || isMasterAdmin());
 
-        allow create: if isSignedIn() &&
+        allow create: if isMasterAdmin() &&
                          isValidId(userId) &&
                          isValidId(payoutId) &&
-                         (isOwner(userId) || isMasterAdmin()) &&
                          incoming().userId == userId &&
                          incoming().payoutId == payoutId &&
                          incoming().keys().hasAll([
@@ -1185,7 +1170,7 @@ service cloud.firestore {
                          isValidTimestamp(incoming().updatedAt) &&
                          isValidCreatorPayout(incoming());
 
-        allow update, delete: if false;
+        allow update, delete: if isMasterAdmin();
       }
 
       match /devices/{deviceId} {
@@ -1436,6 +1421,17 @@ service cloud.firestore {
                        incoming().creatorId == creatorId &&
                        incoming().userId == request.auth.uid &&
                        (!('monetizationSetupStatus' in incoming()) || incoming().monetizationSetupStatus == 'NOT_SUBMITTED') &&
+                       (
+                         isMasterAdmin() || (
+                           incoming().subscriberCount == 0 &&
+                           incoming().totalViews == 0 &&
+                           incoming().shortsViews == 0 &&
+                           incoming().watchHours == 0 &&
+                           incoming().shortsMonetized == false &&
+                           incoming().longFormatMonetized == false &&
+                           incoming().get('monetizationSetupCompleted', false) == false
+                         )
+                       ) &&
                        incoming().keys().hasAll([
                          'creatorId', 'userId', 'displayName', 'handle', 'avatarInitials', 'avatarColorHex',
                          'subscriberCount', 'totalViews', 'shortsViews', 'watchHours',
@@ -1470,18 +1466,16 @@ service cloud.firestore {
                            (existing().get('accountSuspended', false) == false || incoming().get('accountSuspended', false) == true) &&
                            (
                              !('monetizationSetupStatus' in incoming()) ||
-                             incoming().monetizationSetupStatus == 'NOT_SUBMITTED' ||
-                             incoming().monetizationSetupStatus == 'PENDING' ||
+                             (existing().get('monetizationSetupStatus', 'NOT_SUBMITTED') != 'APPROVED' && incoming().monetizationSetupStatus in ['NOT_SUBMITTED', 'PENDING']) ||
                              (('monetizationSetupStatus' in existing()) && incoming().monetizationSetupStatus == existing().monetizationSetupStatus)
                            ) &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'displayName', 'handle', 'avatarInitials', 'avatarColorHex',
                              'bio', 'avatarPhotoUri', 'coverPhotoUri',
-                             'subscriberCount', 'totalViews', 'shortsViews', 'watchHours',
-                             'shortsMonetized', 'longFormatMonetized', 'publicCreator',
+                             'publicCreator',
                              'monetizationSetupCompleted', 'monetizationSetupStatus',
                              'streetAddress', 'cityDistrict', 'state', 'pinCode', 'contactPhone', 'fullAddress',
-                             'strikeCount', 'monetizationEnabled', 'accountSuspended', 'suspensionReason', 'lastStrikeReason',
+                             'strikeCount', 'accountSuspended', 'suspensionReason', 'lastStrikeReason',
                              'updatedAt'
                            ])
                          ) ||
@@ -1489,7 +1483,7 @@ service cloud.firestore {
                            !isOwner(creatorId) &&
                            existing().publicCreator == true &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
-                             'subscriberCount', 'shortsMonetized', 'longFormatMonetized', 'updatedAt'
+                             'subscriberCount', 'updatedAt'
                            ]) &&
                            (
                              incoming().subscriberCount == existing().subscriberCount + 1 ||
@@ -1500,8 +1494,7 @@ service cloud.firestore {
                            !isOwner(creatorId) &&
                            existing().publicCreator == true &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
-                             'totalViews', 'shortsViews', 'watchHours',
-                             'shortsMonetized', 'longFormatMonetized', 'updatedAt'
+                             'totalViews', 'shortsViews', 'watchHours', 'updatedAt'
                            ]) &&
                            incoming().totalViews >= existing().totalViews &&
                            incoming().totalViews <= existing().totalViews + 1 &&
@@ -1554,10 +1547,29 @@ service cloud.firestore {
 
       allow create: if isSignedIn() &&
                        isValidId(creatorId) &&
-                       (isOwner(creatorId) || isMasterAdmin()) &&
                        incoming().creatorId == creatorId &&
                        incoming().userId == creatorId &&
-                       (isMasterAdmin() || !('payoutStatus' in incoming()) || incoming().payoutStatus in ['unverified', 'pending']) &&
+                       (
+                         isMasterAdmin() || (
+                           isOwner(creatorId) &&
+                           incoming().balanceUsd == 0 &&
+                           incoming().lifetimeEarningsUsd == 0 &&
+                           incoming().shortsEarningsUsd == 0 &&
+                           incoming().longFormatEarningsUsd == 0 &&
+                           incoming().totalPaidOutUsd == 0 &&
+                           incoming().get('creatorWallet', 0) == 0 &&
+                           incoming().get('adRevenueBalance', 0) == 0 &&
+                           incoming().get('fanFundingBalance', 0) == 0 &&
+                           incoming().get('fanFundingBalanceUsd', 0) == 0 &&
+                           incoming().get('liveCheerEarningsUsd', 0) == 0 &&
+                           incoming().get('membershipEarningsUsd', 0) == 0 &&
+                           incoming().get('totalPaidOutInr', 0) == 0 &&
+                           incoming().shortsMonetized == false &&
+                           incoming().longFormatMonetized == false &&
+                           incoming().get('readyForPayout', false) == false &&
+                           (!('payoutStatus' in incoming()) || incoming().payoutStatus == 'unverified')
+                         )
+                       ) &&
                        incoming().keys().hasAll([
                          'creatorId', 'userId', 'balanceUsd', 'lifetimeEarningsUsd',
                          'shortsEarningsUsd', 'longFormatEarningsUsd', 'totalPaidOutUsd',
@@ -1577,75 +1589,13 @@ service cloud.firestore {
                        isValidTimestamp(incoming().updatedAt) &&
                        isValidCreatorEarnings(incoming());
 
-      allow update: if isSignedIn() &&
+      allow update: if isMasterAdmin() &&
                        isValidId(creatorId) &&
                        isValidCreatorEarnings(incoming()) &&
                        incoming().creatorId == existing().creatorId &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       isValidTimestamp(incoming().updatedAt) &&
-                       (
-                         (
-                           isOwner(creatorId) &&
-                           (
-                             !('payoutStatus' in incoming()) ||
-                             incoming().payoutStatus in ['unverified', 'pending'] ||
-                             (('payoutStatus' in existing()) && incoming().payoutStatus == existing().payoutStatus)
-                           ) &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'creatorWallet', 'balanceUsd', 'adRevenueBalance', 'fanFundingBalance', 'fanFundingBalanceUsd',
-                             'lifetimeEarningsUsd', 'shortsEarningsUsd', 'longFormatEarningsUsd',
-                             'liveCheerEarningsUsd', 'membershipEarningsUsd',
-                             'totalPaidOutUsd', 'totalPaidOutInr', 'payoutThresholdUsd', 'fanFundingThresholdInr',
-                             'shortsMonetized', 'longFormatMonetized', 'monetizationSetupStatus', 'payoutStatus',
-                             'readyForPayout', 'shortsSplitPercent', 'longSplitPercent',
-                             'adSenseProfileStatus', 'updatedAt'
-                           ])
-                         ) ||
-                         isMasterAdmin() ||
-                         (
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'creatorWallet', 'balanceUsd', 'adRevenueBalance', 'fanFundingBalance', 'fanFundingBalanceUsd',
-                             'lifetimeEarningsUsd', 'shortsEarningsUsd', 'longFormatEarningsUsd',
-                             'liveCheerEarningsUsd', 'membershipEarningsUsd',
-                             'shortsMonetized', 'longFormatMonetized',
-                             'readyForPayout', 'shortsSplitPercent', 'longSplitPercent',
-                             'adSenseProfileStatus', 'payoutThresholdUsd', 'updatedAt'
-                           ]) &&
-                           incoming().balanceUsd >= existing().balanceUsd &&
-                           incoming().balanceUsd <= existing().balanceUsd + 36.0 &&
-                           incoming().lifetimeEarningsUsd >= existing().lifetimeEarningsUsd &&
-                           incoming().lifetimeEarningsUsd <= existing().lifetimeEarningsUsd + 36.0 &&
-                           (!('creatorWallet' in incoming()) || (
-                             incoming().creatorWallet >= existing().get('creatorWallet', 0.0) &&
-                             incoming().creatorWallet <= existing().get('creatorWallet', 0.0) + 36.0
-                           )) &&
-                           (!('adRevenueBalance' in incoming()) || (
-                             incoming().adRevenueBalance >= existing().get('adRevenueBalance', 0.0) &&
-                             incoming().adRevenueBalance <= existing().get('adRevenueBalance', 0.0) + 0.10
-                           )) &&
-                           (!('fanFundingBalance' in incoming()) || (
-                             incoming().fanFundingBalance >= existing().get('fanFundingBalance', 0.0) &&
-                             incoming().fanFundingBalance <= existing().get('fanFundingBalance', 0.0) + 3050.0
-                           )) &&
-                           (!('fanFundingBalanceUsd' in incoming()) || (
-                             incoming().fanFundingBalanceUsd >= existing().get('fanFundingBalanceUsd', 0.0) &&
-                             incoming().fanFundingBalanceUsd <= existing().get('fanFundingBalanceUsd', 0.0) + 36.0
-                           )) &&
-                           (!('liveCheerEarningsUsd' in incoming()) || (
-                             incoming().liveCheerEarningsUsd >= existing().get('liveCheerEarningsUsd', 0.0) &&
-                             incoming().liveCheerEarningsUsd <= existing().get('liveCheerEarningsUsd', 0.0) + 36.0
-                           )) &&
-                           (!('membershipEarningsUsd' in incoming()) || (
-                             incoming().membershipEarningsUsd >= existing().get('membershipEarningsUsd', 0.0) &&
-                             incoming().membershipEarningsUsd <= existing().get('membershipEarningsUsd', 0.0) + 36.0
-                           )) &&
-                           incoming().shortsEarningsUsd >= existing().shortsEarningsUsd &&
-                           incoming().shortsEarningsUsd <= existing().shortsEarningsUsd + 0.10 &&
-                           incoming().longFormatEarningsUsd >= existing().longFormatEarningsUsd &&
-                           incoming().longFormatEarningsUsd <= existing().longFormatEarningsUsd + 0.10
-                         )
-                       );
+                       isValidTimestamp(incoming().updatedAt);
 
       allow delete: if false;
     }
@@ -1658,12 +1608,9 @@ service cloud.firestore {
         isMasterAdmin() || existing().userId == request.auth.uid || existing().get('uid', '') == request.auth.uid
       );
 
-      allow create: if isSignedIn() &&
+      allow create: if isMasterAdmin() &&
                        isValidId(requestId) &&
                        incoming().requestId == requestId &&
-                       incoming().userId == request.auth.uid &&
-                       incoming().creatorId == request.auth.uid &&
-                       incoming().status in ['pending', 'PENDING', 'AUTO_COMPLETED'] &&
                        incoming().keys().hasAll([
                          'requestId', 'userId', 'creatorId', 'amountUsd', 'paymentMethod',
                          'linkedEmail', 'status', 'createdAt', 'updatedAt'
@@ -1700,13 +1647,9 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(transactionId) && (isMasterAdmin() || existing().userId == request.auth.uid);
       allow list: if isSignedIn() && (isMasterAdmin() || existing().userId == request.auth.uid);
 
-      allow create: if isSignedIn() &&
+      allow create: if isMasterAdmin() &&
                        isValidId(transactionId) &&
                        incoming().transactionId == transactionId &&
-                       (
-                         isMasterAdmin() ||
-                         (incoming().userId == request.auth.uid && incoming().creatorId == request.auth.uid)
-                       ) &&
                        incoming().keys().hasAll([
                          'transactionId', 'requestId', 'userId', 'creatorId', 'amountUsd',
                          'paymentMethod', 'linkedEmail', 'status', 'createdAt', 'updatedAt'
@@ -1758,6 +1701,13 @@ service cloud.firestore {
                          'isLiveReplay', 'liveEndedAt', 'expiresAt', 'liveReplayExpired', 'storagePath',
                          'createdAt', 'updatedAt'
                        ]) &&
+                       (
+                         isMasterAdmin() || (
+                           incoming().viewCount == 0 &&
+                           incoming().watchSeconds == 0 &&
+                           incoming().baseLikesCount == 0
+                         )
+                       ) &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTimestamp(incoming().updatedAt) &&
                        isValidVideo(incoming());
@@ -1775,7 +1725,8 @@ service cloud.firestore {
                                !incoming().diff(existing()).affectedKeys().hasAny([
                                  'userId', 'creatorId', 'createdAt', 'isBoosted',
                                  'boostExpiresAt', 'boostPackageId', 'boostPaymentId',
-                                 'youtubeVideoId', 'originalUpload'
+                                 'youtubeVideoId', 'originalUpload',
+                                 'viewCount', 'watchSeconds', 'baseLikesCount'
                                ])
                              ) ||
                              isMasterAdmin()
@@ -1842,6 +1793,13 @@ service cloud.firestore {
                          'isLiveReplay', 'liveEndedAt', 'expiresAt', 'liveReplayExpired', 'storagePath',
                          'createdAt', 'updatedAt'
                        ]) &&
+                       (
+                         isMasterAdmin() || (
+                           incoming().viewCount == 0 &&
+                           incoming().watchSeconds == 0 &&
+                           incoming().baseLikesCount == 0
+                         )
+                       ) &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTimestamp(incoming().updatedAt) &&
                        isValidVideo(incoming());
@@ -1859,7 +1817,8 @@ service cloud.firestore {
                                !incoming().diff(existing()).affectedKeys().hasAny([
                                  'userId', 'creatorId', 'createdAt', 'isBoosted',
                                  'boostExpiresAt', 'boostPackageId', 'boostPaymentId',
-                                 'youtubeVideoId', 'originalUpload'
+                                 'youtubeVideoId', 'originalUpload',
+                                 'viewCount', 'watchSeconds', 'baseLikesCount'
                                ])
                              ) ||
                              isMasterAdmin()
@@ -1908,6 +1867,11 @@ service cloud.firestore {
                        incoming().likesCount is int && incoming().likesCount >= 0 && incoming().likesCount <= 200000000 &&
                        incoming().dislikesCount is int && incoming().dislikesCount >= 0 && incoming().dislikesCount <= 200000000 &&
                        incoming().commentsCount is int && incoming().commentsCount >= 0 && incoming().commentsCount <= 200000000 &&
+                       (
+                         isMasterAdmin() ||
+                         videoId.matches('^yt_.*') ||
+                         (incoming().likesCount <= 1 && incoming().dislikesCount <= 1 && incoming().commentsCount <= 1)
+                       ) &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTimestamp(incoming().updatedAt);
 
@@ -1979,17 +1943,24 @@ service cloud.firestore {
 
       allow create: if isSignedIn() &&
                        isValidId(channelId) &&
+                       (channelId != request.auth.uid || isMasterAdmin()) &&
                        incoming().keys().hasAll(['channelId', 'subscriberCount', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['channelId', 'subscriberCount', 'createdAt', 'updatedAt']) &&
                        incoming().channelId == channelId &&
                        incoming().subscriberCount is int &&
                        incoming().subscriberCount >= 0 &&
                        incoming().subscriberCount <= 500000000 &&
+                       (
+                         isMasterAdmin() ||
+                         channelId.matches('^ch_.*') ||
+                         incoming().subscriberCount <= 1
+                       ) &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTimestamp(incoming().updatedAt);
 
       allow update: if isSignedIn() &&
                        isValidId(channelId) &&
+                       (channelId != request.auth.uid || isMasterAdmin()) &&
                        incoming().channelId == existing().channelId &&
                        incoming().createdAt == existing().createdAt &&
                        isValidTimestamp(incoming().updatedAt) &&
@@ -2352,7 +2323,7 @@ service cloud.firestore {
                              (
                                existing().creatorId == request.auth.uid &&
                                !incoming().diff(existing()).affectedKeys().hasAny([
-                                 'postId', 'creatorId', 'userId', 'createdAt'
+                                 'postId', 'creatorId', 'userId', 'createdAt', 'likesCount', 'commentsCount'
                                ])
                              ) ||
                              isMasterAdmin()
@@ -2368,7 +2339,7 @@ service cloud.firestore {
                            incoming().likesCount <= existing().likesCount + 1 &&
                            incoming().commentsCount is int &&
                            incoming().commentsCount >= 0 &&
-                           incoming().commentsCount >= existing().commentsCount &&
+                           incoming().commentsCount >= existing().commentsCount - 1 &&
                            incoming().commentsCount <= existing().commentsCount + 1
                          )
                        );
@@ -2472,7 +2443,7 @@ service cloud.firestore {
                              (
                                existing().creatorId == request.auth.uid &&
                                !incoming().diff(existing()).affectedKeys().hasAny([
-                                 'postId', 'creatorId', 'userId', 'createdAt'
+                                 'postId', 'creatorId', 'userId', 'createdAt', 'likesCount', 'commentsCount'
                                ])
                              ) ||
                              isMasterAdmin()
@@ -2488,7 +2459,7 @@ service cloud.firestore {
                            incoming().likesCount <= existing().likesCount + 1 &&
                            incoming().commentsCount is int &&
                            incoming().commentsCount >= 0 &&
-                           incoming().commentsCount >= existing().commentsCount &&
+                           incoming().commentsCount >= existing().commentsCount - 1 &&
                            incoming().commentsCount <= existing().commentsCount + 1
                          )
                        );
@@ -2775,7 +2746,7 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(creatorId) && (isOwner(creatorId) || isMasterAdmin());
       allow list: if isSignedIn() && (isMasterAdmin() || existing().uid == request.auth.uid);
 
-      allow create: if isSignedIn() &&
+      allow create: if isMasterAdmin() &&
                        isValidId(creatorId) &&
                        incoming().uid == creatorId &&
                        incoming().creatorId == creatorId &&
@@ -2791,62 +2762,15 @@ service cloud.firestore {
                        ]) &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTimestamp(incoming().updatedAt) &&
-                       isValidCreatorWallet(incoming()) &&
-                       (
-                         isOwner(creatorId) ||
-                         isMasterAdmin() ||
-                         (
-                           incoming().creatorWallet <= 36.0 &&
-                           incoming().balanceUsd <= 36.0 &&
-                           incoming().get('fanFundingBalance', 0.0) <= 3050.0 &&
-                           incoming().get('fanFundingBalanceUsd', 0.0) <= 36.0 &&
-                           incoming().lifetimeEarningsUsd <= 36.0 &&
-                           incoming().totalPaidOutUsd == 0.0
-                         )
-                       );
+                       isValidCreatorWallet(incoming());
 
-      allow update: if isSignedIn() &&
+      allow update: if isMasterAdmin() &&
                        isValidId(creatorId) &&
                        isValidCreatorWallet(incoming()) &&
                        incoming().uid == existing().uid &&
                        incoming().creatorId == existing().creatorId &&
                        incoming().createdAt == existing().createdAt &&
-                       isValidTimestamp(incoming().updatedAt) &&
-                       (
-                         isMasterAdmin() ||
-                         (
-                           isOwner(creatorId) &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'creatorWallet', 'balanceUsd', 'fanFundingBalance', 'fanFundingBalanceUsd',
-                             'lifetimeEarningsUsd', 'liveCheerEarningsUsd', 'membershipEarningsUsd',
-                             'totalPaidOutUsd', 'payoutThresholdUsd', 'updatedAt'
-                           ])
-                         ) ||
-                         (
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'creatorWallet', 'balanceUsd', 'fanFundingBalance', 'fanFundingBalanceUsd',
-                             'lifetimeEarningsUsd', 'liveCheerEarningsUsd', 'membershipEarningsUsd', 'updatedAt'
-                           ]) &&
-                           incoming().creatorWallet >= existing().creatorWallet &&
-                           incoming().creatorWallet <= existing().creatorWallet + 36.0 &&
-                           incoming().balanceUsd >= existing().balanceUsd &&
-                           incoming().balanceUsd <= existing().balanceUsd + 36.0 &&
-                           incoming().get('fanFundingBalance', 0.0) >= existing().get('fanFundingBalance', 0.0) &&
-                           incoming().get('fanFundingBalance', 0.0) <= existing().get('fanFundingBalance', 0.0) + 3050.0 &&
-                           incoming().get('fanFundingBalanceUsd', 0.0) >= existing().get('fanFundingBalanceUsd', 0.0) &&
-                           incoming().get('fanFundingBalanceUsd', 0.0) <= existing().get('fanFundingBalanceUsd', 0.0) + 36.0 &&
-                           incoming().lifetimeEarningsUsd >= existing().lifetimeEarningsUsd &&
-                           incoming().lifetimeEarningsUsd <= existing().lifetimeEarningsUsd + 36.0 &&
-                           (!('liveCheerEarningsUsd' in incoming()) || (
-                             incoming().liveCheerEarningsUsd >= existing().get('liveCheerEarningsUsd', 0.0) &&
-                             incoming().liveCheerEarningsUsd <= existing().get('liveCheerEarningsUsd', 0.0) + 36.0
-                           )) &&
-                           (!('membershipEarningsUsd' in incoming()) || (
-                             incoming().membershipEarningsUsd >= existing().get('membershipEarningsUsd', 0.0) &&
-                             incoming().membershipEarningsUsd <= existing().get('membershipEarningsUsd', 0.0) + 36.0
-                           ))
-                         )
-                       );
+                       isValidTimestamp(incoming().updatedAt);
 
       allow delete: if isMasterAdmin();
     }
@@ -2928,6 +2852,12 @@ service cloud.firestore {
                        isValidPlatformRevenueEntry(incoming());
 
       allow update, delete: if isMasterAdmin();
+    }
+
+    // Live OTA release & feature-flag configuration (read-only for users, Master Admin write only)
+    match /app_config/{docId} {
+      allow get, list: if isSignedIn();
+      allow create, update, delete: if isMasterAdmin() && isValidId(docId);
     }
   }
 }

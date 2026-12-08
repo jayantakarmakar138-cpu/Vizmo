@@ -1852,6 +1852,42 @@ class VizmoFirestoreRepository(private val appContext: Context) {
         }
     }
 
+    suspend fun saveUserAppSettings(
+        uid: String,
+        settings: com.example.data.model.VizmoAppSettings
+    ): Result<Unit> {
+        if (uid.isBlank() || uid == "guest_creator") {
+            return Result.success(Unit)
+        }
+        val path = "users/$uid/library/state"
+        return try {
+            val ref = db.collection("users").document(uid)
+                .collection("library").document("state")
+            val settingsMap = settings.toFirestoreMap()
+            val snap = ref.get().await()
+            if (snap.exists()) {
+                ref.update(
+                    mapOf(
+                        "appSettings" to settingsMap,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                val initial = FirestoreUserLibrary(
+                    userId = uid,
+                    appSettings = settingsMap
+                )
+                ref.set(initial.toCreateMap()).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     private fun sanitizeCategoryInterestsForFirestore(
         interests: Map<String, Int>
     ): Map<String, Long> = interests.entries
@@ -2298,101 +2334,31 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                         viewCount = viewCountAfterIncrement,
                         grossRevenueUsd = grossUsd
                     )
-                    val safeCreatorCredit = split.creatorRevenueUsd.coerceIn(0.0, 0.095)
-                    val nextBalance = MonetizationEngine.roundMicroUsd(currentBalance + safeCreatorCredit)
-                        .coerceAtLeast(currentBalance)
-                        .coerceAtMost(currentBalance + 0.10)
-                    val nextAdBalance = MonetizationEngine.roundMicroUsd(currentAdBalance + safeCreatorCredit)
-                        .coerceAtLeast(currentAdBalance)
-                        .coerceAtMost(currentAdBalance + 0.10)
-                    val nextLifetime = MonetizationEngine.roundMicroUsd(currentLifetime + safeCreatorCredit)
-                        .coerceAtLeast(currentLifetime)
-                        .coerceAtMost(currentLifetime + 0.10)
 
-                    val adStatus = if (nowShortsMonetized || nowLongMonetized) {
-                        "ACTIVE_REVENUE_SPLIT"
-                    } else {
-                        "PLATFORM_ADMOB_PRE_ELIGIBILITY"
-                    }
-
-                    tx.update(
-                        userRef,
-                        mapOf(
-                            "totalViews" to nextTotal,
-                            "shortsViews" to nextShorts,
-                            "watchHours" to nextHours,
-                            "shortsMonetized" to nowShortsMonetized,
-                            "longFormatMonetized" to nowLongMonetized,
-                            "creatorBalanceUsd" to nextBalance,
-                            "adRevenueBalance" to nextAdBalance,
-                            "lifetimeCreatorEarningsUsd" to nextLifetime,
-                            "adSenseProfileStatus" to adStatus,
-                            "payoutThresholdUsd" to MonetizationEngine.PAYOUT_THRESHOLD_USD,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                    if (creatorSnap.exists()) {
+                    // Only non-owner viewers increment public creator view/watch-hour counters.
+                    // Payment balances and monetization approvals are strictly read-only on client
+                    // devices and managed exclusively by Vizmo Master / backend rules.
+                    if (!isOwnerViewing) {
                         tx.update(
-                            creatorRef,
+                            userRef,
                             mapOf(
                                 "totalViews" to nextTotal,
                                 "shortsViews" to nextShorts,
                                 "watchHours" to nextHours,
-                                "shortsMonetized" to nowShortsMonetized,
-                                "longFormatMonetized" to nowLongMonetized,
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
                         )
-                    }
-                    if (earningsSnap != null && earningsSnap.exists()) {
-                        val curEarnBalance = earningsSnap.getDouble("balanceUsd") ?: currentBalance
-                        val curEarnAdBalance = earningsSnap.getDouble("adRevenueBalance") ?: currentAdBalance
-                        val curEarnFanInr = earningsSnap.getDouble("fanFundingBalance") ?: 0.0
-                        val curEarnLifetime = earningsSnap.getDouble("lifetimeEarningsUsd") ?: currentLifetime
-                        val curShortsEarn = earningsSnap.getDouble("shortsEarningsUsd") ?: 0.0
-                        val curLongEarn = earningsSnap.getDouble("longFormatEarningsUsd") ?: 0.0
-                        val nextEarnBalance = MonetizationEngine.roundMicroUsd(curEarnBalance + safeCreatorCredit)
-                            .coerceAtLeast(curEarnBalance)
-                            .coerceAtMost(curEarnBalance + 0.10)
-                        val nextEarnAdBalance = MonetizationEngine.roundMicroUsd(curEarnAdBalance + safeCreatorCredit)
-                            .coerceAtLeast(curEarnAdBalance)
-                            .coerceAtMost(curEarnAdBalance + 0.10)
-                        val nextEarnLifetime = MonetizationEngine.roundMicroUsd(curEarnLifetime + safeCreatorCredit)
-                            .coerceAtLeast(curEarnLifetime)
-                            .coerceAtMost(curEarnLifetime + 0.10)
-                        val nextShortsEarn = if (formatType == VideoFormatType.SHORTS) {
-                            MonetizationEngine.roundMicroUsd(curShortsEarn + safeCreatorCredit)
-                                .coerceAtLeast(curShortsEarn)
-                                .coerceAtMost(curShortsEarn + 0.10)
-                        } else {
-                            curShortsEarn
-                        }
-                        val nextLongEarn = if (formatType == VideoFormatType.LONG_FORMAT) {
-                            MonetizationEngine.roundMicroUsd(curLongEarn + safeCreatorCredit)
-                                .coerceAtLeast(curLongEarn)
-                                .coerceAtMost(curLongEarn + 0.10)
-                        } else {
-                            curLongEarn
-                        }
-                        tx.update(
-                            earningsRef,
-                            mapOf(
-                                "balanceUsd" to nextEarnBalance,
-                                "adRevenueBalance" to nextEarnAdBalance,
-                                "lifetimeEarningsUsd" to nextEarnLifetime,
-                                "shortsEarningsUsd" to nextShortsEarn,
-                                "longFormatEarningsUsd" to nextLongEarn,
-                                "shortsMonetized" to nowShortsMonetized,
-                                "longFormatMonetized" to nowLongMonetized,
-                                "readyForPayout" to (
-                                    MonetizationEngine.isAdRevenueThresholdReached(nextEarnAdBalance) ||
-                                        MonetizationEngine.isFanFundingThresholdReached(curEarnFanInr)
-                                    ),
-                                "adSenseProfileStatus" to adStatus,
-                                "payoutThresholdUsd" to MonetizationEngine.PAYOUT_THRESHOLD_USD,
-                                "updatedAt" to FieldValue.serverTimestamp()
+                        if (creatorSnap.exists()) {
+                            tx.update(
+                                creatorRef,
+                                mapOf(
+                                    "totalViews" to nextTotal,
+                                    "shortsViews" to nextShorts,
+                                    "watchHours" to nextHours,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
                             )
-                        )
+                        }
                     }
                     split
                 }.await()
@@ -2581,30 +2547,15 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                 val creatorSnap = tx.get(creatorRef)
                 val currentSubs = snap.getLong("subscriberCount") ?: 0L
                 val nextSubs = if (increment) currentSubs + 1L else (currentSubs - 1L).coerceAtLeast(0L)
-                val totalViews = snap.getLong("totalViews") ?: 0L
-                val shortsViews = snap.getLong("shortsViews") ?: 0L
-                val watchHours = snap.getDouble("watchHours") ?: 0.0
-                val setupStatus = com.example.data.model.MonetizationSetupStatus.fromFirestoreValue(
-                    snap.getString("monetizationSetupStatus")
-                )
-                val nowShortsMonetized = (snap.getBoolean("shortsMonetized") == true && nextSubs >= 500L) ||
-                    MonetizationEngine.isShortsMonetized(
-                        subscribers = nextSubs,
-                        shortsViews = shortsViews,
-                        totalViews = totalViews,
-                        setupStatus = setupStatus
-                    )
+                // Atomic +1 / -1 subscriber counter update only; monetization approval flags remain
+                // strictly locked to Vizmo Master admin control.
                 val userSubUpdates = mapOf(
                     "subscriberCount" to nextSubs,
                     "subscribersCount" to nextSubs,
-                    "shortsMonetized" to nowShortsMonetized,
-                    "longFormatMonetized" to MonetizationEngine.isLongFormatMonetized(nextSubs, watchHours),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 val creatorSubUpdates = mapOf(
                     "subscriberCount" to nextSubs,
-                    "shortsMonetized" to nowShortsMonetized,
-                    "longFormatMonetized" to MonetizationEngine.isLongFormatMonetized(nextSubs, watchHours),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 tx.update(docRef, userSubUpdates)
@@ -2862,6 +2813,53 @@ class VizmoFirestoreRepository(private val appContext: Context) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Deletes a video comment authored by the signed-in user (enforced server-side by
+     * Firestore security rules: existing().userId == request.auth.uid || isMasterAdmin())
+     * and atomically decrements the parent videoEngagement commentsCount by 1.
+     */
+    suspend fun deleteVideoComment(
+        videoId: String,
+        commentId: String
+    ): Result<Unit> {
+        val cleanVideoId = sanitizeId(videoId)
+        val cleanCommentId = sanitizeId(commentId)
+        if (cleanVideoId.isBlank() || cleanCommentId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Invalid comment identifier"))
+        }
+        val path = "videoEngagement/$cleanVideoId/comments/$cleanCommentId"
+        return try {
+            val engagementRef = db.collection("videoEngagement").document(cleanVideoId)
+            val commentRef = engagementRef.collection("comments").document(cleanCommentId)
+            commentRef.delete().await()
+            runCatching {
+                db.runTransaction { tx ->
+                    val engSnap = tx.get(engagementRef)
+                    if (engSnap.exists()) {
+                        val currentComments = engSnap.getLong("commentsCount") ?: 0L
+                        tx.update(
+                            engagementRef,
+                            mapOf(
+                                "commentsCount" to (currentComments - 1L).coerceAtLeast(0L),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    null
+                }.await()
+            }.onFailure { engErr ->
+                if (engErr is CancellationException) throw engErr
+                Log.w("VizmoFirestore", "Comment deleted, counter decrement skipped: ${engErr.message}")
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }
@@ -4646,6 +4644,100 @@ class VizmoFirestoreRepository(private val appContext: Context) {
             isActive = getBoolean("isActive") ?: true,
             isLoadedFromCloud = true
         )
+    }
+
+    /**
+     * Real-time Firestore listener (`onSnapshot`) on `app_config/live_release` for
+     * Play-Policy-compliant Over-The-Air (OTA) version, feature-flag, and config updates.
+     */
+    fun observeLiveAppRelease(): Flow<Result<VizmoLiveReleaseConfig>> {
+        val path = "app_config/${VizmoLiveReleaseConfig.LIVE_RELEASE_DOC_ID}"
+        return db.collection("app_config")
+            .document(VizmoLiveReleaseConfig.LIVE_RELEASE_DOC_ID)
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { doc ->
+                if (!doc.exists()) {
+                    Result.success(VizmoLiveReleaseConfig(isLoadedFromCloud = true))
+                } else {
+                    val rawFlags = doc.get("featureFlags") as? Map<*, *>
+                    val parsedFlags = LinkedHashMap<String, Boolean>()
+                    rawFlags?.forEach { (k, v) ->
+                        val key = k?.toString()?.trim().orEmpty()
+                        if (key.isNotBlank() && v is Boolean) {
+                            parsedFlags[key] = v
+                        }
+                    }
+                    val updatedTs = doc.getTimestamp("updatedAt")?.toDate()?.time
+                        ?: doc.getLong("updatedAtMillis")
+                        ?: 0L
+                    Result.success(
+                        VizmoLiveReleaseConfig(
+                            bundleVersion = doc.getString("bundleVersion")?.trim()
+                                ?.takeIf { it.isNotBlank() }
+                                ?: VizmoLiveReleaseConfig.DEFAULT_BUNDLE_VERSION,
+                            releaseTag = doc.getString("releaseTag")?.trim()
+                                ?.takeIf { it.isNotBlank() } ?: "live",
+                            releaseNotes = doc.getString("releaseNotes")?.trim().orEmpty().take(300),
+                            announcementBanner = doc.getString("announcementBanner")?.trim().orEmpty().take(240),
+                            webBundleUrl = doc.getString("webBundleUrl")?.trim().orEmpty().take(512),
+                            forceRefreshToken = doc.getLong("forceRefreshToken") ?: 0L,
+                            featureFlags = parsedFlags,
+                            updatedAtMillis = updatedTs,
+                            isLoadedFromCloud = true
+                        )
+                    )
+                }
+            }
+            .catch { exception ->
+                if (exception is CancellationException) throw exception
+                handleFirestoreError(exception, OperationType.GET, path)
+                emit(Result.failure(exception))
+            }
+    }
+
+    /**
+     * Master Admin only: publishes a new live OTA release version / announcement / feature flag
+     * configuration to `app_config/live_release` so installed Vizmo apps auto-sync immediately.
+     */
+    suspend fun publishLiveAppRelease(
+        bundleVersion: String,
+        releaseNotes: String,
+        announcementBanner: String,
+        webBundleUrl: String,
+        publishedByEmail: String
+    ): Result<Unit> {
+        val cleanVersion = bundleVersion.trim().take(32)
+        if (cleanVersion.isBlank()) {
+            return Result.failure(IllegalArgumentException("Release version cannot be empty"))
+        }
+        val cleanWebUrl = webBundleUrl.trim().take(512).let { url ->
+            if (url.isBlank() || VizmoLiveUpdateChecker.isSafeManifestUrl(url)) url else ""
+        }
+        val path = "app_config/${VizmoLiveReleaseConfig.LIVE_RELEASE_DOC_ID}"
+        return try {
+            val nowMs = System.currentTimeMillis()
+            val payload = mapOf(
+                "bundleVersion" to cleanVersion,
+                "releaseTag" to "live",
+                "releaseNotes" to releaseNotes.trim().take(300),
+                "announcementBanner" to announcementBanner.trim().take(240),
+                "webBundleUrl" to cleanWebUrl,
+                "forceRefreshToken" to nowMs,
+                "updatedBy" to publishedByEmail.trim().take(120),
+                "updatedAtMillis" to nowMs,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("app_config")
+                .document(VizmoLiveReleaseConfig.LIVE_RELEASE_DOC_ID)
+                .set(payload, com.google.firebase.firestore.SetOptions.merge())
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
     }
 
     private fun sanitizeId(rawId: String): String {

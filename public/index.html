@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Vizmo</title>
+  <meta name="description" content="Vizmo multi-platform video streaming, Shorts, Live broadcasts, and Creator Studio for Mobile, Desktop, and Smart TV." />
+  <meta name="theme-color" content="#FF6600" />
+  <meta name="color-scheme" content="dark light" />
+
+  <!-- Cross-Platform PWA Manifest -->
+  <link rel="manifest" href="/manifest.json" />
+
+  <!-- Apple iOS Safari Home Screen / Standalone PWA Support -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Vizmo" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
+
+  <!-- Android / Desktop Icons -->
+  <link rel="icon" type="image/svg+xml" href="/icons/vizmo-logo.svg" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="application-name" content="Vizmo" />
+
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="vizmo-app" class="app-shell">
+    <!-- Top Header -->
+    <header class="top-bar" role="banner">
+      <div class="top-bar-left">
+        <button
+          id="sidebar-toggle-btn"
+          class="icon-btn sidebar-toggle focusable"
+          type="button"
+          aria-label="Toggle navigation sidebar"
+          aria-expanded="false"
+          data-nav-group="topbar"
+        >
+          <span aria-hidden="true">&#9776;</span>
+        </button>
+        <button
+          id="brand-home-btn"
+          class="brand-btn focusable"
+          type="button"
+          aria-label="Vizmo Home"
+          data-nav-group="topbar"
+        >
+          <img src="/icons/vizmo-logo.svg" alt="" class="brand-icon" width="34" height="34" />
+          <span class="brand-name">Vizmo</span>
+        </button>
+      </div>
+
+      <form id="search-form" class="search-form" role="search">
+        <input
+          id="search-input"
+          class="search-input focusable"
+          type="search"
+          placeholder="Search videos, creators, topics..."
+          aria-label="Search Vizmo"
+          data-nav-group="topbar"
+        />
+        <button id="search-clear-btn" class="icon-btn search-clear hidden focusable" type="button" aria-label="Clear search" data-nav-group="topbar">&times;</button>
+      </form>
+
+      <div class="top-bar-right">
+        <button id="install-pwa-btn" class="pill-btn hidden focusable" type="button" data-nav-group="topbar">Install App</button>
+        <span id="viewport-mode-badge" class="mode-badge" aria-live="polite">Desktop</span>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <!-- Collapsible Left Sidebar (Tablet, Laptop/Desktop 768px-1440px, Smart TV >1440px) -->
+      <aside id="left-sidebar" class="left-sidebar" aria-label="Primary navigation">
+        <nav class="sidebar-nav">
+          <button class="nav-item active focusable" type="button" data-tab="home" data-nav-group="sidebar">
+            <span class="nav-icon" aria-hidden="true">&#8962;</span>
+            <span class="nav-label">Home</span>
+          </button>
+          <button class="nav-item focusable" type="button" data-tab="shorts" data-nav-group="sidebar">
+            <span class="nav-icon" aria-hidden="true">&#9889;</span>
+            <span class="nav-label">Shorts</span>
+          </button>
+          <button class="nav-item focusable" type="button" data-tab="live" data-nav-group="sidebar">
+            <span class="nav-icon" aria-hidden="true">&#9679;</span>
+            <span class="nav-label">Live</span>
+          </button>
+          <button class="nav-item focusable" type="button" data-tab="studio" data-nav-group="sidebar">
+            <span class="nav-icon" aria-hidden="true">&#9733;</span>
+            <span class="nav-label">Creator Studio</span>
+          </button>
+        </nav>
+        <div class="sidebar-footer">
+          <p class="dpad-hint">D-Pad / Arrows &bull; Enter &bull; Esc</p>
+        </div>
+      </aside>
+
+      <!-- Main Feed & Views -->
+      <main id="main-content" class="main-content" role="main">
+        <!-- Category Filter Chips -->
+        <section class="category-bar" aria-label="Video categories">
+          <button class="chip active focusable" type="button" data-category="All" data-nav-group="chips">All</button>
+          <button class="chip focusable" type="button" data-category="Trending" data-nav-group="chips">Trending</button>
+          <button class="chip focusable" type="button" data-category="Tech" data-nav-group="chips">Tech</button>
+          <button class="chip focusable" type="button" data-category="Music" data-nav-group="chips">Music</button>
+          <button class="chip focusable" type="button" data-category="Gaming" data-nav-group="chips">Gaming</button>
+          <button class="chip focusable" type="button" data-category="Vlogs" data-nav-group="chips">Vlogs</button>
+          <button class="chip focusable" type="button" data-category="Live" data-nav-group="chips">Live</button>
+        </section>
+
+        <!-- Dynamic Feed Header -->
+        <div class="feed-header">
+          <h1 id="feed-heading" class="feed-heading">Recommended for you</h1>
+          <p id="feed-subtitle" class="feed-subtitle">Use Arrow keys or Smart TV D-Pad to browse and press Enter to watch</p>
+        </div>
+
+        <!-- Responsive Video Grid (1-col Mobile, 3-4 col Tablet/Desktop, 4-col Large High-Contrast TV) -->
+        <section id="video-grid" class="video-grid" aria-label="Videos"></section>
+
+        <!-- Empty Search State -->
+        <section id="empty-state" class="empty-state hidden" aria-live="polite">
+          <h2>No matching videos</h2>
+          <p>Try another topic or reset your category filter.</p>
+          <button id="reset-filters-btn" class="primary-btn focusable" type="button">Reset Filters</button>
+        </section>
+      </main>
+    </div>
+
+    <!-- Bottom Navigation Bar (Mobile < 768px) -->
+    <nav class="bottom-nav" aria-label="Mobile navigation">
+      <button class="bottom-nav-item active focusable" type="button" data-tab="home" data-nav-group="bottom">
+        <span class="nav-icon" aria-hidden="true">&#8962;</span>
+        <span>Home</span>
+      </button>
+      <button class="bottom-nav-item focusable" type="button" data-tab="shorts" data-nav-group="bottom">
+        <span class="nav-icon" aria-hidden="true">&#9889;</span>
+        <span>Shorts</span>
+      </button>
+      <button class="bottom-nav-item focusable" type="button" data-tab="live" data-nav-group="bottom">
+        <span class="nav-icon" aria-hidden="true">&#9679;</span>
+        <span>Live</span>
+      </button>
+      <button class="bottom-nav-item focusable" type="button" data-tab="studio" data-nav-group="bottom">
+        <span class="nav-icon" aria-hidden="true">&#9733;</span>
+        <span>Studio</span>
+      </button>
+    </nav>
+
+    <!-- Centered Watch Theater Modal -->
+    <div id="watch-modal" class="watch-modal hidden" role="dialog" aria-modal="true" aria-labelledby="watch-title">
+      <div class="watch-theater-shell">
+        <div class="watch-stage-bar">
+          <button id="watch-close-btn" class="pill-btn focusable" type="button" data-nav-group="player">&larr; Back (Esc)</button>
+          <div class="watch-stage-actions">
+            <button id="watch-theater-toggle" class="pill-btn active focusable" type="button" data-nav-group="player">Theater Mode</button>
+            <button id="watch-fullscreen-btn" class="pill-btn focusable" type="button" data-nav-group="player">Fullscreen (F)</button>
+          </div>
+        </div>
+
+        <div id="watch-stage" class="watch-stage">
+          <div class="watch-player-frame">
+            <div id="player-poster" class="player-poster">
+              <span id="player-badge" class="player-live-badge hidden">LIVE</span>
+              <div class="player-center-controls">
+                <button id="player-rewind-btn" class="player-ctrl-btn focusable" type="button" aria-label="Rewind 10 seconds" data-nav-group="player">-10s</button>
+                <button id="player-play-btn" class="player-ctrl-btn primary focusable" type="button" aria-label="Play or pause" data-nav-group="player">&#10074;&#10074; Pause</button>
+                <button id="player-forward-btn" class="player-ctrl-btn focusable" type="button" aria-label="Forward 10 seconds" data-nav-group="player">+10s</button>
+              </div>
+              <div class="player-progress-wrap">
+                <span id="player-time-label" class="player-time">00:00 / 12:40</span>
+                <div class="player-progress-track">
+                  <div id="player-progress-fill" class="player-progress-fill"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="watch-details">
+          <div class="watch-meta-col">
+            <h2 id="watch-title" class="watch-title"></h2>
+            <div class="watch-channel-row">
+              <div>
+                <p id="watch-channel" class="watch-channel-name"></p>
+                <p id="watch-stats" class="watch-stats"></p>
+              </div>
+              <div class="watch-cta-row">
+                <button id="watch-subscribe-btn" class="primary-btn focusable" type="button" data-nav-group="player">Subscribe</button>
+                <button id="watch-like-btn" class="pill-btn focusable" type="button" data-nav-group="player">&#128077; Like</button>
+              </div>
+            </div>
+            <p id="watch-description" class="watch-description"></p>
+          </div>
+
+          <aside class="watch-upnext-col" aria-label="Up Next">
+            <h3>Up Next</h3>
+            <div id="watch-upnext-list" class="upnext-list"></div>
+          </aside>
+        </div>
+      </div>
+    </div>
+
+    <!-- Subtle OTA Live Update Notification -->
+    <div id="update-toast" class="update-toast hidden" role="status" aria-live="polite">
+      <span>A new Vizmo update is ready.</span>
+      <button id="update-reload-btn" class="primary-btn focusable" type="button">Refresh</button>
+    </div>
+  </div>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

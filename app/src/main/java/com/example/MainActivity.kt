@@ -1,5 +1,13 @@
 package com.example
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
+
 import android.Manifest
 import android.app.Activity
 import android.content.Context
@@ -44,6 +52,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -102,6 +111,7 @@ import com.example.ui.components.VizmoNavigationRail
 import com.example.ui.components.VizmoPaymentCheckoutSheet
 import com.example.ui.components.VizmoPlayerOverlay
 import com.example.ui.components.VizmoTopBar
+import com.example.ui.components.resolveVizmoLayoutMetrics
 import com.razorpay.PaymentData
 import com.razorpay.PaymentResultWithDataListener
 import com.example.ui.screens.AuthScreen
@@ -474,6 +484,7 @@ private fun VizmoAppContent(
     // Trigger pre-roll video interstitial ONLY when opening a YouTube-backed Long-Format stream
     // (ExoPlayer streams natively use Google Media3 IMA SDK ImaAdsLoader inside the player viewport).
     LaunchedEffect(uiState.activeVideoId, isLongPlayerActive) {
+        isPausedForAd = false
         val video = uiState.activeVideo
         if (video != null && isLongPlayerActive && !video.youtubeVideoId.isNullOrBlank()) {
             val beneficiary = MonetizationEngine.evaluateRevenueBeneficiary(
@@ -505,6 +516,9 @@ private fun VizmoAppContent(
         }
     }
 
+    var isProfileSubScreenOpen by remember { mutableStateOf(false) }
+    var openCreatorStudioTrigger by rememberSaveable { mutableIntStateOf(0) }
+
     if (!showSplash && uiState.selectedCreatorChannel != null && !uiState.isPlayerExpanded) {
         BackHandler {
             viewModel.closeCreatorChannel()
@@ -513,7 +527,7 @@ private fun VizmoAppContent(
         BackHandler {
             viewModel.toggleSearch(false)
         }
-    } else if (!showSplash && uiState.activeTab != VizmoTab.HOME && !uiState.isPlayerExpanded) {
+    } else if (!showSplash && uiState.activeTab != VizmoTab.HOME && !uiState.isPlayerExpanded && !isProfileSubScreenOpen) {
         BackHandler {
             viewModel.selectTab(VizmoTab.HOME)
         }
@@ -597,12 +611,18 @@ private fun VizmoAppContent(
         }
     }
 
+    var isSidebarExpanded by rememberSaveable { mutableStateOf(false) }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(VizmoBackground)
     ) {
-        val isExpandedWidth = maxWidth >= 840.dp
+        val layoutMetrics = resolveVizmoLayoutMetrics(
+            widthDp = maxWidth.value.toInt(),
+            isSidebarExpanded = isSidebarExpanded
+        )
+        val isExpandedWidth = layoutMetrics.useSidebar
         val selectedCreator = uiState.selectedCreatorChannel
         if (selectedCreator != null) {
             val ownUid = uiState.userProfile.uid.ifBlank { "guest_creator" }
@@ -618,14 +638,19 @@ private fun VizmoAppContent(
                 onBack = viewModel::closeCreatorChannel,
                 onToggleSubscribe = { viewModel.toggleSubscribe(selectedCreator.id) },
                 onEditProfileClick = viewModel::openEditProfileSheet,
+                onOpenMonetizationHub = {
+                    viewModel.closeCreatorChannel()
+                    viewModel.selectTab(VizmoTab.YOU)
+                    openCreatorStudioTrigger += 1
+                },
                 onInlinePlayClick = { viewModel.toggleInlinePlay(it.id) },
                 onVideoClick = { viewModel.playVideo(it.id) },
                 onShortClick = { shortItem -> viewModel.openShort(shortItem.id) },
                 onOptionsClick = { viewModel.openVideoOptions(it.id) },
-                onEditThumbnailClick = viewModel::openEditThumbnail,
-                onEditSeoClick = viewModel::openEditVideoSeoSheet,
-                onBoostClick = viewModel::openBoostForMedia,
-                onDeleteClick = viewModel::requestDeleteMedia,
+                onEditThumbnailClick = null,
+                onEditSeoClick = null,
+                onBoostClick = null,
+                onDeleteClick = null,
                 onRepostClick = { viewModel.openCreateSheet(CreateMode.UPLOAD_VIDEO) },
                 onShareChannel = {
                     shareCreatorProfile(selectedCreator.name, selectedCreator.handle, selectedCreator.id)
@@ -635,22 +660,31 @@ private fun VizmoAppContent(
                 onOpenBrandCollabSheet = { viewModel.openBrandCollabSheet(selectedCreator.id) },
                 downloadingLiveReplayIds = uiState.downloadingLiveReplayIds,
                 downloadedLiveReplayIds = uiState.downloadedLiveReplayIds,
-                onDownloadLiveReplayClick = viewModel::downloadLiveReplay,
+                onDownloadLiveReplayClick = null,
                 likedPostIds = uiState.likedPostIds,
                 onCreatePostClick = { viewModel.openCreateSheet(CreateMode.CREATE_POST) },
+                onPublishQuickTextPost = { text -> viewModel.publishCommunityPost(text, null, emptyList()) },
                 onTogglePostLike = viewModel::toggleLikeCommunityPost,
                 onOpenPostComments = viewModel::openPostComments,
                 onSharePost = shareCommunityPost,
                 onDeletePost = viewModel::deleteCommunityPost
             )
         } else {
+            val hideChromeForProfileSubScreen = uiState.activeTab == VizmoTab.YOU && isProfileSubScreenOpen
             Row(modifier = Modifier.fillMaxSize()) {
-                if (isExpandedWidth && !uiState.isPlayerExpanded) {
+                if (isExpandedWidth && !uiState.isPlayerExpanded && !hideChromeForProfileSubScreen) {
                     VizmoNavigationRail(
                         activeTab = uiState.activeTab,
                         userInitials = uiState.userProfile.avatarInitials,
                         hasSubscriptionUpdates = uiState.subscribedChannels.any { it.hasNewContent },
-                        onTabSelected = viewModel::selectTab,
+                        userAvatarPhotoUri = uiState.userProfile.avatarPhotoUri,
+                        isExpanded = isSidebarExpanded,
+                        isTvMode = layoutMetrics.isTvHighContrast,
+                        onToggleExpand = { isSidebarExpanded = !isSidebarExpanded },
+                        onTabSelected = { tab ->
+                            isProfileSubScreenOpen = false
+                            viewModel.selectTab(tab)
+                        },
                         modifier = Modifier.zIndex(50f)
                     )
                 }
@@ -661,7 +695,10 @@ private fun VizmoAppContent(
                     containerColor = VizmoBackground,
                     snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                     topBar = {
-                        if (uiState.activeTab != VizmoTab.SHORTS && !uiState.isPlayerExpanded) {
+                        if (uiState.activeTab != VizmoTab.SHORTS &&
+                            uiState.activeTab != VizmoTab.YOU &&
+                            !uiState.isPlayerExpanded
+                        ) {
                             VizmoTopBar(
                                 isSearchActive = uiState.isSearchActive,
                                 searchQuery = uiState.searchQuery,
@@ -675,12 +712,17 @@ private fun VizmoAppContent(
                                     viewModel.selectCategory(VideoCategory.ALL)
                                     viewModel.toggleSearch(false)
                                 },
+                                showSidebarToggle = isExpandedWidth,
+                                isSidebarExpanded = isSidebarExpanded,
+                                onToggleSidebar = { isSidebarExpanded = !isSidebarExpanded },
+                                maxContentWidth = layoutMetrics.maxContentWidthDp.dp,
+                                isTvMode = layoutMetrics.isTvHighContrast,
                                 modifier = Modifier.zIndex(50f)
                             )
                         }
                     },
                     bottomBar = {
-                        if (!uiState.isPlayerExpanded && !isExpandedWidth) {
+                        if (!uiState.isPlayerExpanded && !isExpandedWidth && !hideChromeForProfileSubScreen) {
                             androidx.compose.foundation.layout.Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -693,7 +735,11 @@ private fun VizmoAppContent(
                                     activeTab = uiState.activeTab,
                                     userInitials = uiState.userProfile.avatarInitials,
                                     hasSubscriptionUpdates = uiState.subscribedChannels.any { it.hasNewContent },
-                                    onTabSelected = viewModel::selectTab,
+                                    userAvatarPhotoUri = uiState.userProfile.avatarPhotoUri,
+                                    onTabSelected = { tab ->
+                                        isProfileSubScreenOpen = false
+                                        viewModel.selectTab(tab)
+                                    },
                                     modifier = Modifier.zIndex(50f)
                                 )
                             }
@@ -708,12 +754,70 @@ private fun VizmoAppContent(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(
-                            top = if (uiState.activeTab == VizmoTab.SHORTS) 0.dp else topPadding,
+                            top = if (uiState.activeTab == VizmoTab.SHORTS || uiState.activeTab == VizmoTab.YOU) 0.dp else topPadding,
                             bottom = bottomPadding
                         )
                         .clipToBounds()
                         .zIndex(0f)
                 ) {
+                    val liveOtaState = uiState.liveUpdateState
+                    if (liveOtaState.hasFreshLiveUpdate) {
+                        LaunchedEffect(liveOtaState.activeConfig.bundleVersion, liveOtaState.lastSyncedAtMillis) {
+                            kotlinx.coroutines.delay(5500L)
+                            viewModel.dismissLiveUpdateBanner()
+                        }
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .zIndex(80f)
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                                .widthIn(max = 560.dp)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(VizmoTextPrimary.copy(alpha = 0.94f))
+                                .padding(horizontal = 12.dp, vertical = 9.dp)
+                                .testTag("live_ota_sync_banner"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = liveOtaState.statusMessage.ifBlank {
+                                        "Vizmo updated to v${liveOtaState.activeConfig.bundleVersion}"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (liveOtaState.activeConfig.releaseNotes.isNotBlank()) {
+                                    Text(
+                                        text = liveOtaState.activeConfig.releaseNotes,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            color = Color.White.copy(alpha = 0.80f)
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Refresh",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    color = VizmoOrange,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { viewModel.applyLiveAppUpdateNow() }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("live_ota_refresh_button")
+                            )
+                        }
+                    }
+
                     when (uiState.activeTab) {
                         VizmoTab.HOME, VizmoTab.CREATE -> {
                             HomeScreen(
@@ -745,8 +849,8 @@ private fun VizmoAppContent(
                                 },
                                 onVideoImpression = { viewModel.recordThumbnailImpression(it.id) },
                                 currentUserId = uiState.userProfile.uid.ifBlank { "guest_creator" },
-                                onEditVideoThumbnailClick = viewModel::openEditThumbnailForVideo,
-                                onBoostVideoClick = viewModel::openBoostForVideo,
+                                onEditVideoThumbnailClick = null,
+                                onBoostVideoClick = null,
                                 isLoadingMoreVideos = uiState.isLoadingMoreVideos,
                                 hasMoreVideos = uiState.hasMoreFeedVideos,
                                 onLoadMoreVideos = viewModel::loadNextFeedPage,
@@ -846,8 +950,8 @@ private fun VizmoAppContent(
                                 initialShortId = uiState.selectedShortId,
                                 onInitialShortConsumed = viewModel::consumeSelectedShort,
                                 currentUserId = uiState.userProfile.uid.ifBlank { "guest_creator" },
-                                onBoostShortClick = viewModel::openBoostForShort,
-                                onDeleteShortClick = viewModel::requestDeleteShort,
+                                onBoostShortClick = null,
+                                onDeleteShortClick = null,
                                 isLoadingMoreShorts = uiState.isLoadingMoreVideos,
                                 hasMoreShorts = uiState.hasMoreFeedVideos,
                                 onLoadMoreShorts = viewModel::loadNextFeedPage
@@ -882,7 +986,11 @@ private fun VizmoAppContent(
                                 userUploadedVideos = uiState.userUploadedVideos,
                                 userUploadedShorts = uiState.userUploadedShorts,
                                 userUploadedTimeline = uiState.userUploadedTimeline,
+                                userPosts = uiState.userOwnPosts,
+                                likedPostIds = uiState.likedPostIds,
                                 subscribedChannels = uiState.subscribedChannels,
+                                activeMemberships = uiState.activeMembershipsByCreatorId.values.toList(),
+                                appSettings = uiState.appSettings,
                                 payoutHistory = uiState.payoutHistory,
                                 pendingPayoutRequests = uiState.pendingPayoutRequests,
                                 recentRevenueLedger = uiState.recentRevenueLedger,
@@ -894,6 +1002,12 @@ private fun VizmoAppContent(
                                 onCreateClick = { viewModel.openCreateSheet(CreateMode.UPLOAD_VIDEO) },
                                 onCreateShortClick = { viewModel.openCreateSheet(CreateMode.CREATE_SHORT) },
                                 onCreatePostClick = { viewModel.openCreateSheet(CreateMode.CREATE_POST) },
+                                onGoLiveClick = { viewModel.openCreateSheet(CreateMode.GO_LIVE) },
+                                onPublishQuickTextPost = { text -> viewModel.publishCommunityPost(text, null, emptyList()) },
+                                onTogglePostLike = viewModel::toggleLikeCommunityPost,
+                                onOpenPostComments = viewModel::openPostComments,
+                                onSharePost = shareCommunityPost,
+                                onDeletePost = viewModel::deleteCommunityPost,
                                 onShowMessage = viewModel::showMessage,
                                 onOpenMyChannel = {
                                     val uid = uiState.userProfile.uid
@@ -903,10 +1017,16 @@ private fun VizmoAppContent(
                                 },
                                 onCreateChannelClick = viewModel::openCreateChannelSheet,
                                 onEditProfileClick = viewModel::openEditProfileSheet,
+                                onOpenSearchClick = {
+                                    viewModel.selectTab(VizmoTab.HOME)
+                                    viewModel.toggleSearch(true)
+                                },
                                 onOpenCreatorChannel = viewModel::openCreatorChannel,
                                 onToggleSubscribe = viewModel::toggleSubscribe,
                                 onOpenMonetizationSetup = viewModel::openMonetizationSetupSheet,
                                 onRequestPayout = viewModel::requestCreatorPayout,
+                                onUpdateAppSettings = viewModel::updateAppSettings,
+                                onClearWatchHistory = viewModel::clearWatchHistory,
                                 onSignOutClick = onSignOutClick,
                                 onEditThumbnailClick = viewModel::openEditThumbnail,
                                 onEditSeoClick = viewModel::openEditVideoSeoSheet,
@@ -947,7 +1067,15 @@ private fun VizmoAppContent(
                                     it.status.equals("pending", ignoreCase = true)
                                 },
                                 masterPendingKycCount = uiState.masterPendingKycRequests.size,
-                                onOpenMasterPayoutPanel = viewModel::openMasterPayoutSheet
+                                onOpenMasterPayoutPanel = viewModel::openMasterPayoutSheet,
+                                onSubScreenOpenChange = { isOpen -> isProfileSubScreenOpen = isOpen },
+                                allCatalogVideos = uiState.videos,
+                                allCatalogShorts = uiState.shorts,
+                                openCreatorStudioTrigger = openCreatorStudioTrigger,
+                                onToggleVideoCommentLike = viewModel::toggleCommentLike,
+                                onPublishTaggedCommunityPost = { text, tags ->
+                                    viewModel.publishCommunityPost(text, null, tags)
+                                }
                             )
                         }
                     }
@@ -979,11 +1107,12 @@ private fun VizmoAppContent(
                                 .navigationBarsPadding()
                                 .padding(end = 20.dp, bottom = 20.dp)
                         } else {
+                            val miniBottomClearance = if (selectedCreator != null) 12.dp else 72.dp
                             Modifier
                                 .widthIn(max = 600.dp)
                                 .fillMaxWidth()
                                 .navigationBarsPadding()
-                                .padding(bottom = 64.dp)
+                                .padding(bottom = miniBottomClearance)
                         }
                     )
             ) {
@@ -1054,6 +1183,9 @@ private fun VizmoAppContent(
                     },
                     onWatchTimeTick = { deltaSec -> viewModel.recordWatchProgress(activeVideo.id, deltaSec) },
                     onToggleCommentLike = { commentId -> viewModel.toggleCommentLike(activeVideo.id, commentId) },
+                    onDeleteComment = { commentId -> viewModel.deleteComment(activeVideo.id, commentId) },
+                    currentUserId = uiState.userProfile.uid,
+                    isMasterAdmin = uiState.isMasterAdmin,
                     activeLiveCheers = uiState.activeLiveCheers,
                     latestLiveCheerBanner = uiState.latestLiveCheerBanner?.takeIf { it.videoId == activeVideo.id },
                     activeMembership = uiState.activeMembershipsByCreatorId[activeVideo.channel.id],
@@ -1061,7 +1193,8 @@ private fun VizmoAppContent(
                     isPostingComment = uiState.isCheckingCommentSafety,
                     onSignInPrompt = onSignOutClick,
                     onOpenLiveGiftPicker = { viewModel.openLiveGiftPicker(activeVideo.id) },
-                    onOpenMembershipSheet = { viewModel.openChannelMembershipSheet(activeVideo.channel.id) }
+                    onOpenMembershipSheet = { viewModel.openChannelMembershipSheet(activeVideo.channel.id) },
+                    appSettings = uiState.appSettings
                 )
             }
         }
@@ -1208,11 +1341,9 @@ private fun VizmoAppContent(
                         viewModel.showMessage("Queued \"${optionsVideo.title}\" for offline viewing")
                     }
                 },
-                onEditSeo = if (isOwnUpload) ({ viewModel.openEditVideoSeoSheet(optionsVideo) }) else null,
-                onFixFlagged = if (isOwnUpload && optionsVideo.isFlaggedForCorrection) {
-                    { viewModel.openFixFlaggedMediaSheet(optionsVideo.id, isShort = false) }
-                } else null,
-                onDelete = if (isOwnUpload) ({ viewModel.requestDeleteVideo(optionsVideo) }) else null,
+                onEditSeo = null,
+                onFixFlagged = null,
+                onDelete = null,
                 onDismiss = viewModel::closeVideoOptions
             )
         }
@@ -1700,8 +1831,11 @@ private fun VizmoAppContent(
                 pendingKycRequests = uiState.masterPendingKycRequests,
                 isBatchDisbursing = uiState.isMasterBatchDisbursing,
                 approvingKycUid = uiState.masterApprovingKycUid,
+                liveReleaseConfig = uiState.liveUpdateState.activeConfig,
+                isPublishingLiveUpdate = uiState.isPublishingLiveUpdate,
                 onBatchDisburseStream = viewModel::batchDisburseMasterPayoutStream,
                 onApproveKyc = viewModel::approveMasterCreatorKyc,
+                onPublishLiveUpdate = viewModel::publishLiveAppRelease,
                 onDismiss = viewModel::closeMasterPayoutSheet
             )
         }

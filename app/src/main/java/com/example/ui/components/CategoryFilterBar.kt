@@ -46,15 +46,16 @@ fun CategoryFilterBar(
     categories: List<VideoCategory> = VideoCategory.entries,
     showExploreButton: Boolean = true,
     isExploreActive: Boolean = false,
+    isTvMode: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     LazyRow(
         modifier = modifier
             .fillMaxWidth()
             .background(VizmoBackground)
-            .padding(vertical = 4.dp),
-        contentPadding = PaddingValues(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(vertical = if (isTvMode) 8.dp else 4.dp),
+        contentPadding = PaddingValues(horizontal = if (isTvMode) 36.dp else 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (isTvMode) 12.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (showExploreButton) {
@@ -62,8 +63,13 @@ fun CategoryFilterBar(
                 Box(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
-                        .heightIn(min = 38.dp)
+                        .heightIn(min = if (isTvMode) 44.dp else 38.dp)
                         .clip(RoundedCornerShape(10.dp))
+                        .vizmoFocusHighlight(
+                            shape = RoundedCornerShape(10.dp),
+                            isTvMode = isTvMode,
+                            onActivate = onExploreClick
+                        )
                         .background(if (isExploreActive) VizmoOrange else VizmoChipSurface)
                         .border(
                             width = 1.dp,
@@ -79,7 +85,7 @@ fun CategoryFilterBar(
                         imageVector = Icons.Outlined.Explore,
                         contentDescription = "Explore categories and topics",
                         tint = if (isExploreActive) Color.White else VizmoTextPrimary,
-                        modifier = Modifier.size(19.dp)
+                        modifier = Modifier.size(if (isTvMode) 22.dp else 19.dp)
                     )
                 }
             }
@@ -104,8 +110,13 @@ fun CategoryFilterBar(
             Row(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
-                    .heightIn(min = 38.dp)
+                    .heightIn(min = if (isTvMode) 44.dp else 38.dp)
                     .clip(RoundedCornerShape(10.dp))
+                    .vizmoFocusHighlight(
+                        shape = RoundedCornerShape(10.dp),
+                        isTvMode = isTvMode,
+                        onActivate = { onCategorySelected(category) }
+                    )
                     .background(bgColor)
                     .border(
                         width = 1.dp,
@@ -113,7 +124,7 @@ fun CategoryFilterBar(
                         shape = RoundedCornerShape(10.dp)
                     )
                     .clickable { onCategorySelected(category) }
-                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .padding(horizontal = if (isTvMode) 18.dp else 14.dp, vertical = 8.dp)
                     .testTag("category_pill_${category.name.lowercase()}"),
                 verticalAlignment = Alignment.CenterVertically
             ) {

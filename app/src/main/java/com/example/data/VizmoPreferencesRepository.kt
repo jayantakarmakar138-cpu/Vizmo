@@ -1,10 +1,13 @@
 package com.example.data
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.model.VizmoAppSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -20,7 +23,9 @@ data class PersistedUserState(
     val likedShortIds: Set<String> = emptySet(),
     val historyVideoIds: List<String> = listOf("yt_4xDzrJKXOOY", "yt_n61ULEU7CO0", "yt_M7lc1UVf-VE"),
     val categoryInterests: Map<String, Int> = emptyMap(),
-    val channelMembershipsByCreatorId: Map<String, String> = emptyMap()
+    val channelMembershipsByCreatorId: Map<String, String> = emptyMap(),
+    val appSettings: VizmoAppSettings = VizmoAppSettings(),
+    val lastSyncedBundleVersion: String = VizmoLiveReleaseConfig.DEFAULT_BUNDLE_VERSION
 )
 
 class VizmoPreferencesRepository(private val context: Context) {
@@ -34,6 +39,50 @@ class VizmoPreferencesRepository(private val context: Context) {
         val WATCH_HISTORY = stringPreferencesKey("watch_history_csv")
         val CATEGORY_INTERESTS = stringPreferencesKey("category_interests_csv")
         val CHANNEL_MEMBERSHIPS = stringPreferencesKey("channel_memberships_csv")
+
+        // Settings keys
+        val APPEARANCE_MODE = stringPreferencesKey("set_appearance_mode")
+        val RESTRICTED_MODE = booleanPreferencesKey("set_restricted_mode")
+        val DOUBLE_TAP_SEEK = intPreferencesKey("set_double_tap_seek")
+        val ZOOM_TO_FILL = booleanPreferencesKey("set_zoom_to_fill")
+        val SUPERVISED_EXPERIENCE = booleanPreferencesKey("set_supervised_exp")
+        val CONTENT_AGE_FILTER = stringPreferencesKey("set_content_age_filter")
+        val APP_LANGUAGE = stringPreferencesKey("set_app_language")
+        val AUDIO_LANGUAGE = stringPreferencesKey("set_audio_language")
+        val REMIND_BREAK = booleanPreferencesKey("set_remind_break")
+        val BREAK_MINUTES = intPreferencesKey("set_break_minutes")
+        val BEDTIME_REMINDER = booleanPreferencesKey("set_bedtime_reminder")
+        val NOTIFY_SUBS = booleanPreferencesKey("set_notify_subs")
+        val NOTIFY_RECOMMENDED = booleanPreferencesKey("set_notify_recommended")
+        val NOTIFY_COMMENTS = booleanPreferencesKey("set_notify_comments")
+        val NOTIFY_LIVE = booleanPreferencesKey("set_notify_live")
+        val NOTIFY_DIGEST = booleanPreferencesKey("set_notify_digest")
+        val PAUSE_WATCH_HISTORY = booleanPreferencesKey("set_pause_watch_history")
+        val PAUSE_SEARCH_HISTORY = booleanPreferencesKey("set_pause_search_history")
+        val PRIVATE_SUBS = booleanPreferencesKey("set_private_subs")
+        val PRIVATE_PLAYLISTS = booleanPreferencesKey("set_private_playlists")
+        val PERSONALIZED_ADS = booleanPreferencesKey("set_personalized_ads")
+        val MOBILE_QUALITY = stringPreferencesKey("set_mobile_quality")
+        val WIFI_QUALITY = stringPreferencesKey("set_wifi_quality")
+        val AUTOPLAY_NEXT = booleanPreferencesKey("set_autoplay_next")
+        val PLAYBACK_FEEDS = stringPreferencesKey("set_playback_feeds")
+        val PIP_ENABLED = booleanPreferencesKey("set_pip_enabled")
+        val DEFAULT_SPEED = stringPreferencesKey("set_default_speed")
+        val CAPTIONS_ENABLED = booleanPreferencesKey("set_captions_enabled")
+        val CAPTION_LANG = stringPreferencesKey("set_caption_lang")
+        val CAPTION_SIZE = stringPreferencesKey("set_caption_size")
+        val CAPTION_STYLE = stringPreferencesKey("set_caption_style")
+        val DATA_SAVING = booleanPreferencesKey("set_data_saving")
+        val REDUCE_VIDEO_QUALITY = booleanPreferencesKey("set_reduce_video_quality")
+        val REDUCE_DOWNLOAD_QUALITY = booleanPreferencesKey("set_reduce_download_quality")
+        val UPLOAD_WIFI_ONLY = booleanPreferencesKey("set_upload_wifi_only")
+        val DOWNLOAD_QUALITY = stringPreferencesKey("set_download_quality")
+        val DOWNLOAD_WIFI_ONLY = booleanPreferencesKey("set_download_wifi_only")
+        val SMART_DOWNLOADS = booleanPreferencesKey("set_smart_downloads")
+        val LIVE_CHAT_VIEW = stringPreferencesKey("set_live_chat_view")
+        val HOLD_INAPPROPRIATE_CHAT = booleanPreferencesKey("set_hold_inappropriate_chat")
+        val LIVE_GIFT_ANIMATIONS = booleanPreferencesKey("set_live_gift_animations")
+        val LAST_SYNCED_BUNDLE_VERSION = stringPreferencesKey("ota_last_synced_bundle_version")
     }
 
     val userState: Flow<PersistedUserState> = context.vizmoDataStore.data
@@ -48,6 +97,50 @@ class VizmoPreferencesRepository(private val context: Context) {
             }
             val parsedInterests = parseCategoryInterestsCsv(prefs[Keys.CATEGORY_INTERESTS])
             val parsedMemberships = parseChannelMembershipsCsv(prefs[Keys.CHANNEL_MEMBERSHIPS])
+            val defaults = VizmoAppSettings()
+            val settings = VizmoAppSettings(
+                appearanceMode = prefs[Keys.APPEARANCE_MODE] ?: defaults.appearanceMode,
+                restrictedMode = prefs[Keys.RESTRICTED_MODE] ?: defaults.restrictedMode,
+                doubleTapSeekSeconds = prefs[Keys.DOUBLE_TAP_SEEK] ?: defaults.doubleTapSeekSeconds,
+                zoomToFillScreen = prefs[Keys.ZOOM_TO_FILL] ?: defaults.zoomToFillScreen,
+                supervisedExperienceEnabled = prefs[Keys.SUPERVISED_EXPERIENCE] ?: defaults.supervisedExperienceEnabled,
+                contentAgeFilter = prefs[Keys.CONTENT_AGE_FILTER] ?: defaults.contentAgeFilter,
+                appLanguage = prefs[Keys.APP_LANGUAGE] ?: defaults.appLanguage,
+                preferredAudioLanguage = prefs[Keys.AUDIO_LANGUAGE] ?: defaults.preferredAudioLanguage,
+                remindBreakEnabled = prefs[Keys.REMIND_BREAK] ?: defaults.remindBreakEnabled,
+                breakReminderMinutes = prefs[Keys.BREAK_MINUTES] ?: defaults.breakReminderMinutes,
+                bedtimeReminderEnabled = prefs[Keys.BEDTIME_REMINDER] ?: defaults.bedtimeReminderEnabled,
+                notifySubscriptions = prefs[Keys.NOTIFY_SUBS] ?: defaults.notifySubscriptions,
+                notifyRecommended = prefs[Keys.NOTIFY_RECOMMENDED] ?: defaults.notifyRecommended,
+                notifyCommentsReplies = prefs[Keys.NOTIFY_COMMENTS] ?: defaults.notifyCommentsReplies,
+                notifyLiveStreams = prefs[Keys.NOTIFY_LIVE] ?: defaults.notifyLiveStreams,
+                notifyDigestOnly = prefs[Keys.NOTIFY_DIGEST] ?: defaults.notifyDigestOnly,
+                pauseWatchHistory = prefs[Keys.PAUSE_WATCH_HISTORY] ?: defaults.pauseWatchHistory,
+                pauseSearchHistory = prefs[Keys.PAUSE_SEARCH_HISTORY] ?: defaults.pauseSearchHistory,
+                keepSubscriptionsPrivate = prefs[Keys.PRIVATE_SUBS] ?: defaults.keepSubscriptionsPrivate,
+                keepSavedPlaylistsPrivate = prefs[Keys.PRIVATE_PLAYLISTS] ?: defaults.keepSavedPlaylistsPrivate,
+                personalizedAdsEnabled = prefs[Keys.PERSONALIZED_ADS] ?: defaults.personalizedAdsEnabled,
+                mobileVideoQuality = prefs[Keys.MOBILE_QUALITY] ?: defaults.mobileVideoQuality,
+                wifiVideoQuality = prefs[Keys.WIFI_QUALITY] ?: defaults.wifiVideoQuality,
+                autoplayNextVideo = prefs[Keys.AUTOPLAY_NEXT] ?: defaults.autoplayNextVideo,
+                playbackInFeeds = prefs[Keys.PLAYBACK_FEEDS] ?: defaults.playbackInFeeds,
+                pictureInPicture = prefs[Keys.PIP_ENABLED] ?: defaults.pictureInPicture,
+                defaultPlaybackSpeed = prefs[Keys.DEFAULT_SPEED] ?: defaults.defaultPlaybackSpeed,
+                captionsEnabled = prefs[Keys.CAPTIONS_ENABLED] ?: defaults.captionsEnabled,
+                captionLanguage = prefs[Keys.CAPTION_LANG] ?: defaults.captionLanguage,
+                captionTextSize = prefs[Keys.CAPTION_SIZE] ?: defaults.captionTextSize,
+                captionStyle = prefs[Keys.CAPTION_STYLE] ?: defaults.captionStyle,
+                dataSavingMode = prefs[Keys.DATA_SAVING] ?: defaults.dataSavingMode,
+                reduceVideoQualityOnMobile = prefs[Keys.REDUCE_VIDEO_QUALITY] ?: defaults.reduceVideoQualityOnMobile,
+                reduceDownloadQuality = prefs[Keys.REDUCE_DOWNLOAD_QUALITY] ?: defaults.reduceDownloadQuality,
+                uploadOverWifiOnly = prefs[Keys.UPLOAD_WIFI_ONLY] ?: defaults.uploadOverWifiOnly,
+                downloadQuality = prefs[Keys.DOWNLOAD_QUALITY] ?: defaults.downloadQuality,
+                downloadOverWifiOnly = prefs[Keys.DOWNLOAD_WIFI_ONLY] ?: defaults.downloadOverWifiOnly,
+                smartDownloadsEnabled = prefs[Keys.SMART_DOWNLOADS] ?: defaults.smartDownloadsEnabled,
+                liveChatDefaultView = prefs[Keys.LIVE_CHAT_VIEW] ?: defaults.liveChatDefaultView,
+                holdPotentiallyInappropriateChat = prefs[Keys.HOLD_INAPPROPRIATE_CHAT] ?: defaults.holdPotentiallyInappropriateChat,
+                showLiveGiftAnimations = prefs[Keys.LIVE_GIFT_ANIMATIONS] ?: defaults.showLiveGiftAnimations
+            )
             PersistedUserState(
                 subscribedChannelIds = prefs[Keys.SUBSCRIBED_CHANNELS]
                     ?: VizmoSampleCatalog.initialSubscribedChannelIds,
@@ -57,7 +150,10 @@ class VizmoPreferencesRepository(private val context: Context) {
                 likedShortIds = prefs[Keys.LIKED_SHORTS] ?: emptySet(),
                 historyVideoIds = historyList,
                 categoryInterests = parsedInterests,
-                channelMembershipsByCreatorId = parsedMemberships
+                channelMembershipsByCreatorId = parsedMemberships,
+                appSettings = settings,
+                lastSyncedBundleVersion = prefs[Keys.LAST_SYNCED_BUNDLE_VERSION]
+                    ?: VizmoLiveReleaseConfig.DEFAULT_BUNDLE_VERSION
             )
         }
         .catch { error ->
@@ -195,5 +291,65 @@ class VizmoPreferencesRepository(private val context: Context) {
             }
             .take(100)
             .toMap()
+    }
+
+    suspend fun clearWatchHistory() {
+        context.vizmoDataStore.edit { prefs ->
+            prefs[Keys.WATCH_HISTORY] = ""
+        }
+    }
+
+    suspend fun saveAppSettings(settings: VizmoAppSettings) {
+        context.vizmoDataStore.edit { prefs ->
+            prefs[Keys.APPEARANCE_MODE] = settings.appearanceMode
+            prefs[Keys.RESTRICTED_MODE] = settings.restrictedMode
+            prefs[Keys.DOUBLE_TAP_SEEK] = settings.doubleTapSeekSeconds
+            prefs[Keys.ZOOM_TO_FILL] = settings.zoomToFillScreen
+            prefs[Keys.SUPERVISED_EXPERIENCE] = settings.supervisedExperienceEnabled
+            prefs[Keys.CONTENT_AGE_FILTER] = settings.contentAgeFilter
+            prefs[Keys.APP_LANGUAGE] = settings.appLanguage
+            prefs[Keys.AUDIO_LANGUAGE] = settings.preferredAudioLanguage
+            prefs[Keys.REMIND_BREAK] = settings.remindBreakEnabled
+            prefs[Keys.BREAK_MINUTES] = settings.breakReminderMinutes
+            prefs[Keys.BEDTIME_REMINDER] = settings.bedtimeReminderEnabled
+            prefs[Keys.NOTIFY_SUBS] = settings.notifySubscriptions
+            prefs[Keys.NOTIFY_RECOMMENDED] = settings.notifyRecommended
+            prefs[Keys.NOTIFY_COMMENTS] = settings.notifyCommentsReplies
+            prefs[Keys.NOTIFY_LIVE] = settings.notifyLiveStreams
+            prefs[Keys.NOTIFY_DIGEST] = settings.notifyDigestOnly
+            prefs[Keys.PAUSE_WATCH_HISTORY] = settings.pauseWatchHistory
+            prefs[Keys.PAUSE_SEARCH_HISTORY] = settings.pauseSearchHistory
+            prefs[Keys.PRIVATE_SUBS] = settings.keepSubscriptionsPrivate
+            prefs[Keys.PRIVATE_PLAYLISTS] = settings.keepSavedPlaylistsPrivate
+            prefs[Keys.PERSONALIZED_ADS] = settings.personalizedAdsEnabled
+            prefs[Keys.MOBILE_QUALITY] = settings.mobileVideoQuality
+            prefs[Keys.WIFI_QUALITY] = settings.wifiVideoQuality
+            prefs[Keys.AUTOPLAY_NEXT] = settings.autoplayNextVideo
+            prefs[Keys.PLAYBACK_FEEDS] = settings.playbackInFeeds
+            prefs[Keys.PIP_ENABLED] = settings.pictureInPicture
+            prefs[Keys.DEFAULT_SPEED] = settings.defaultPlaybackSpeed
+            prefs[Keys.CAPTIONS_ENABLED] = settings.captionsEnabled
+            prefs[Keys.CAPTION_LANG] = settings.captionLanguage
+            prefs[Keys.CAPTION_SIZE] = settings.captionTextSize
+            prefs[Keys.CAPTION_STYLE] = settings.captionStyle
+            prefs[Keys.DATA_SAVING] = settings.dataSavingMode
+            prefs[Keys.REDUCE_VIDEO_QUALITY] = settings.reduceVideoQualityOnMobile
+            prefs[Keys.REDUCE_DOWNLOAD_QUALITY] = settings.reduceDownloadQuality
+            prefs[Keys.UPLOAD_WIFI_ONLY] = settings.uploadOverWifiOnly
+            prefs[Keys.DOWNLOAD_QUALITY] = settings.downloadQuality
+            prefs[Keys.DOWNLOAD_WIFI_ONLY] = settings.downloadOverWifiOnly
+            prefs[Keys.SMART_DOWNLOADS] = settings.smartDownloadsEnabled
+            prefs[Keys.LIVE_CHAT_VIEW] = settings.liveChatDefaultView
+            prefs[Keys.HOLD_INAPPROPRIATE_CHAT] = settings.holdPotentiallyInappropriateChat
+            prefs[Keys.LIVE_GIFT_ANIMATIONS] = settings.showLiveGiftAnimations
+        }
+    }
+
+    suspend fun saveLastSyncedBundleVersion(bundleVersion: String) {
+        val clean = bundleVersion.trim().take(32)
+        if (clean.isBlank()) return
+        context.vizmoDataStore.edit { prefs ->
+            prefs[Keys.LAST_SYNCED_BUNDLE_VERSION] = clean
+        }
     }
 }

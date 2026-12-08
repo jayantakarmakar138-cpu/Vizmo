@@ -84,6 +84,7 @@
         "likedShortIds": { "type": "array", "description": "Liked Shorts IDs" },
         "historyVideoIds": { "type": "array", "description": "Recent watch history video IDs" },
         "categoryInterests": { "type": "object", "description": "Optional map of VideoCategory key to accumulated user interest score (max 20 categories)" },
+        "appSettings": { "type": "object", "description": "Optional map of user Vizmo app preferences (quality, playback, captions, data saving, notifications, privacy)" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" }
       },
@@ -1236,6 +1237,23 @@
     "/platform_revenue/{revenueId}": {
       "schema": { "$ref": "#/entities/PlatformRevenueEntry" },
       "description": "Live automated platform commission and boost revenue entries powering Vizmo Master revenue counters"
+    },
+    "/app_config/{docId}": {
+      "schema": {
+        "title": "AppLiveReleaseConfig",
+        "type": "object",
+        "properties": {
+          "bundleVersion": { "type": "string" },
+          "releaseTag": { "type": "string" },
+          "releaseNotes": { "type": "string" },
+          "announcementBanner": { "type": "string" },
+          "webBundleUrl": { "type": "string" },
+          "forceRefreshToken": { "type": "integer" },
+          "featureFlags": { "type": "object" },
+          "updatedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "description": "Master-Admin-controlled live OTA configuration, feature flags, and version metadata read in real time by installed Vizmo apps"
     }
   }
 }

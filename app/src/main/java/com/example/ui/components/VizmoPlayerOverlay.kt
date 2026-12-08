@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import androidx.compose.material.icons.outlined.DeleteOutline
+
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -70,6 +72,7 @@ import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Crop169
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.Button
@@ -99,12 +102,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -135,6 +146,7 @@ import com.example.data.VizmoAdSurface
 import com.example.data.model.ChannelMembershipRecord
 import com.example.data.model.LiveCheerEvent
 import com.example.data.model.VideoItem
+import com.example.data.model.VizmoAppSettings
 import com.google.ads.interactivemedia.v3.api.AdEvent
 import com.example.ui.theme.VizmoBackground
 import com.example.ui.theme.VizmoChipSurface
@@ -180,6 +192,9 @@ fun VizmoPlayerOverlay(
     onVideoAdImpression: (VideoItem, VizmoAdFormat) -> Unit = { _, _ -> },
     onWatchTimeTick: (Long) -> Unit = {},
     onToggleCommentLike: (String) -> Unit = {},
+    onDeleteComment: (String) -> Unit = {},
+    currentUserId: String = "",
+    isMasterAdmin: Boolean = false,
     activeLiveCheers: List<LiveCheerEvent> = emptyList(),
     latestLiveCheerBanner: LiveCheerEvent? = null,
     activeMembership: ChannelMembershipRecord? = null,
@@ -188,10 +203,12 @@ fun VizmoPlayerOverlay(
     onSignInPrompt: () -> Unit = {},
     onOpenLiveGiftPicker: () -> Unit = {},
     onOpenMembershipSheet: () -> Unit = {},
+    appSettings: VizmoAppSettings = VizmoAppSettings(),
     modifier: Modifier = Modifier
 ) {
     val isYouTubeSource = !activeVideo.youtubeVideoId.isNullOrBlank()
-    var useFallbackExoPlayer by remember(activeVideo.id) { mutableStateOf(false) }
+    var fallbackVideoId by remember { mutableStateOf<String?>(null) }
+    val useFallbackExoPlayer = fallbackVideoId == activeVideo.id
     val useYouTube = isYouTubeSource && !useFallbackExoPlayer
     val isExpiredLiveReplay = activeVideo.isLiveReplay && activeVideo.isExpiredLiveReplay()
     val hasPlayableLiveReplayStream = !activeVideo.isLiveReplay ||
@@ -200,7 +217,9 @@ fun VizmoPlayerOverlay(
     val ytController = rememberYouTubePlayerController()
     val coroutineScope = rememberCoroutineScope()
     val watchListState = rememberLazyListState()
+    val desktopUpNextListState = rememberLazyListState()
     val commentFocusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
 
     val context = LocalContext.current
     var isPlayingImaAd by remember(activeVideo.id) { mutableStateOf(false) }
@@ -270,7 +289,10 @@ fun VizmoPlayerOverlay(
     var localError by remember { mutableStateOf(false) }
     var localDurationMs by remember { mutableLongStateOf(0L) }
     var localPositionMs by remember { mutableLongStateOf(0L) }
-    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    val configuredDefaultSpeed = remember(appSettings.defaultPlaybackSpeed) {
+        parsePlaybackSpeedSetting(appSettings.defaultPlaybackSpeed)
+    }
+    var playbackSpeed by remember { mutableFloatStateOf(configuredDefaultSpeed) }
     var showPlayerControls by remember { mutableStateOf(true) }
     var codecRecoveryAttempts by remember(activeVideo.id) { mutableIntStateOf(0) }
     var resumePositionMs by remember(activeVideo.id) { mutableLongStateOf(0L) }
@@ -279,6 +301,26 @@ fun VizmoPlayerOverlay(
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestUseYouTube = androidx.compose.runtime.rememberUpdatedState(useYouTube)
     val latestIsPausedForAd = androidx.compose.runtime.rememberUpdatedState(isPausedForAd)
+    val latestAutoplayNext = androidx.compose.runtime.rememberUpdatedState(appSettings.autoplayNextVideo)
+    val latestUpNextVideos = androidx.compose.runtime.rememberUpdatedState(upNextVideos)
+    val latestOnSelectUpNext = androidx.compose.runtime.rememberUpdatedState(onSelectUpNext)
+
+    LaunchedEffect(configuredDefaultSpeed) {
+        playbackSpeed = configuredDefaultSpeed
+        if (useYouTube) {
+            ytController.setPlaybackRate(configuredDefaultSpeed)
+        } else {
+            exoPlayer.setPlaybackSpeed(configuredDefaultSpeed)
+        }
+    }
+
+    LaunchedEffect(isFullscreen, appSettings.zoomToFillScreen) {
+        playerView.resizeMode = if (isFullscreen && appSettings.zoomToFillScreen) {
+            AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        } else {
+            AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+    }
 
     DisposableEffect(lifecycleOwner, exoPlayer, playerView) {
         val observer = LifecycleEventObserver { _, event ->
@@ -328,6 +370,16 @@ fun VizmoPlayerOverlay(
                 isPlayingImaAd = exoPlayer.isPlayingAd
                 if (exoPlayer.duration > 0) {
                     localDurationMs = exoPlayer.duration
+                }
+                if (playbackState == Player.STATE_ENDED &&
+                    !exoPlayer.isPlayingAd &&
+                    latestAutoplayNext.value
+                ) {
+                    val currentId = latestVideoState.value.id
+                    val nextVideo = latestUpNextVideos.value.firstOrNull { it.id != currentId }
+                    if (nextVideo != null) {
+                        latestOnSelectUpNext.value(nextVideo)
+                    }
                 }
             }
 
@@ -381,6 +433,18 @@ fun VizmoPlayerOverlay(
         }
     }
 
+    LaunchedEffect(activeVideo.id) {
+        fallbackVideoId = null
+        playbackSpeed = configuredDefaultSpeed
+        showPlayerControls = true
+        if (watchListState.firstVisibleItemIndex > 0 || watchListState.firstVisibleItemScrollOffset > 0) {
+            runCatching { watchListState.animateScrollToItem(0) }
+        }
+        if (desktopUpNextListState.firstVisibleItemIndex > 0 || desktopUpNextListState.firstVisibleItemScrollOffset > 0) {
+            runCatching { desktopUpNextListState.animateScrollToItem(0) }
+        }
+    }
+
     LaunchedEffect(
         activeVideo.id,
         activeVideo.videoUrl,
@@ -388,17 +452,24 @@ fun VizmoPlayerOverlay(
         activeVideo.liveReplayExpired,
         useYouTube
     ) {
+        // Always stop and reset the previous stream cleanly before loading the newly selected video
+        isPlayingImaAd = false
+        resumePositionMs = 0L
+        localPositionMs = 0L
+        currentPositionSnapshotMs = 0L
+        localDurationMs = 0L
+        localFirstFrame = false
+        localError = false
+
         if (!useYouTube) {
+            ytController.stopAndClear()
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+            exoPlayer.seekTo(0L)
+
             if (isUnavailableLiveReplay) {
-                exoPlayer.stop()
-                exoPlayer.clearMediaItems()
                 localIsPlaying = false
-                localFirstFrame = false
                 localIsBuffering = false
-                localError = false
-                localPositionMs = 0L
-                currentPositionSnapshotMs = 0L
-                localDurationMs = 0L
                 return@LaunchedEffect
             }
 
@@ -409,12 +480,7 @@ fun VizmoPlayerOverlay(
                 activeVideo.videoUrl.isBlank() || activeVideo.videoUrl.startsWith("vizmo://") -> activeVideo.fallbackStreamUrl
                 else -> activeVideo.videoUrl
             }
-            localFirstFrame = false
             localIsBuffering = true
-            localError = false
-            localPositionMs = 0L
-            currentPositionSnapshotMs = 0L
-            localDurationMs = 0L
 
             val shouldAttachImaAds = isExpanded &&
                 !activeVideo.isLiveReplay &&
@@ -436,14 +502,20 @@ fun VizmoPlayerOverlay(
             }
 
             exoPlayer.setMediaItem(mediaItem)
+            exoPlayer.setPlaybackSpeed(playbackSpeed)
             if (!isLifecycleStopped && !isPausedForAd) {
+                playerView.onResume()
                 exoPlayer.prepare()
                 exoPlayer.playWhenReady = true
             }
-            exoPlayer.setPlaybackSpeed(playbackSpeed)
         } else {
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
+            localIsPlaying = false
+            localIsBuffering = false
+            activeVideo.youtubeVideoId?.takeIf { it.isNotBlank() }?.let { ytId ->
+                ytController.loadVideo(ytId)
+            }
         }
     }
 
@@ -480,8 +552,8 @@ fun VizmoPlayerOverlay(
     LaunchedEffect(activeVideo.id, useYouTube) {
         if (useYouTube) {
             delay(4500L)
-            if (!ytController.isReady || ytController.errorCode != null) {
-                useFallbackExoPlayer = true
+            if (!ytController.isReady || ytController.errorCode != null || (ytController.isVideoLoading && !ytController.isPlaying)) {
+                fallbackVideoId = activeVideo.id
             }
         }
     }
@@ -557,7 +629,16 @@ fun VizmoPlayerOverlay(
                 autoplay = true,
                 loop = false,
                 showNativeControls = false,
-                onError = { useFallbackExoPlayer = true },
+                onEnded = {
+                    if (latestAutoplayNext.value) {
+                        val currentId = latestVideoState.value.id
+                        val nextVideo = latestUpNextVideos.value.firstOrNull { it.id != currentId }
+                        if (nextVideo != null) {
+                            latestOnSelectUpNext.value(nextVideo)
+                        }
+                    }
+                },
+                onError = { fallbackVideoId = latestVideoState.value.id },
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -595,7 +676,11 @@ fun VizmoPlayerOverlay(
         }
     }
 
+    var isTheaterMode by remember { mutableStateOf(true) }
+    var isCommentFieldFocused by remember { mutableStateOf(false) }
+
     if (isExpanded) {
+        val seekSecondsForKeys = appSettings.doubleTapSeekSeconds.coerceIn(5, 60)
         BoxWithConstraints(
             modifier = modifier
                 .fillMaxSize()
@@ -610,20 +695,102 @@ fun VizmoPlayerOverlay(
                         Modifier
                     }
                 )
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.type == KeyEventType.KeyDown && !isCommentFieldFocused) {
+                        when (keyEvent.key) {
+                            Key.Spacebar, Key.K, Key.MediaPlayPause -> {
+                                if (!isUnavailableLiveReplay && !isPlayingImaAd) {
+                                    showPlayerControls = true
+                                    if (useYouTube) {
+                                        ytController.togglePlayPause()
+                                    } else {
+                                        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                                    }
+                                    true
+                                } else false
+                            }
+                            Key.J -> {
+                                if (!isUnavailableLiveReplay && !isPlayingImaAd) {
+                                    showPlayerControls = true
+                                    if (useYouTube) {
+                                        val nextSec = (ytController.currentTimeSeconds - seekSecondsForKeys.toFloat()).coerceAtLeast(0f)
+                                        ytController.seekTo(nextSec)
+                                    } else {
+                                        val nextMs = (exoPlayer.currentPosition - seekSecondsForKeys * 1_000L).coerceAtLeast(0L)
+                                        exoPlayer.seekTo(nextMs)
+                                        localPositionMs = nextMs
+                                    }
+                                    true
+                                } else false
+                            }
+                            Key.L -> {
+                                if (!isUnavailableLiveReplay && !isPlayingImaAd) {
+                                    showPlayerControls = true
+                                    if (useYouTube) {
+                                        val maxSec = ytController.durationSeconds.takeIf { it > 0f } ?: Float.MAX_VALUE
+                                        val nextSec = (ytController.currentTimeSeconds + seekSecondsForKeys.toFloat()).coerceAtMost(maxSec)
+                                        ytController.seekTo(nextSec)
+                                    } else {
+                                        val maxDur = exoPlayer.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+                                        val nextMs = (exoPlayer.currentPosition + seekSecondsForKeys * 1_000L).coerceAtMost(maxDur)
+                                        exoPlayer.seekTo(nextMs)
+                                        localPositionMs = nextMs
+                                    }
+                                    true
+                                } else false
+                            }
+                            Key.F -> {
+                                onToggleFullscreen()
+                                true
+                            }
+                            Key.T -> {
+                                isTheaterMode = !isTheaterMode
+                                true
+                            }
+                            Key.Escape, Key.Back -> {
+                                if (isFullscreen) {
+                                    onToggleFullscreen()
+                                } else {
+                                    onMinimize()
+                                }
+                                true
+                            }
+                            else -> false
+                        }
+                    } else {
+                        false
+                    }
+                }
                 .testTag("expanded_watch_screen"),
             contentAlignment = Alignment.TopCenter
         ) {
-            val isTwoPaneDesktop = !isFullscreen && maxWidth >= 900.dp
-            val isMediumTablet = !isFullscreen && maxWidth in 600.dp..899.dp
-            val cappedPlayerHeight = (maxHeight * if (isTwoPaneDesktop) 0.56f else 0.44f).coerceAtLeast(220.dp)
+            val playerLayoutMetrics = resolveVizmoLayoutMetrics(
+                widthDp = maxWidth.value.toInt(),
+                isSidebarExpanded = false
+            )
+            val supportsTheaterMode = !isFullscreen && playerLayoutMetrics.useTheaterWatchMode
+            val isCenteredTheater = supportsTheaterMode && isTheaterMode
+            val isTwoPaneDesktop = !isFullscreen && maxWidth >= 900.dp && !isCenteredTheater
+            val isMediumTablet = !isFullscreen && maxWidth in 600.dp..899.dp && !isCenteredTheater
+            val isTvPlayer = playerLayoutMetrics.isTvHighContrast
+            val cappedPlayerHeight = (maxHeight * when {
+                isCenteredTheater && isTvPlayer -> 0.66f
+                isCenteredTheater -> 0.62f
+                isTwoPaneDesktop -> 0.56f
+                else -> 0.44f
+            }).coerceAtLeast(220.dp)
             val filteredUpNext = remember(upNextVideos, activeVideo.id) {
                 upNextVideos.filter { it.id != activeVideo.id }
             }
 
             Row(
                 modifier = when {
+                    isCenteredTheater -> Modifier
+                        .widthIn(max = if (isTvPlayer) 1600.dp else 1280.dp)
+                        .fillMaxSize()
+                        .padding(horizontal = if (isTvPlayer) 32.dp else 20.dp, vertical = 10.dp)
                     isTwoPaneDesktop -> Modifier
-                        .widthIn(max = 1400.dp)
+                        .widthIn(max = 1440.dp)
                         .fillMaxSize()
                         .padding(horizontal = 20.dp, vertical = 12.dp)
                     isMediumTablet -> Modifier
@@ -636,15 +803,29 @@ fun VizmoPlayerOverlay(
                 Column(
                     modifier = Modifier
                         .weight(if (isTwoPaneDesktop) 0.66f else 1f)
-                        .fillMaxHeight()
+                        .fillMaxHeight(),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     // Top Player Viewport (Unified Vizmo custom Chrome & Tap Shield over YouTube IFrame / ExoPlayer + IMA SDK)
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .then(
+                                if (isCenteredTheater) {
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(if (isTvPlayer) 18.dp else 14.dp))
+                                        .background(Color(0xFF0A0A0D))
+                                } else {
+                                    Modifier.fillMaxWidth()
+                                }
+                            )
                             .then(
                                 when {
                                     isFullscreen -> Modifier.fillMaxSize()
+                                    isCenteredTheater -> Modifier
+                                        .heightIn(max = cappedPlayerHeight)
+                                        .aspectRatio(16f / 9f)
+                                        .clip(RoundedCornerShape(if (isTvPlayer) 18.dp else 14.dp))
                                     isTwoPaneDesktop -> Modifier
                                         .heightIn(max = cappedPlayerHeight)
                                         .aspectRatio(16f / 9f)
@@ -655,6 +836,7 @@ fun VizmoPlayerOverlay(
                                     else -> Modifier.aspectRatio(16f / 9f)
                                 }
                             )
+                            .clipToBounds()
                             .background(Color.Black)
                             .then(
                                 if (!isPlayingImaAd) {
@@ -833,6 +1015,11 @@ fun VizmoPlayerOverlay(
                                 onClick = if (isFullscreen) onToggleFullscreen else onMinimize,
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
+                                    .vizmoFocusHighlight(
+                                        shape = CircleShape,
+                                        isTvMode = isTvPlayer,
+                                        onActivate = if (isFullscreen) onToggleFullscreen else onMinimize
+                                    )
                                     .testTag("player_minimize_button")
                             ) {
                                 Icon(
@@ -906,8 +1093,9 @@ fun VizmoPlayerOverlay(
                             }
                         }
 
-                        // Center controls: Replay 10s, Play/Pause, Forward 10s
+                        // Center controls: Replay, Play/Pause, Forward (honors user seek preference)
                         if (!isUnavailableLiveReplay) {
+                        val seekSeconds = appSettings.doubleTapSeekSeconds.coerceIn(5, 60)
                         Row(
                             modifier = Modifier.align(Alignment.Center),
                             verticalAlignment = Alignment.CenterVertically,
@@ -916,19 +1104,35 @@ fun VizmoPlayerOverlay(
                             IconButton(
                                 onClick = {
                                     if (useYouTube) {
-                                        val nextSec = (ytController.currentTimeSeconds - 10f).coerceAtLeast(0f)
+                                        val nextSec = (ytController.currentTimeSeconds - seekSeconds.toFloat()).coerceAtLeast(0f)
                                         ytController.seekTo(nextSec)
                                     } else {
-                                        val nextMs = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+                                        val nextMs = (exoPlayer.currentPosition - seekSeconds * 1_000L).coerceAtLeast(0L)
                                         exoPlayer.seekTo(nextMs)
                                         localPositionMs = nextMs
                                     }
                                 },
-                                modifier = Modifier.minimumInteractiveComponentSize()
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .vizmoFocusHighlight(
+                                        shape = CircleShape,
+                                        isTvMode = isTvPlayer,
+                                        onActivate = {
+                                            if (useYouTube) {
+                                                val nextSec = (ytController.currentTimeSeconds - seekSeconds.toFloat()).coerceAtLeast(0f)
+                                                ytController.seekTo(nextSec)
+                                            } else {
+                                                val nextMs = (exoPlayer.currentPosition - seekSeconds * 1_000L).coerceAtLeast(0L)
+                                                exoPlayer.seekTo(nextMs)
+                                                localPositionMs = nextMs
+                                            }
+                                        }
+                                    )
+                                    .testTag("player_rewind_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Replay10,
-                                    contentDescription = "Rewind 10 seconds",
+                                    contentDescription = "Rewind $seekSeconds seconds",
                                     tint = Color.White,
                                     modifier = Modifier.size(32.dp)
                                 )
@@ -937,6 +1141,17 @@ fun VizmoPlayerOverlay(
                                 modifier = Modifier
                                     .size(56.dp)
                                     .clip(CircleShape)
+                                    .vizmoFocusHighlight(
+                                        shape = CircleShape,
+                                        isTvMode = isTvPlayer,
+                                        onActivate = {
+                                            if (useYouTube) {
+                                                ytController.togglePlayPause()
+                                            } else {
+                                                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                                            }
+                                        }
+                                    )
                                     .background(Color.Black.copy(alpha = 0.65f))
                                     .clickable {
                                         if (useYouTube) {
@@ -959,20 +1174,38 @@ fun VizmoPlayerOverlay(
                                 onClick = {
                                     if (useYouTube) {
                                         val maxSec = ytController.durationSeconds.takeIf { it > 0f } ?: Float.MAX_VALUE
-                                        val nextSec = (ytController.currentTimeSeconds + 10f).coerceAtMost(maxSec)
+                                        val nextSec = (ytController.currentTimeSeconds + seekSeconds.toFloat()).coerceAtMost(maxSec)
                                         ytController.seekTo(nextSec)
                                     } else {
                                         val maxDur = exoPlayer.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
-                                        val nextMs = (exoPlayer.currentPosition + 10_000L).coerceAtMost(maxDur)
+                                        val nextMs = (exoPlayer.currentPosition + seekSeconds * 1_000L).coerceAtMost(maxDur)
                                         exoPlayer.seekTo(nextMs)
                                         localPositionMs = nextMs
                                     }
                                 },
-                                modifier = Modifier.minimumInteractiveComponentSize()
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .vizmoFocusHighlight(
+                                        shape = CircleShape,
+                                        isTvMode = isTvPlayer,
+                                        onActivate = {
+                                            if (useYouTube) {
+                                                val maxSec = ytController.durationSeconds.takeIf { it > 0f } ?: Float.MAX_VALUE
+                                                val nextSec = (ytController.currentTimeSeconds + seekSeconds.toFloat()).coerceAtMost(maxSec)
+                                                ytController.seekTo(nextSec)
+                                            } else {
+                                                val maxDur = exoPlayer.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+                                                val nextMs = (exoPlayer.currentPosition + seekSeconds * 1_000L).coerceAtMost(maxDur)
+                                                exoPlayer.seekTo(nextMs)
+                                                localPositionMs = nextMs
+                                            }
+                                        }
+                                    )
+                                    .testTag("player_forward_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Forward10,
-                                    contentDescription = "Forward 10 seconds",
+                                    contentDescription = "Forward $seekSeconds seconds",
                                     tint = Color.White,
                                     modifier = Modifier.size(32.dp)
                                 )
@@ -980,7 +1213,7 @@ fun VizmoPlayerOverlay(
                         }
                         }
 
-                        // Bottom bar: Time + Fullscreen + Orange Scrub Slider
+                        // Bottom bar: Time + Theater Mode (Desktop/TV) + Fullscreen + Orange Scrub Slider
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1005,17 +1238,46 @@ fun VizmoPlayerOverlay(
                                         fontWeight = FontWeight.Medium
                                     )
                                 )
-                                IconButton(
-                                    onClick = onToggleFullscreen,
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("player_fullscreen_button")
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                                        contentDescription = "Toggle fullscreen",
-                                        tint = Color.White
-                                    )
+                                    if (supportsTheaterMode) {
+                                        IconButton(
+                                            onClick = { isTheaterMode = !isTheaterMode },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .vizmoFocusHighlight(
+                                                    shape = CircleShape,
+                                                    isTvMode = isTvPlayer,
+                                                    onActivate = { isTheaterMode = !isTheaterMode }
+                                                )
+                                                .testTag("player_theater_mode_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Crop169,
+                                                contentDescription = if (isTheaterMode) "Exit theater mode" else "Enter theater mode",
+                                                tint = if (isTheaterMode) VizmoOrange else Color.White
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = onToggleFullscreen,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .vizmoFocusHighlight(
+                                                shape = CircleShape,
+                                                isTvMode = isTvPlayer,
+                                                onActivate = onToggleFullscreen
+                                            )
+                                            .testTag("player_fullscreen_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                                            contentDescription = "Toggle fullscreen",
+                                            tint = Color.White
+                                        )
+                                    }
                                 }
                             }
                             if (effectiveDurationSec > 0f) {
@@ -1057,7 +1319,9 @@ fun VizmoPlayerOverlay(
             if (!isFullscreen) {
                 LazyColumn(
                     state = watchListState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
                     contentPadding = PaddingValues(bottom = 24.dp)
                 ) {
                     item(key = "watch_meta") {
@@ -1247,41 +1511,13 @@ fun VizmoPlayerOverlay(
                                         )
                                     }
                                 }
-                                Row(
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .clip(RoundedCornerShape(22.dp))
-                                        .background(if (isSubscribed) VizmoChipSurface else VizmoOrange)
-                                        .then(
-                                            if (isSubscribed) {
-                                                Modifier.border(
-                                                    width = 1.dp,
-                                                    color = VizmoOrange.copy(alpha = 0.65f),
-                                                    shape = RoundedCornerShape(22.dp)
-                                                )
-                                            } else Modifier
-                                        )
-                                        .clickable(onClick = onToggleSubscribe)
-                                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                                        .testTag("player_subscribe_button"),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    if (isSubscribed) {
-                                        Icon(
-                                            imageVector = Icons.Filled.NotificationsActive,
-                                            contentDescription = null,
-                                            tint = VizmoOrange,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
-                                    Text(
-                                        text = if (isSubscribed) "Subscribed" else "Subscribe",
-                                        style = MaterialTheme.typography.labelLarge.copy(
-                                            color = if (isSubscribed) VizmoTextPrimary else Color.White,
-                                            fontWeight = FontWeight.Bold
-                                        ),
-                                        maxLines = 1
+                                if (!isOwnChannel) {
+                                    SubscribeControlButton(
+                                        isSubscribed = isSubscribed,
+                                        channelName = activeVideo.channel.name,
+                                        onToggleSubscribe = onToggleSubscribe,
+                                        style = SubscribeButtonStyle.PLAYER_ORANGE,
+                                        testTagPrefix = "player_subscribe_button"
                                     )
                                 }
                             }
@@ -1421,19 +1657,6 @@ fun VizmoPlayerOverlay(
                                     onClick = onToggleWatchLater,
                                     modifier = Modifier.testTag("player_save_button")
                                 )
-                            }
-                            if (MonetizationEngine.isVideoMonetizationOn(activeVideo.channel, activeVideo.formatType)) {
-                                item {
-                                    Box(
-                                        modifier = Modifier.height(40.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        MonetizationOnBadge(
-                                            tagId = "player_${activeVideo.id}",
-                                            compact = false
-                                        )
-                                    }
-                                }
                             }
                         }
                     }
@@ -1661,6 +1884,7 @@ fun VizmoPlayerOverlay(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .focusRequester(commentFocusRequester)
+                                                .onFocusChanged { isCommentFieldFocused = it.isFocused }
                                                 .testTag("player_comment_input")
                                         )
                                     }
@@ -1753,28 +1977,60 @@ fun VizmoPlayerOverlay(
                                                 color = VizmoTextPrimary
                                             )
                                             Spacer(modifier = Modifier.height(4.dp))
+                                            val canDeleteComment = isMasterAdmin ||
+                                                (currentUserId.isNotBlank() && comment.userId == currentUserId)
                                             Row(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .clickable { onToggleCommentLike(comment.id) }
-                                                    .padding(vertical = 4.dp, horizontal = 4.dp)
-                                                    .testTag("comment_like_${comment.id}"),
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                                             ) {
-                                                Icon(
-                                                    imageVector = if (comment.isLiked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
-                                                    contentDescription = "Like comment",
-                                                    tint = if (comment.isLiked) VizmoOrange else VizmoTextSecondary,
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                                Text(
-                                                    text = formatCompactCount(comment.likesCount),
-                                                    style = MaterialTheme.typography.labelSmall.copy(
-                                                        color = if (comment.isLiked) VizmoOrange else VizmoTextSecondary,
-                                                        fontWeight = FontWeight.Medium
+                                                Row(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .clickable { onToggleCommentLike(comment.id) }
+                                                        .padding(vertical = 4.dp, horizontal = 4.dp)
+                                                        .testTag("comment_like_${comment.id}"),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (comment.isLiked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
+                                                        contentDescription = "Like comment",
+                                                        tint = if (comment.isLiked) VizmoOrange else VizmoTextSecondary,
+                                                        modifier = Modifier.size(14.dp)
                                                     )
-                                                )
+                                                    Text(
+                                                        text = formatCompactCount(comment.likesCount),
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            color = if (comment.isLiked) VizmoOrange else VizmoTextSecondary,
+                                                            fontWeight = FontWeight.Medium
+                                                        )
+                                                    )
+                                                }
+                                                if (canDeleteComment) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(12.dp))
+                                                            .clickable { onDeleteComment(comment.id) }
+                                                            .padding(vertical = 4.dp, horizontal = 6.dp)
+                                                            .testTag("comment_delete_${comment.id}"),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Outlined.DeleteOutline,
+                                                            contentDescription = "Delete your comment",
+                                                            tint = VizmoTextSecondary,
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                        Text(
+                                                            text = "Delete",
+                                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                                color = VizmoTextSecondary,
+                                                                fontWeight = FontWeight.Medium
+                                                            )
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -1817,9 +2073,17 @@ fun VizmoPlayerOverlay(
                         ) { nextVideo ->
                             VideoCard(
                                 video = nextVideo,
-                                onVideoClick = { onSelectUpNext(nextVideo) },
+                                onInlinePlayClick = {
+                                    focusManager.clearFocus()
+                                    onSelectUpNext(nextVideo)
+                                },
+                                onVideoClick = {
+                                    focusManager.clearFocus()
+                                    onSelectUpNext(nextVideo)
+                                },
                                 onChannelClick = { onChannelClick(nextVideo.channel.id) },
-                                onOptionsClick = { onOptionsClick(nextVideo) }
+                                onOptionsClick = { onOptionsClick(nextVideo) },
+                                isUpNextCard = true
                             )
                         }
                     }
@@ -1829,6 +2093,7 @@ fun VizmoPlayerOverlay(
 
                 if (isTwoPaneDesktop) {
                     LazyColumn(
+                        state = desktopUpNextListState,
                         modifier = Modifier
                             .weight(0.34f)
                             .widthIn(min = 290.dp, max = 420.dp)
@@ -1853,10 +2118,18 @@ fun VizmoPlayerOverlay(
                         ) { nextVideo ->
                             VideoCard(
                                 video = nextVideo,
-                                onVideoClick = { onSelectUpNext(nextVideo) },
+                                onInlinePlayClick = {
+                                    focusManager.clearFocus()
+                                    onSelectUpNext(nextVideo)
+                                },
+                                onVideoClick = {
+                                    focusManager.clearFocus()
+                                    onSelectUpNext(nextVideo)
+                                },
                                 onChannelClick = { onChannelClick(nextVideo.channel.id) },
                                 onOptionsClick = { onOptionsClick(nextVideo) },
-                                isGridCard = true
+                                isGridCard = true,
+                                isUpNextCard = true
                             )
                         }
                     }
@@ -2022,6 +2295,13 @@ private fun formatTimeMs(ms: Long): String {
     val minutes = totalSeconds / 60L
     val seconds = totalSeconds % 60L
     return String.format("%d:%02d", minutes, seconds)
+}
+
+internal fun parsePlaybackSpeedSetting(label: String): Float {
+    val normalized = label.trim().lowercase()
+    if (normalized.isBlank() || normalized.contains("normal")) return 1.0f
+    val numeric = normalized.removeSuffix("x").trim().toFloatOrNull()
+    return numeric?.coerceIn(0.5f, 2.0f) ?: 1.0f
 }
 
 private tailrec fun Context.findVizmoActivity(): Activity? = when (this) {

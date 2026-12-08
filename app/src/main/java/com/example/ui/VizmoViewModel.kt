@@ -1,5 +1,7 @@
 package com.example.ui
 
+import kotlinx.coroutines.flow.first
+
 import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
@@ -87,6 +89,7 @@ import com.example.data.model.VideoComment
 import com.example.data.model.VideoFormatType
 import com.example.data.model.VideoItem
 import com.example.data.model.VirtualGiftOption
+import com.example.data.model.VizmoAppSettings
 import com.example.data.model.VizmoTab
 import com.example.data.model.buildCreatorTimeline
 import com.example.data.model.buildSupportDeviceInfo
@@ -113,6 +116,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -331,6 +335,9 @@ data class VizmoUiState(
     val masterPendingKycRequests: List<MasterKycPendingItem> = emptyList(),
     val isMasterBatchDisbursing: Boolean = false,
     val masterApprovingKycUid: String? = null,
+    val appSettings: VizmoAppSettings = VizmoAppSettings(),
+    val liveUpdateState: com.example.data.VizmoLiveUpdateUiState = com.example.data.VizmoLiveUpdateUiState(),
+    val isPublishingLiveUpdate: Boolean = false,
     val snackbarMessage: String? = null
 ) {
     val unreadNotificationsCount: Int
@@ -601,6 +608,16 @@ data class VizmoUiState(
 
     val activeOwnerLiveReplays: List<CreatorMediaItem>
         get() = userUploadedTimeline.filter { it.isLiveReplay && !it.isLive && !it.isExpiredLiveReplay() }
+
+    val userOwnPosts: List<CreatorPost>
+        get() {
+            val uid = userProfile.uid.ifBlank { "guest_creator" }
+            val fromFeed = communityPosts.filter { it.creatorId == uid }
+            val fromChannel = channels.firstOrNull { it.id == uid }?.posts.orEmpty()
+            return (fromFeed + fromChannel)
+                .distinctBy { it.id }
+                .sortedByDescending { it.createdAtMillis }
+        }
 }
 
 private data class TransientUiState(
@@ -717,7 +734,23 @@ private data class TransientUiState(
     val masterPendingKycRequests: List<MasterKycPendingItem> = emptyList(),
     val isMasterBatchDisbursing: Boolean = false,
     val masterApprovingKycUid: String? = null,
+    val localAppSettingsOverride: VizmoAppSettings? = null,
+    val localProfileEditOverride: PendingProfileEditOverride? = null,
+    val localKycSummaryOverride: CreatorPayoutKycSummary? = null,
+    val deletedCommentIds: Set<String> = emptySet(),
+    val liveUpdateState: com.example.data.VizmoLiveUpdateUiState = com.example.data.VizmoLiveUpdateUiState(),
+    val isPublishingLiveUpdate: Boolean = false,
+    val localMonetizationStatusOverride: MonetizationSetupStatus? = null,
     val snackbarMessage: String? = null
+)
+
+data class PendingProfileEditOverride(
+    val name: String,
+    val handle: String,
+    val avatarInitials: String,
+    val bio: String,
+    val avatarPhotoUri: String?,
+    val coverPhotoUri: String?
 )
 
 data class MasterKycPendingItem(
@@ -773,6 +806,7 @@ class VizmoViewModel(
                 flowOf(Result.success(emptyList()))
             } else {
                 firestoreRepository.observeVideoComments(videoId)
+                    .onStart { emit(Result.success(emptyList())) }
             }
         }
 
@@ -785,6 +819,7 @@ class VizmoViewModel(
                 flowOf(Result.success(emptyList()))
             } else {
                 firestoreRepository.observeVideoComments(shortId)
+                    .onStart { emit(Result.success(emptyList())) }
             }
         }
 
@@ -797,6 +832,7 @@ class VizmoViewModel(
                 flowOf(Result.success(emptyList()))
             } else {
                 firestoreRepository.observeLiveCheersForVideo(videoId)
+                    .onStart { emit(Result.success(emptyList())) }
             }
         }
 
@@ -1048,7 +1084,8 @@ class VizmoViewModel(
                 endedLiveExpiresAtByVideoId = transient.endedLiveExpiresAtByVideoId,
                 endedLiveVideoUrlByVideoId = transient.endedLiveVideoUrlByVideoId,
                 endedLiveStoragePathByVideoId = transient.endedLiveStoragePathByVideoId,
-                deletedMediaIds = transient.deletedMediaIds
+                deletedMediaIds = transient.deletedMediaIds,
+                deletedCommentIds = transient.deletedCommentIds
             ),
             extraImpressions = transient.impressionsByMediaId,
             extraClicks = transient.clicksByMediaId,
@@ -1155,7 +1192,7 @@ class VizmoViewModel(
         val remoteMonetizationApp = remote.monetizationApplicationResult.getOrNull()
         latestPayoutSettings = remotePayoutSettings
 
-        val baseActiveProfile = remoteCreator?.toUserProfile(currentUserEmail, currentUserPhone)
+        val rawBaseActiveProfile = remoteCreator?.toUserProfile(currentUserEmail, currentUserPhone)
             ?: transient.guestProfileOverride
             ?: VizmoSampleCatalog.userProfile.copy(
                 uid = currentUserId,
@@ -1169,17 +1206,29 @@ class VizmoViewModel(
                 email = currentUserEmail,
                 phoneNumber = currentUserPhone
             )
+        val baseActiveProfile = transient.localProfileEditOverride?.let { edit ->
+            rawBaseActiveProfile.copy(
+                name = edit.name,
+                handle = edit.handle,
+                avatarInitials = edit.avatarInitials,
+                bio = edit.bio,
+                avatarPhotoUri = edit.avatarPhotoUri,
+                coverPhotoUri = edit.coverPhotoUri
+            )
+        } ?: rawBaseActiveProfile
 
         val resolvedSetupStatus = when {
             remoteMonetizationApp != null -> MonetizationSetupStatus.fromFirestoreValue(remoteMonetizationApp.status)
             remoteCreator != null && remoteCreator.monetizationSetupStatus.isNotBlank() ->
                 MonetizationSetupStatus.fromFirestoreValue(remoteCreator.monetizationSetupStatus)
             remotePayoutSettings != null -> MonetizationSetupStatus.fromFirestoreValue(remotePayoutSettings.kycStatus)
+            transient.localMonetizationStatusOverride != null -> transient.localMonetizationStatusOverride
             else -> baseActiveProfile.monetizationSetupStatus
         }
         val resolvedSetupCompleted = remoteCreator?.monetizationSetupCompleted == true ||
             remoteMonetizationApp != null ||
             remotePayoutSettings != null ||
+            transient.localKycSummaryOverride != null ||
             resolvedSetupStatus != MonetizationSetupStatus.NOT_SUBMITTED
 
         val kycSummary = when {
@@ -1221,12 +1270,15 @@ class VizmoViewModel(
                 kycStatus = resolvedSetupStatus,
                 reviewNotes = remoteMonetizationApp.reviewNotes.orEmpty()
             )
+            transient.localKycSummaryOverride != null -> transient.localKycSummaryOverride
             else -> baseActiveProfile.payoutKycSummary
         }
 
         val liveOwnChannelSubs = if (currentUserId.isNotBlank()) {
             val remoteStatSubs = remoteChannelStats[currentUserId]
-            val baseSubs = remoteStatSubs ?: baseActiveProfile.subscriberCount
+            val baseSubs = remoteCreator?.subscriberCount
+                ?: remoteStatSubs
+                ?: baseActiveProfile.subscriberCount
             val pendingDelta = transient.pendingSubDeltaByChannel[currentUserId] ?: 0L
             (baseSubs + pendingDelta).coerceAtLeast(0L)
         } else {
@@ -1384,7 +1436,9 @@ class VizmoViewModel(
         val activeCheerStreamId = transient.activeLiveBroadcast?.videoId
             ?: transient.giftPickerVideoId
             ?: transient.activeVideoId
-        val remoteCheers = remote.activeLiveCheersResult.getOrNull().orEmpty().map { it.toLiveCheerEvent() }
+        val remoteCheers = remote.activeLiveCheersResult.getOrNull().orEmpty()
+            .filter { activeCheerStreamId == null || it.videoId.isBlank() || it.videoId == activeCheerStreamId }
+            .map { it.toLiveCheerEvent() }
         val localCheers = activeCheerStreamId?.let { transient.localLiveCheersByVideoId[it] }.orEmpty()
         val mergedActiveCheers = (localCheers + remoteCheers)
             .distinctBy { it.id }
@@ -1616,6 +1670,9 @@ class VizmoViewModel(
             supportUploadStatusMessage = transient.supportUploadStatusMessage,
             isMasterAdmin = isMasterAdminSession,
             isMasterPayoutSheetOpen = transient.isMasterPayoutSheetOpen,
+            appSettings = transient.localAppSettingsOverride
+                ?: remote.userLibraryResult.getOrNull()?.parsedAppSettings()
+                ?: persisted.appSettings,
             masterAdPayoutQueue = transient.masterAllPayoutRequests
                 .filter { com.example.data.PayoutStream.fromFirestoreValue(it.payoutStream) == com.example.data.PayoutStream.AD_REVENUE }
                 .map { it.toPayoutRecord() },
@@ -1625,6 +1682,8 @@ class VizmoViewModel(
             masterPendingKycRequests = transient.masterPendingKycRequests,
             isMasterBatchDisbursing = transient.isMasterBatchDisbursing,
             masterApprovingKycUid = transient.masterApprovingKycUid,
+            liveUpdateState = transient.liveUpdateState,
+            isPublishingLiveUpdate = transient.isPublishingLiveUpdate,
             snackbarMessage = transient.snackbarMessage
         )
     }.catch { error ->
@@ -1661,6 +1720,7 @@ class VizmoViewModel(
         observeExpiredCorrectionWindows()
         observeExpiredLiveReplays()
         runLiveReplayAutoCleanup()
+        observeLiveOtaReleaseUpdates()
     }
 
     /**
@@ -2241,6 +2301,8 @@ class VizmoViewModel(
     }
 
     fun playVideo(videoId: String) {
+        if (videoId.isBlank()) return
+        cheerBannerDismissJob?.cancel()
         transientState.update { state ->
             val updatedClicks = state.clicksByMediaId.toMutableMap().apply {
                 this[videoId] = (this[videoId] ?: 0L) + 1L
@@ -2250,8 +2312,15 @@ class VizmoViewModel(
                 activeVideoId = videoId,
                 isPlayerExpanded = true,
                 isPlayerFullscreen = false,
+                isSearchActive = false,
+                selectedCreatorProfileId = null,
                 isNotificationsSheetOpen = false,
                 isCreateSheetOpen = false,
+                isExploreSheetOpen = false,
+                optionsMenuVideoId = null,
+                giftPickerVideoId = null,
+                membershipSheetChannelId = null,
+                latestLiveCheerBanner = null,
                 clicksByMediaId = updatedClicks
             )
         }
@@ -2439,9 +2508,16 @@ class VizmoViewModel(
         recordAdImpression: Boolean
     ) {
         viewModelScope.launch {
-            preferencesRepository.recordWatchHistory(videoId)
             val snapshot = uiState.value
-            val updatedHistory = (listOf(videoId) + snapshot.historyVideoIds.filter { it != videoId }).take(20)
+            val isHistoryPaused = snapshot.appSettings.pauseWatchHistory
+            if (!isHistoryPaused) {
+                preferencesRepository.recordWatchHistory(videoId)
+            }
+            val updatedHistory = if (isHistoryPaused) {
+                snapshot.historyVideoIds
+            } else {
+                (listOf(videoId) + snapshot.historyVideoIds.filter { it != videoId }).take(20)
+            }
             val watchHoursDelta = watchDeltaSeconds.toDouble() / 3600.0
             val targetVideoBefore = snapshot.videos.firstOrNull { it.id == videoId }
             if (targetVideoBefore != null) {
@@ -2754,6 +2830,10 @@ class VizmoViewModel(
     fun toggleSubscribe(channelId: String) {
         viewModelScope.launch {
             val snapshot = uiState.value
+            if (currentUserId.isNotBlank() && channelId == currentUserId) {
+                showMessage("You cannot subscribe to your own channel.")
+                return@launch
+            }
             val before = snapshot.subscribedChannelIds
             val willSubscribe = !before.contains(channelId)
             val nextSet = if (willSubscribe) before + channelId else before - channelId
@@ -2834,6 +2914,10 @@ class VizmoViewModel(
                     }
                 }
             }
+            val labelName = targetChannel?.name ?: "channel"
+            showMessage(
+                if (willSubscribe) "Subscribed to $labelName" else "Unsubscribed from $labelName"
+            )
         }
     }
 
@@ -4242,6 +4326,184 @@ class VizmoViewModel(
         }
     }
 
+    /**
+     * Deletes a comment strictly owned by the signed-in user (or Vizmo Master Admin).
+     * Enforced both client-side and server-side via Firestore security rules.
+     */
+    fun deleteComment(videoId: String, commentId: String) {
+        val video = uiState.value.videos.firstOrNull { it.id == videoId }
+        val targetComment = video?.comments?.firstOrNull { it.id == commentId }
+        val isAllowed = uiState.value.isMasterAdmin ||
+            (currentUserId.isNotBlank() && targetComment?.userId == currentUserId)
+        if (!isAllowed) {
+            showMessage("You can only delete your own comments.")
+            return
+        }
+        transientState.update { state ->
+            val updatedLocal = state.localVideoCommentsByVideoId.toMutableMap()
+            updatedLocal[videoId] = updatedLocal[videoId].orEmpty().filterNot { it.id == commentId }
+            state.copy(
+                deletedCommentIds = state.deletedCommentIds + commentId,
+                localVideoCommentsByVideoId = updatedLocal,
+                videos = state.videos.map { v ->
+                    if (v.id == videoId) {
+                        v.copy(
+                            comments = v.comments.filterNot { it.id == commentId },
+                            remoteCommentsCount = (v.remoteCommentsCount - 1).coerceAtLeast(0)
+                        )
+                    } else v
+                }
+            )
+        }
+        if (currentUserId.isNotBlank()) {
+            viewModelScope.launch {
+                val res = firestoreRepository.deleteVideoComment(videoId = videoId, commentId = commentId)
+                if (res.isSuccess) {
+                    showMessage("Comment deleted")
+                } else {
+                    showMessage("Could not delete comment. Please try again.")
+                }
+            }
+        } else {
+            showMessage("Comment deleted")
+        }
+    }
+
+    private fun observeLiveOtaReleaseUpdates() {
+        viewModelScope.launch {
+            var lastAppliedRefreshToken = 0L
+            try {
+                firestoreRepository.observeLiveAppRelease().collect { result ->
+                    val remoteConfig = result.getOrNull() ?: return@collect
+                    val persistedVersion = preferencesRepository.userState.first().lastSyncedBundleVersion
+                    var effectiveConfig = remoteConfig
+
+                    // Optional cache-busted HTTPS JSON manifest check when a web bundle host is configured
+                    if (remoteConfig.webBundleUrl.isNotBlank()) {
+                        val manifestConfig = com.example.data.VizmoLiveUpdateChecker
+                            .fetchRemoteManifestConfig(remoteConfig.webBundleUrl)
+                            .getOrNull()
+                        if (manifestConfig != null &&
+                            com.example.data.VizmoLiveUpdateChecker.isNewerVersion(
+                                manifestConfig.bundleVersion,
+                                effectiveConfig.bundleVersion
+                            )
+                        ) {
+                            effectiveConfig = manifestConfig
+                        }
+                    }
+
+                    val versionChanged = com.example.data.VizmoLiveUpdateChecker.isNewerVersion(
+                        remoteVersion = effectiveConfig.bundleVersion,
+                        localVersion = persistedVersion
+                    )
+                    val tokenChanged = effectiveConfig.forceRefreshToken > 0L &&
+                        lastAppliedRefreshToken > 0L &&
+                        effectiveConfig.forceRefreshToken != lastAppliedRefreshToken
+
+                    if (effectiveConfig.forceRefreshToken > 0L) {
+                        lastAppliedRefreshToken = effectiveConfig.forceRefreshToken
+                    }
+
+                    val nowMs = System.currentTimeMillis()
+                    if (versionChanged || tokenChanged) {
+                        preferencesRepository.saveLastSyncedBundleVersion(effectiveConfig.bundleVersion)
+                        transientState.update { state ->
+                            state.copy(
+                                liveUpdateState = com.example.data.VizmoLiveUpdateUiState(
+                                    activeConfig = effectiveConfig,
+                                    localAppliedVersion = effectiveConfig.bundleVersion,
+                                    hasFreshLiveUpdate = true,
+                                    isSyncing = false,
+                                    lastSyncedAtMillis = nowMs,
+                                    statusMessage = "Vizmo updated to v${effectiveConfig.bundleVersion} · Live config synced"
+                                )
+                            )
+                        }
+                        // Quietly refresh the live catalog so UI & config reflect immediately without Play Store redownload
+                        loadInitialPublicFeedPage()
+                    } else {
+                        transientState.update { state ->
+                            state.copy(
+                                liveUpdateState = state.liveUpdateState.copy(
+                                    activeConfig = effectiveConfig,
+                                    localAppliedVersion = persistedVersion,
+                                    isSyncing = false,
+                                    lastSyncedAtMillis = nowMs
+                                )
+                            )
+                        }
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                android.util.Log.d("VizmoViewModel", "Live OTA observer paused: ${t.message}")
+            }
+        }
+    }
+
+    fun applyLiveAppUpdateNow() {
+        viewModelScope.launch {
+            val active = transientState.value.liveUpdateState.activeConfig
+            transientState.update { state ->
+                state.copy(
+                    liveUpdateState = state.liveUpdateState.copy(isSyncing = true)
+                )
+            }
+            preferencesRepository.saveLastSyncedBundleVersion(active.bundleVersion)
+            loadInitialPublicFeedPage()
+            transientState.update { state ->
+                state.copy(
+                    liveUpdateState = state.liveUpdateState.copy(
+                        localAppliedVersion = active.bundleVersion,
+                        hasFreshLiveUpdate = false,
+                        isSyncing = false,
+                        lastSyncedAtMillis = System.currentTimeMillis(),
+                        statusMessage = "Synced v${active.bundleVersion}"
+                    )
+                )
+            }
+            showMessage("Vizmo v${active.bundleVersion} is up to date!")
+        }
+    }
+
+    fun dismissLiveUpdateBanner() {
+        transientState.update { state ->
+            state.copy(
+                liveUpdateState = state.liveUpdateState.copy(hasFreshLiveUpdate = false)
+            )
+        }
+    }
+
+    fun publishLiveAppRelease(
+        bundleVersion: String,
+        releaseNotes: String,
+        announcementBanner: String,
+        webBundleUrl: String
+    ) {
+        if (!uiState.value.isMasterAdmin) {
+            showMessage("Only Vizmo Master Admin can publish live updates.")
+            return
+        }
+        viewModelScope.launch {
+            transientState.update { it.copy(isPublishingLiveUpdate = true) }
+            val result = firestoreRepository.publishLiveAppRelease(
+                bundleVersion = bundleVersion,
+                releaseNotes = releaseNotes,
+                announcementBanner = announcementBanner,
+                webBundleUrl = webBundleUrl,
+                publishedByEmail = currentUserEmail.ifBlank { "karmakarsonali769@gmail.com" }
+            )
+            transientState.update { it.copy(isPublishingLiveUpdate = false) }
+            if (result.isSuccess) {
+                showMessage("Live update v${bundleVersion.trim()} published to all Vizmo apps!")
+            } else {
+                showMessage(result.exceptionOrNull()?.localizedMessage ?: "Failed to publish live update.")
+            }
+        }
+    }
+
     fun openCreateSheet(mode: CreateMode = CreateMode.MENU) {
         val profile = uiState.value.userProfile
         if (profile.accountSuspended || profile.strikeCount >= 3) {
@@ -4368,10 +4630,36 @@ class VizmoViewModel(
                 formInput = formInput
             )
             if (result.isSuccess) {
+                val composedAddress = listOf(
+                    formInput.streetAddress.trim(),
+                    formInput.cityDistrict.trim(),
+                    formInput.state.trim(),
+                    formInput.pinCode.trim()
+                ).filter { it.isNotBlank() }.joinToString(", ")
+                val immediateKyc = CreatorPayoutKycSummary(
+                    accountHolderName = formInput.accountHolderName.trim(),
+                    bankName = formInput.bankName.trim(),
+                    maskedAccountNumber = MonetizationFormValidator.maskAccountNumber(formInput.accountNumber),
+                    ifscCode = formInput.ifscCode.trim().uppercase(),
+                    panNumber = formInput.panNumber.trim().uppercase(),
+                    streetAddress = formInput.streetAddress.trim(),
+                    cityDistrict = formInput.cityDistrict.trim(),
+                    state = formInput.state.trim(),
+                    pinCode = formInput.pinCode.trim(),
+                    contactPhone = formInput.contactPhone.trim(),
+                    fullAddress = composedAddress,
+                    addressProofType = formInput.addressProofType.trim(),
+                    addressProofNumber = formInput.addressProofNumber.trim(),
+                    termsAccepted = formInput.termsAccepted,
+                    kycStatus = MonetizationSetupStatus.PENDING,
+                    reviewNotes = ""
+                )
                 transientState.update {
                     it.copy(
                         isMonetizationSetupSheetOpen = false,
                         isSubmittingMonetizationSetup = false,
+                        localKycSummaryOverride = immediateKyc,
+                        localMonetizationStatusOverride = MonetizationSetupStatus.PENDING,
                         snackbarMessage = "Terms accepted & Bank + Address Proof saved for monetization review!"
                     )
                 }
@@ -4512,6 +4800,14 @@ class VizmoViewModel(
 
             state.copy(
                 guestProfileOverride = updatedGuest,
+                localProfileEditOverride = PendingProfileEditOverride(
+                    name = cleanName,
+                    handle = finalHandle,
+                    avatarInitials = initials,
+                    bio = cleanBio,
+                    avatarPhotoUri = cleanAvatar,
+                    coverPhotoUri = cleanCover
+                ),
                 channels = updatedChannels,
                 videos = state.videos.map { v ->
                     if (v.channel.id == activeUid) {
@@ -7399,7 +7695,8 @@ class VizmoViewModel(
         endedLiveExpiresAtByVideoId: Map<String, Long> = emptyMap(),
         endedLiveVideoUrlByVideoId: Map<String, String> = emptyMap(),
         endedLiveStoragePathByVideoId: Map<String, String> = emptyMap(),
-        deletedMediaIds: Set<String> = emptySet()
+        deletedMediaIds: Set<String> = emptySet(),
+        deletedCommentIds: Set<String> = emptySet()
     ): List<VideoItem> {
         val channelMap = channels.associateBy { it.id }
         val result = ArrayList<VideoItem>(remoteRecords.size + baseVideos.size)
@@ -7440,6 +7737,7 @@ class VizmoViewModel(
 
             val mergedComments = (mappedRemote + localForVideo + video.comments)
                 .distinctBy { it.id }
+                .filterNot { deletedCommentIds.contains(it.id) }
                 .map { c ->
                     if (likedCommentIds.contains(c.id) != c.isLiked) {
                         c.copy(isLiked = likedCommentIds.contains(c.id))
@@ -7563,6 +7861,28 @@ class VizmoViewModel(
             }
         }
         return result
+    }
+
+    fun updateAppSettings(transform: (VizmoAppSettings) -> VizmoAppSettings) {
+        val current = transientState.value.localAppSettingsOverride ?: uiState.value.appSettings
+        val updated = transform(current)
+        transientState.update { it.copy(localAppSettingsOverride = updated) }
+        viewModelScope.launch {
+            preferencesRepository.saveAppSettings(updated)
+            if (currentUserId.isNotBlank() && currentUserId != "guest_creator") {
+                firestoreRepository.saveUserAppSettings(currentUserId, updated)
+            }
+        }
+    }
+
+    fun clearWatchHistory() {
+        viewModelScope.launch {
+            preferencesRepository.clearWatchHistory()
+            if (currentUserId.isNotBlank() && currentUserId != "guest_creator") {
+                syncLibraryToFirestore(historyOverride = emptyList())
+            }
+            showMessage("Watch history cleared")
+        }
     }
 
     companion object {

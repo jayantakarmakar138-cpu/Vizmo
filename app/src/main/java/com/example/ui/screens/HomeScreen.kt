@@ -72,6 +72,7 @@ import com.example.ui.components.PromotedBadge
 import com.example.ui.components.ShortThumbnailArtwork
 import com.example.ui.components.VideoCard
 import com.example.ui.components.formatCompactCount
+import com.example.ui.components.resolveVizmoLayoutMetrics
 import com.example.ui.theme.VizmoBackground
 import com.example.ui.theme.VizmoChipSurface
 import com.example.ui.theme.VizmoDivider
@@ -125,7 +126,7 @@ fun HomeScreen(
         Column(
             modifier = Modifier
                 .align(Alignment.CenterHorizontally)
-                .widthIn(max = 1360.dp)
+                .widthIn(max = 1920.dp)
                 .fillMaxWidth()
         ) {
             if (!isSearchActive) {
@@ -269,13 +270,13 @@ fun HomeScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.TopCenter
             ) {
-                val isWideScreen = maxWidth >= 640.dp
+                val layoutMetrics = resolveVizmoLayoutMetrics(
+                    widthDp = maxWidth.value.toInt(),
+                    isSidebarExpanded = false
+                )
+                val isWideScreen = layoutMetrics.gridColumns > 1
                 if (isWideScreen) {
-                    val columns = when {
-                        maxWidth >= 1240.dp -> 4
-                        maxWidth >= 900.dp -> 3
-                        else -> 2
-                    }
+                    val columns = layoutMetrics.gridColumns
                     val gridState = rememberLazyGridState()
                     LaunchedEffect(gridState, videos.size, hasMoreVideos, isLoadingMoreVideos, isSearchActive) {
                         snapshotFlow {
@@ -293,15 +294,15 @@ fun HomeScreen(
                         state = gridState,
                         columns = GridCells.Fixed(columns),
                         contentPadding = PaddingValues(
-                            start = 16.dp,
-                            end = 16.dp,
-                            top = 8.dp,
-                            bottom = bottomPadding + 20.dp
+                            start = layoutMetrics.horizontalPaddingDp.dp,
+                            end = layoutMetrics.horizontalPaddingDp.dp,
+                            top = if (layoutMetrics.isTvHighContrast) 16.dp else 10.dp,
+                            bottom = bottomPadding + if (layoutMetrics.isTvHighContrast) 36.dp else 20.dp
                         ),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(layoutMetrics.cardSpacingDp.dp),
+                        verticalArrangement = Arrangement.spacedBy(layoutMetrics.cardSpacingDp.dp),
                         modifier = Modifier
-                            .widthIn(max = 1360.dp)
+                            .widthIn(max = layoutMetrics.maxContentWidthDp.dp)
                             .fillMaxSize()
                             .testTag("home_video_feed")
                     ) {
@@ -371,8 +372,6 @@ fun HomeScreen(
                             items = videos,
                             key = { it.id }
                         ) { video ->
-                            val isOwnUpload = video.isUserUploaded && currentUserId.isNotBlank() &&
-                                (video.ownerUid == currentUserId || video.channel.id == currentUserId)
                             VideoCard(
                                 video = video,
                                 isInlinePlaying = inlinePlayingVideoId == video.id,
@@ -380,14 +379,9 @@ fun HomeScreen(
                                 onVideoClick = { onVideoClick(video) },
                                 onChannelClick = { onChannelClick(video.channel.id) },
                                 onOptionsClick = { onOptionsClick(video) },
-                                onEditThumbnailClick = if (isOwnUpload && onEditVideoThumbnailClick != null) {
-                                    { onEditVideoThumbnailClick(video) }
-                                } else null,
-                                onBoostClick = if (isOwnUpload && onBoostVideoClick != null) {
-                                    { onBoostVideoClick(video) }
-                                } else null,
                                 onCardShown = { onVideoImpression(video) },
-                                isGridCard = true
+                                isGridCard = true,
+                                isTvLargeCard = layoutMetrics.isTvHighContrast
                             )
                         }
                         if (shorts.isNotEmpty() && selectedCategory != VideoCategory.SHORTS) {
@@ -500,8 +494,6 @@ fun HomeScreen(
                             items = videos,
                             key = { _, item -> item.id }
                         ) { index, video ->
-                            val isOwnUpload = video.isUserUploaded && currentUserId.isNotBlank() &&
-                                (video.ownerUid == currentUserId || video.channel.id == currentUserId)
                             Box(modifier = Modifier.widthIn(max = 600.dp)) {
                                 VideoCard(
                                     video = video,
@@ -510,12 +502,6 @@ fun HomeScreen(
                                     onVideoClick = { onVideoClick(video) },
                                     onChannelClick = { onChannelClick(video.channel.id) },
                                     onOptionsClick = { onOptionsClick(video) },
-                                    onEditThumbnailClick = if (isOwnUpload && onEditVideoThumbnailClick != null) {
-                                        { onEditVideoThumbnailClick(video) }
-                                    } else null,
-                                    onBoostClick = if (isOwnUpload && onBoostVideoClick != null) {
-                                        { onBoostVideoClick(video) }
-                                    } else null,
                                     onCardShown = { onVideoImpression(video) }
                                 )
                             }
