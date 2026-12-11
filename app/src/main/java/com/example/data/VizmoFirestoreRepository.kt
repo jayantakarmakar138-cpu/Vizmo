@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -330,7 +331,10 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                 emit(Result.failure(exception))
             }
 
-        return combine(creatorsFlow, usersFlow) { creatorsRes, usersRes ->
+        return combine(
+            creatorsFlow.onStart { emit(Result.success(emptyList())) },
+            usersFlow.onStart { emit(Result.success(emptyList())) }
+        ) { creatorsRes, usersRes ->
             val fromCreators = creatorsRes.getOrNull().orEmpty()
             val fromUsers = usersRes.getOrNull().orEmpty()
             if (fromCreators.isEmpty() && usersRes.isFailure) {
@@ -2260,7 +2264,10 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                 emit(Result.failure(exception))
             }
 
-        return combine(transactionsFlow, legacyFlow) { txRes, legacyRes ->
+        return combine(
+            transactionsFlow.onStart { emit(Result.success(emptyList())) },
+            legacyFlow.onStart { emit(Result.success(emptyList())) }
+        ) { txRes, legacyRes ->
             val fromTx = txRes.getOrNull().orEmpty()
             val fromLegacy = legacyRes.getOrNull().orEmpty()
             if (fromTx.isEmpty() && legacyRes.isFailure) {
@@ -3109,7 +3116,10 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                 emit(Result.failure(exception))
             }
 
-        return combine(topLevelFlow, userSubFlow) { topRes, subRes ->
+        return combine(
+            topLevelFlow.onStart { emit(Result.success(emptyList())) },
+            userSubFlow.onStart { emit(Result.success(emptyList())) }
+        ) { topRes, subRes ->
             if (topRes.isFailure && subRes.isFailure) {
                 Result.failure(topRes.exceptionOrNull() ?: subRes.exceptionOrNull() ?: IllegalStateException("Notification stream failed"))
             } else {

@@ -106,6 +106,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -917,6 +918,13 @@ class VizmoViewModel(
     private var latestPayoutSettings: FirestorePayoutSettings? = null
     private var previousSyncedTopicChannels: Set<String> = emptySet()
 
+    private fun <T> Flow<Result<T>>.withImmediateDefault(defaultValue: T): Flow<Result<T>> =
+        onStart { emit(Result.success(defaultValue)) }
+            .catch { error ->
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                emit(Result.failure(error))
+            }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     private val activeVideoCommentsFlow = transientState
         .map { it.activeLiveBroadcast?.videoId ?: it.activeVideoId }
@@ -926,9 +934,10 @@ class VizmoViewModel(
                 flowOf(Result.success(emptyList()))
             } else {
                 firestoreRepository.observeVideoComments(videoId)
-                    .onStart { emit(Result.success(emptyList())) }
+                    .withImmediateDefault(emptyList())
             }
         }
+        .withImmediateDefault(emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val activeShortCommentsFlow = transientState
@@ -939,9 +948,10 @@ class VizmoViewModel(
                 flowOf(Result.success(emptyList()))
             } else {
                 firestoreRepository.observeVideoComments(shortId)
-                    .onStart { emit(Result.success(emptyList())) }
+                    .withImmediateDefault(emptyList())
             }
         }
+        .withImmediateDefault(emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val activeLiveCheersFlow = transientState
@@ -952,9 +962,10 @@ class VizmoViewModel(
                 flowOf(Result.success(emptyList()))
             } else {
                 firestoreRepository.observeLiveCheersForVideo(videoId)
-                    .onStart { emit(Result.success(emptyList())) }
+                    .withImmediateDefault(emptyList())
             }
         }
+        .withImmediateDefault(emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val activePostCommentsFlow = transientState
@@ -965,8 +976,10 @@ class VizmoViewModel(
                 flowOf(Result.success(emptyList()))
             } else {
                 firestoreRepository.observePostComments(postId)
+                    .withImmediateDefault(emptyList())
             }
         }
+        .withImmediateDefault(emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val categoryVideosFlow = transientState
@@ -977,8 +990,10 @@ class VizmoViewModel(
                 flowOf(Result.success(emptyList()))
             } else {
                 firestoreRepository.observeVideosByCategory(category)
+                    .withImmediateDefault(emptyList())
             }
         }
+        .withImmediateDefault(emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
     private val realtimeSearchVideosFlow = transientState
@@ -990,18 +1005,20 @@ class VizmoViewModel(
                 flowOf(Result.success(emptyList()))
             } else {
                 firestoreRepository.searchVideosRealtime(query, category)
+                    .withImmediateDefault(emptyList())
             }
         }
+        .withImmediateDefault(emptyList())
 
     private val firestoreBundleFlow = if (currentUserId.isBlank()) {
         flowOf(FirestoreSnapshotBundle())
-    } else {
+    } else runCatching {
         val coreFlow = combine(
-            firestoreRepository.observeCurrentUser(currentUserId),
-            firestoreRepository.observeUserLibrary(currentUserId),
-            firestoreRepository.observePublicCreators(),
+            firestoreRepository.observeCurrentUser(currentUserId).withImmediateDefault(null),
+            firestoreRepository.observeUserLibrary(currentUserId).withImmediateDefault(null),
+            firestoreRepository.observePublicCreators().withImmediateDefault(emptyList()),
             paginatedPublicVideosFlow,
-            firestoreRepository.observeCreatorVideos(currentUserId)
+            firestoreRepository.observeCreatorVideos(currentUserId).withImmediateDefault(emptyList())
         ) { userRes, libraryRes, creatorsRes, videosRes, creatorVideosRes ->
             FirestoreSnapshotBundle(
                 userCreatorResult = userRes,
@@ -1018,17 +1035,17 @@ class VizmoViewModel(
             catRes to searchRes
         }
         val kycAndPayoutReqFlow = combine(
-            firestoreRepository.observePayoutSettings(currentUserId),
-            firestoreRepository.observeMonetizationApplication(currentUserId),
-            firestoreRepository.observeCreatorPayoutRequests(currentUserId)
+            firestoreRepository.observePayoutSettings(currentUserId).withImmediateDefault(null),
+            firestoreRepository.observeMonetizationApplication(currentUserId).withImmediateDefault(null),
+            firestoreRepository.observeCreatorPayoutRequests(currentUserId).withImmediateDefault(emptyList())
         ) { settingsRes, appRes, reqRes ->
             Triple(settingsRes, appRes, reqRes)
         }
         val monetizationAndNotifsFlow = combine(
-            firestoreRepository.observeCreatorEarnings(currentUserId),
-            firestoreRepository.observeCreatorPayouts(currentUserId),
-            firestoreRepository.observeCreatorRevenueLedger(currentUserId),
-            firestoreRepository.observeUserNotifications(currentUserId),
+            firestoreRepository.observeCreatorEarnings(currentUserId).withImmediateDefault(null),
+            firestoreRepository.observeCreatorPayouts(currentUserId).withImmediateDefault(emptyList()),
+            firestoreRepository.observeCreatorRevenueLedger(currentUserId).withImmediateDefault(emptyList()),
+            firestoreRepository.observeUserNotifications(currentUserId).withImmediateDefault(emptyList()),
             kycAndPayoutReqFlow
         ) { earningsRes, payoutsRes, ledgerRes, notifsRes, kycTriple ->
             Pair(
@@ -1037,21 +1054,21 @@ class VizmoViewModel(
             )
         }
         val brandCollabsPairFlow = combine(
-            firestoreRepository.observeIncomingBrandCollabs(currentUserId),
-            firestoreRepository.observeSentBrandCollabs(currentUserId)
+            firestoreRepository.observeIncomingBrandCollabs(currentUserId).withImmediateDefault(emptyList()),
+            firestoreRepository.observeSentBrandCollabs(currentUserId).withImmediateDefault(emptyList())
         ) { incomingRes, sentRes ->
             incomingRes to sentRes
         }
         val communityPostsTripleFlow = combine(
-            firestoreRepository.observePublicPosts(limitCount = 40L),
-            firestoreRepository.observeCreatorPosts(currentUserId),
+            firestoreRepository.observePublicPosts(limitCount = 40L).withImmediateDefault(emptyList()),
+            firestoreRepository.observeCreatorPosts(currentUserId).withImmediateDefault(emptyList()),
             activePostCommentsFlow
         ) { publicPostsRes, creatorPostsRes, postCommentsRes ->
             Triple(publicPostsRes, creatorPostsRes, postCommentsRes)
         }
         val supportAndVouchersFlow = combine(
-            firestoreRepository.observeUserSupportTickets(currentUserId),
-            firestoreRepository.observeUserPaymentVouchers(currentUserId)
+            firestoreRepository.observeUserSupportTickets(currentUserId).withImmediateDefault(emptyList()),
+            firestoreRepository.observeUserPaymentVouchers(currentUserId).withImmediateDefault(emptyList())
         ) { supportTicketsRes, vouchersRes ->
             supportTicketsRes to vouchersRes
         }
@@ -1064,9 +1081,9 @@ class VizmoViewModel(
         }
         val creatorSupportFlow = combine(
             activeLiveCheersFlow,
-            firestoreRepository.observeUserChannelMemberships(currentUserId),
-            firestoreRepository.observePlatformFundingBankConfig(),
-            firestoreRepository.observeUserBoostRequests(currentUserId),
+            firestoreRepository.observeUserChannelMemberships(currentUserId).withImmediateDefault(emptyList()),
+            firestoreRepository.observePlatformFundingBankConfig().withImmediateDefault(com.example.data.model.PlatformFundingBankConfig()),
+            firestoreRepository.observeUserBoostRequests(currentUserId).withImmediateDefault(emptyList()),
             brandAndCommunityFlow
         ) { cheersRes, membershipsRes, fundingBankRes, boostReqsRes, brandAndPosts ->
             val brandCollabsPair = brandAndPosts.first
@@ -1094,8 +1111,8 @@ class VizmoViewModel(
         }
         combine(
             coreFlow,
-            firestoreRepository.observeAllVideoEngagement(),
-            firestoreRepository.observeChannelStats(),
+            firestoreRepository.observeAllVideoEngagement().withImmediateDefault(emptyMap()),
+            firestoreRepository.observeChannelStats().withImmediateDefault(emptyMap()),
             commentsPairFlow,
             combine(
                 monetizationAndNotifsFlow,
@@ -1136,12 +1153,21 @@ class VizmoViewModel(
                 supportTicketsResult = supportSnap.supportTicketsResult,
                 userPaymentVouchersResult = supportSnap.userPaymentVouchersResult
             )
+        }.onStart {
+            emit(FirestoreSnapshotBundle())
+        }.catch { error ->
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            android.util.Log.w("VizmoViewModel", "Recovered from firestoreBundleFlow error: ${error.message}")
+            emit(FirestoreSnapshotBundle())
         }
+    }.getOrElse { error ->
+        android.util.Log.w("VizmoViewModel", "Firestore streams unavailable; using local interactive fallback: ${error.message}")
+        flowOf(FirestoreSnapshotBundle())
     }
 
     val uiState: StateFlow<VizmoUiState> = combine(
         transientState,
-        preferencesRepository.userState,
+        preferencesRepository.userState.onStart { emit(PersistedUserState()) },
         firestoreBundleFlow
     ) { transient: TransientUiState, persisted: PersistedUserState, remote: FirestoreSnapshotBundle ->
         val remoteCreator = remote.userCreatorResult.getOrNull()

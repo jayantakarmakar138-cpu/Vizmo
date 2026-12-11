@@ -422,6 +422,6 @@ app.post(
   }
 );
 
-app.listen(PORT, () => {
-  console.log(`Vizmo secure media proxy listening on port ${PORT}`);
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`Vizmo secure media proxy listening on 0.0.0.0:${PORT}`);
 });

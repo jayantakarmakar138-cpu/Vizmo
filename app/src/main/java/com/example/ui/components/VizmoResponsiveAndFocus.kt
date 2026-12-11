@@ -102,7 +102,8 @@ fun Modifier.vizmoFocusHighlight(
     isTvMode: Boolean = false,
     focusRingColor: Color = VizmoOrange,
     onActivate: (() -> Unit)? = null,
-    onBack: (() -> Unit)? = null
+    onBack: (() -> Unit)? = null,
+    addFocusable: Boolean = false
 ): Modifier {
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
@@ -117,7 +118,7 @@ fun Modifier.vizmoFocusHighlight(
     val ringWidth = if (isTvMode) 3.dp else 2.5.dp
 
     return this
-        .zIndex(if (isFocused) 4f else 0f)
+        .then(if (isFocused) Modifier.zIndex(4f) else Modifier)
         .scale(scale)
         .then(
             if (isFocused) {
@@ -165,5 +166,5 @@ fun Modifier.vizmoFocusHighlight(
                 false
             }
         }
-        .focusable()
+        .then(if (addFocusable) Modifier.focusable() else Modifier)
 }
