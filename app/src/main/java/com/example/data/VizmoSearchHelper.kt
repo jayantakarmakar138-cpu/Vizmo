@@ -118,7 +118,7 @@ object VizmoSearchHelper {
         isDisallowed: (String) -> Boolean = { false }
     ): List<String> {
         val pendingSegments = pendingInput
-            .split(',', '\n', '\r')
+            .split(',', ';', '\n', '\r', '।', '،')
             .map { it.trim().removePrefix("#").trim() }
             .filter { it.isNotBlank() }
         return sanitizeTagsWithinCharLimit(

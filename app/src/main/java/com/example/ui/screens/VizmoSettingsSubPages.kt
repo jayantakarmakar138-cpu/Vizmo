@@ -46,6 +46,7 @@ import com.example.data.model.PaymentVoucherRecord
 import com.example.data.model.SettingsDestination
 import com.example.data.model.UserProfile
 import com.example.data.model.VizmoAppSettings
+import com.example.data.model.VizmoSupportedLanguages
 import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.VizmoDivider
 import com.example.ui.theme.VizmoOrange
@@ -283,29 +284,46 @@ internal fun VizmoSettingsSubPageContent(
                     }
 
                     SettingsDestination.LANGUAGES -> {
+                        val isCloudSignedIn = userProfile.uid.isNotBlank() && userProfile.uid != "guest_creator"
+                        SettingsSectionHeader(title = "Language preferences")
                         SettingsChoiceRow(
                             title = "App language",
                             currentValue = appSettings.appLanguage,
-                            options = listOf(
-                                "English (US)",
-                                "English (UK)",
-                                "Bengali (বাংলা)",
-                                "Hindi (हिन्दी)",
-                                "Spanish (Español)",
-                                "Japanese (日本語)"
-                            ),
+                            options = VizmoSupportedLanguages.appLanguages,
                             onSelect = { choice ->
                                 onUpdateSettings { it.copy(appLanguage = choice) }
-                                onShowMessage("App language set to $choice")
+                                onShowMessage("App language saved: $choice")
                             }
                         )
                         SettingsChoiceRow(
                             title = "Preferred audio track",
                             currentValue = appSettings.preferredAudioLanguage,
-                            options = listOf("Original audio", "English", "Bengali", "Hindi", "Spanish"),
+                            options = VizmoSupportedLanguages.audioTrackLanguages,
                             onSelect = { choice ->
                                 onUpdateSettings { it.copy(preferredAudioLanguage = choice) }
+                                onShowMessage("Audio track language saved: $choice")
                             }
+                        )
+                        SettingsChoiceRow(
+                            title = "Video & feed content language",
+                            currentValue = appSettings.preferredContentLanguage,
+                            options = VizmoSupportedLanguages.contentLanguages,
+                            onSelect = { choice ->
+                                onUpdateSettings { it.copy(preferredContentLanguage = choice) }
+                                onShowMessage("Content language saved: $choice")
+                            }
+                        )
+                        HorizontalDivider(color = VizmoDivider, modifier = Modifier.padding(vertical = 8.dp))
+                        SettingsInfoBanner(
+                            title = if (isCloudSignedIn) {
+                                "Saved & synced with Firebase"
+                            } else {
+                                "Saved on this device"
+                            },
+                            body = "App: ${appSettings.appLanguage}\n" +
+                                "Audio: ${appSettings.preferredAudioLanguage}\n" +
+                                "Feed content: ${appSettings.preferredContentLanguage}\n" +
+                                "Captions: ${appSettings.captionLanguage}"
                         )
                     }
 
@@ -329,6 +347,7 @@ internal fun VizmoSettingsSubPageContent(
                             onSelect = { choice ->
                                 val mins = choice.removePrefix("Every ").substringBefore(" ").toIntOrNull() ?: 60
                                 onUpdateSettings { it.copy(breakReminderMinutes = mins) }
+                                onShowMessage("Break reminder set to every $mins minutes")
                             }
                         )
                         SettingsToggleRow(
@@ -337,6 +356,20 @@ internal fun VizmoSettingsSubPageContent(
                             checked = appSettings.bedtimeReminderEnabled,
                             onCheckedChange = { enabled ->
                                 onUpdateSettings { it.copy(bedtimeReminderEnabled = enabled) }
+                            }
+                        )
+                        SettingsChoiceRow(
+                            title = "Bedtime schedule",
+                            currentValue = appSettings.bedtimeWindowLabel,
+                            options = VizmoSupportedLanguages.bedtimeSchedules,
+                            onSelect = { choice ->
+                                onUpdateSettings {
+                                    it.copy(
+                                        bedtimeWindowLabel = choice,
+                                        bedtimeReminderEnabled = true
+                                    )
+                                }
+                                onShowMessage("Bedtime schedule saved: $choice")
                             }
                         )
                     }
@@ -646,9 +679,10 @@ internal fun VizmoSettingsSubPageContent(
                         SettingsChoiceRow(
                             title = "Language",
                             currentValue = appSettings.captionLanguage,
-                            options = listOf("English", "Bengali", "Hindi", "Spanish", "Auto-translate"),
+                            options = VizmoSupportedLanguages.captionLanguages,
                             onSelect = { choice ->
                                 onUpdateSettings { it.copy(captionLanguage = choice) }
+                                onShowMessage("Caption language saved: $choice")
                             }
                         )
                         SettingsChoiceRow(

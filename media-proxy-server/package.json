@@ -1,0 +1,17 @@
+{
+  "name": "vizmo-media-proxy",
+  "version": "1.0.0",
+  "description": "Authenticated server-side media and payment verification proxy for Vizmo and Vizmo Master",
+  "main": "server.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "firebase-admin": "^13.0.2",
+    "helmet": "^8.0.0"
+  }
+}

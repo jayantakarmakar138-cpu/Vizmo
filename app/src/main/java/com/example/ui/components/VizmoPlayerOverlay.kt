@@ -322,6 +322,31 @@ fun VizmoPlayerOverlay(
         }
     }
 
+    LaunchedEffect(
+        exoPlayer,
+        appSettings.dataSavingMode,
+        appSettings.reduceVideoQualityOnMobile,
+        appSettings.mobileVideoQuality,
+        appSettings.wifiVideoQuality
+    ) {
+        val preferDataSaver = appSettings.dataSavingMode ||
+            appSettings.reduceVideoQualityOnMobile ||
+            appSettings.mobileVideoQuality.contains("Data saver", ignoreCase = true)
+        val preferHighQuality = !preferDataSaver &&
+            (appSettings.mobileVideoQuality.contains("Higher", ignoreCase = true) ||
+                appSettings.wifiVideoQuality.contains("Higher", ignoreCase = true))
+        val (maxW, maxH, maxBitrate) = when {
+            preferDataSaver -> Triple(854, 480, 1_200_000)
+            preferHighQuality -> Triple(1920, 1080, 5_000_000)
+            else -> Triple(1280, 720, 2_500_000)
+        }
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .setMaxVideoSize(maxW, maxH)
+            .setMaxVideoBitrate(maxBitrate)
+            .build()
+    }
+
     DisposableEffect(lifecycleOwner, exoPlayer, playerView) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {

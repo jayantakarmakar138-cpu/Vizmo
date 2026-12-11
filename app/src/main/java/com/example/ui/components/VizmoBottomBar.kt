@@ -30,9 +30,11 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MenuOpen
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Subscriptions
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Subscriptions
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -182,7 +184,21 @@ fun VizmoBottomBar(
                         }
                     }
 
-                    // 4. Profile avatar
+                    // 4. Subscriptions (view all subscribed channels & open any creator ID)
+                    BottomNavTabItem(
+                        label = "Subs",
+                        selected = activeTab == VizmoTab.SUBSCRIPTIONS,
+                        selectedIcon = Icons.Filled.Subscriptions,
+                        unselectedIcon = Icons.Outlined.Subscriptions,
+                        showBadge = hasSubscriptionUpdates,
+                        onClick = { onTabSelected(VizmoTab.SUBSCRIPTIONS) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .testTag("nav_subscriptions")
+                    )
+
+                    // 5. Profile avatar
                     val isProfileSelected = activeTab == VizmoTab.YOU
                     Column(
                         modifier = Modifier
@@ -440,6 +456,18 @@ fun VizmoNavigationRail(
                     }
                 }
 
+                RailNavTabItem(
+                    label = if (isExpanded) "Subscriptions" else "Subs",
+                    selected = activeTab == VizmoTab.SUBSCRIPTIONS,
+                    selectedIcon = Icons.Filled.Subscriptions,
+                    unselectedIcon = Icons.Outlined.Subscriptions,
+                    isExpanded = isExpanded,
+                    isTvMode = isTvMode,
+                    showBadge = hasSubscriptionUpdates,
+                    onClick = { onTabSelected(VizmoTab.SUBSCRIPTIONS) },
+                    modifier = Modifier.testTag("nav_subscriptions")
+                )
+
                 Spacer(modifier = Modifier.weight(1f))
 
                 val isProfileSelected = activeTab == VizmoTab.YOU
@@ -566,6 +594,7 @@ private fun RailNavTabItem(
     unselectedIcon: ImageVector,
     isExpanded: Boolean,
     isTvMode: Boolean,
+    showBadge: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -589,12 +618,23 @@ private fun RailNavTabItem(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = if (selected) selectedIcon else unselectedIcon,
-                contentDescription = label,
-                tint = if (selected) VizmoOrange else VizmoTextPrimary,
-                modifier = Modifier.size(if (isTvMode) 26.dp else 23.dp)
-            )
+            Box {
+                Icon(
+                    imageVector = if (selected) selectedIcon else unselectedIcon,
+                    contentDescription = label,
+                    tint = if (selected) VizmoOrange else VizmoTextPrimary,
+                    modifier = Modifier.size(if (isTvMode) 26.dp else 23.dp)
+                )
+                if (showBadge) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(VizmoOrange)
+                    )
+                }
+            }
             Spacer(modifier = Modifier.width(12.dp))
             Text(
                 text = label,
@@ -629,12 +669,23 @@ private fun RailNavTabItem(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Icon(
-                imageVector = if (selected) selectedIcon else unselectedIcon,
-                contentDescription = label,
-                tint = if (selected) VizmoOrange else VizmoTextPrimary,
-                modifier = Modifier.size(if (isTvMode) 26.dp else 24.dp)
-            )
+            Box {
+                Icon(
+                    imageVector = if (selected) selectedIcon else unselectedIcon,
+                    contentDescription = label,
+                    tint = if (selected) VizmoOrange else VizmoTextPrimary,
+                    modifier = Modifier.size(if (isTvMode) 26.dp else 24.dp)
+                )
+                if (showBadge) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(VizmoOrange)
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = label,
@@ -657,6 +708,7 @@ private fun BottomNavTabItem(
     selected: Boolean,
     selectedIcon: ImageVector,
     unselectedIcon: ImageVector,
+    showBadge: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -676,17 +728,28 @@ private fun BottomNavTabItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Icon(
-            imageVector = if (selected) selectedIcon else unselectedIcon,
-            contentDescription = label,
-            tint = if (selected) VizmoOrange else VizmoTextPrimary,
-            modifier = Modifier.size(24.dp)
-        )
+        Box {
+            Icon(
+                imageVector = if (selected) selectedIcon else unselectedIcon,
+                contentDescription = label,
+                tint = if (selected) VizmoOrange else VizmoTextPrimary,
+                modifier = Modifier.size(24.dp)
+            )
+            if (showBadge) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(VizmoOrange)
+                )
+            }
+        }
         Spacer(modifier = Modifier.height(3.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 11.sp,
+                fontSize = 10.5.sp,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 color = if (selected) VizmoOrange else VizmoTextSecondary
             ),

@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,18 +33,23 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -86,6 +93,10 @@ fun HomeScreen(
     videos: List<VideoItem>,
     shorts: List<ShortItem>,
     matchingChannels: List<Channel> = emptyList(),
+    relatedSearchVideos: List<VideoItem> = emptyList(),
+    relatedSearchShorts: List<ShortItem> = emptyList(),
+    subscribedChannelIds: Set<String> = emptySet(),
+    onToggleSubscribe: (String) -> Unit = {},
     selectedCategory: VideoCategory,
     isSearchActive: Boolean,
     searchQuery: String,
@@ -152,8 +163,10 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(items = activeSuggestions, key = { it }) { suggestion ->
+                        val isHandleSuggestion = suggestion.startsWith("@")
                         Row(
                             modifier = Modifier
+                                .widthIn(max = 220.dp)
                                 .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(VizmoChipSurface)
@@ -164,7 +177,7 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Search,
+                                imageVector = if (isHandleSuggestion) Icons.Filled.Person else Icons.Outlined.Search,
                                 contentDescription = null,
                                 tint = VizmoOrange,
                                 modifier = Modifier.size(15.dp)
@@ -172,20 +185,36 @@ fun HomeScreen(
                             Text(
                                 text = suggestion,
                                 style = MaterialTheme.typography.labelLarge.copy(
-                                    color = VizmoTextPrimary,
+                                    color = if (isHandleSuggestion) VizmoOrange else VizmoTextPrimary,
                                     fontSize = 12.5.sp
-                                )
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                softWrap = false
                             )
                         }
                     }
                 }
 
                 if (searchQuery.isNotBlank()) {
-                    val totalHits = videos.size + shorts.size + matchingChannels.size
+                    val directHits = videos.size + shorts.size + matchingChannels.size
+                    val relatedHits = relatedSearchVideos.size + relatedSearchShorts.size
+                    val summaryText = when {
+                        directHits > 0 && relatedHits > 0 ->
+                            "$directHits results · $relatedHits related for \"$searchQuery\""
+                        directHits > 0 ->
+                            "$directHits live results for \"$searchQuery\" in ${selectedCategory.label}"
+                        relatedHits > 0 ->
+                            "No exact matches for \"$searchQuery\" · showing $relatedHits related picks"
+                        else ->
+                            "0 results for \"$searchQuery\" in ${selectedCategory.label}"
+                    }
                     Text(
-                        text = "$totalHits live Firestore results for \"$searchQuery\" in ${selectedCategory.label}",
+                        text = summaryText,
                         style = MaterialTheme.typography.bodySmall,
                         color = VizmoTextSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .padding(horizontal = 14.dp, vertical = 4.dp)
                             .testTag("search_results_summary")
@@ -205,10 +234,14 @@ fun HomeScreen(
         }
 
         val isCommunityFeed = selectedCategory == VideoCategory.COMMUNITY
+        val hasRelatedSearchSuggestions = isSearchActive &&
+            searchQuery.isNotBlank() &&
+            (relatedSearchVideos.isNotEmpty() || relatedSearchShorts.isNotEmpty())
+        val hasDirectSearchMatches = videos.isNotEmpty() || shorts.isNotEmpty() || matchingChannels.isNotEmpty()
         val hasAnyResults = isCommunityFeed ||
             videos.isNotEmpty() ||
             (selectedCategory == VideoCategory.SHORTS && shorts.isNotEmpty()) ||
-            (isSearchActive && (matchingChannels.isNotEmpty() || shorts.isNotEmpty()))
+            (isSearchActive && (matchingChannels.isNotEmpty() || shorts.isNotEmpty() || hasRelatedSearchSuggestions))
 
         if (isCommunityFeed) {
             CommunityPostsFeedContent(
@@ -308,9 +341,12 @@ fun HomeScreen(
                     ) {
                         if (isSearchActive && matchingChannels.isNotEmpty()) {
                             item(span = { GridItemSpan(columns) }, key = "search_channels_wide") {
-                                MatchingChannelsSearchRow(
+                                MatchingCreatorsSearchSection(
                                     channels = matchingChannels,
-                                    onChannelClick = onChannelClick
+                                    subscribedChannelIds = subscribedChannelIds,
+                                    currentUserId = currentUserId,
+                                    onChannelClick = onChannelClick,
+                                    onToggleSubscribe = onToggleSubscribe
                                 )
                             }
                         }
@@ -347,14 +383,18 @@ fun HomeScreen(
                                             style = MaterialTheme.typography.titleSmall.copy(
                                                 color = VizmoTextPrimary,
                                                 fontWeight = FontWeight.Bold
-                                            )
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
                                             text = "Ranked live by audience retention %, thumbnail CTR & viewer engagement",
                                             style = MaterialTheme.typography.labelSmall.copy(
                                                 color = VizmoTextSecondary,
                                                 lineHeight = 15.sp
-                                            )
+                                            ),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -389,6 +429,40 @@ fun HomeScreen(
                                 ShortsHomeShelf(
                                     shorts = shorts,
                                     onShortClick = onShortShelfClick
+                                )
+                            }
+                        }
+                        if (hasRelatedSearchSuggestions) {
+                            item(span = { GridItemSpan(columns) }, key = "related_search_header_wide") {
+                                RelatedSearchSectionHeader(
+                                    searchQuery = searchQuery,
+                                    hasDirectMatches = hasDirectSearchMatches
+                                )
+                            }
+                            if (relatedSearchShorts.isNotEmpty()) {
+                                item(span = { GridItemSpan(columns) }, key = "related_shorts_shelf_wide") {
+                                    ShortsHomeShelf(
+                                        shorts = relatedSearchShorts,
+                                        onShortClick = onShortShelfClick,
+                                        sectionTitle = "Related Shorts",
+                                        keyPrefix = "related_short"
+                                    )
+                                }
+                            }
+                            items(
+                                items = relatedSearchVideos,
+                                key = { "related_vid_${it.id}" }
+                            ) { video ->
+                                VideoCard(
+                                    video = video,
+                                    isInlinePlaying = inlinePlayingVideoId == video.id,
+                                    onInlinePlayClick = { onInlinePlayClick(video) },
+                                    onVideoClick = { onVideoClick(video) },
+                                    onChannelClick = { onChannelClick(video.channel.id) },
+                                    onOptionsClick = { onOptionsClick(video) },
+                                    onCardShown = { onVideoImpression(video) },
+                                    isGridCard = true,
+                                    isTvLargeCard = layoutMetrics.isTvHighContrast
                                 )
                             }
                         }
@@ -427,9 +501,12 @@ fun HomeScreen(
                         if (isSearchActive && matchingChannels.isNotEmpty()) {
                             item(key = "search_channels_row") {
                                 Box(modifier = Modifier.widthIn(max = 600.dp)) {
-                                    MatchingChannelsSearchRow(
+                                    MatchingCreatorsSearchSection(
                                         channels = matchingChannels,
-                                        onChannelClick = onChannelClick
+                                        subscribedChannelIds = subscribedChannelIds,
+                                        currentUserId = currentUserId,
+                                        onChannelClick = onChannelClick,
+                                        onToggleSubscribe = onToggleSubscribe
                                     )
                                 }
                             }
@@ -477,14 +554,18 @@ fun HomeScreen(
                                             style = MaterialTheme.typography.titleSmall.copy(
                                                 color = VizmoTextPrimary,
                                                 fontWeight = FontWeight.Bold
-                                            )
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
                                             text = "Ranked live by audience retention %, thumbnail CTR & viewer engagement",
                                             style = MaterialTheme.typography.labelSmall.copy(
                                                 color = VizmoTextSecondary,
                                                 lineHeight = 15.sp
-                                            )
+                                            ),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -520,6 +601,43 @@ fun HomeScreen(
                                     onShortClick = onShortShelfClick,
                                     modifier = Modifier.widthIn(max = 600.dp)
                                 )
+                            }
+                        }
+                        if (hasRelatedSearchSuggestions) {
+                            item(key = "related_search_header_mobile") {
+                                Box(modifier = Modifier.widthIn(max = 600.dp)) {
+                                    RelatedSearchSectionHeader(
+                                        searchQuery = searchQuery,
+                                        hasDirectMatches = hasDirectSearchMatches
+                                    )
+                                }
+                            }
+                            if (relatedSearchShorts.isNotEmpty()) {
+                                item(key = "related_shorts_shelf_mobile") {
+                                    ShortsHomeShelf(
+                                        shorts = relatedSearchShorts,
+                                        onShortClick = onShortShelfClick,
+                                        sectionTitle = "Related Shorts",
+                                        keyPrefix = "related_short",
+                                        modifier = Modifier.widthIn(max = 600.dp)
+                                    )
+                                }
+                            }
+                            items(
+                                items = relatedSearchVideos,
+                                key = { "related_vid_${it.id}" }
+                            ) { video ->
+                                Box(modifier = Modifier.widthIn(max = 600.dp)) {
+                                    VideoCard(
+                                        video = video,
+                                        isInlinePlaying = inlinePlayingVideoId == video.id,
+                                        onInlinePlayClick = { onInlinePlayClick(video) },
+                                        onVideoClick = { onVideoClick(video) },
+                                        onChannelClick = { onChannelClick(video.channel.id) },
+                                        onOptionsClick = { onOptionsClick(video) },
+                                        onCardShown = { onVideoImpression(video) }
+                                    )
+                                }
                             }
                         }
                         if (!isSearchActive && (isLoadingMoreVideos || hasMoreVideos)) {
@@ -597,13 +715,15 @@ private fun CommunityPostsFeedContent(
                             modifier = Modifier.size(20.dp)
                         )
                     }
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Community Posts",
                             style = MaterialTheme.typography.titleSmall.copy(
                                 color = VizmoTextPrimary,
                                 fontWeight = FontWeight.Bold
-                            )
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "Photos & creator updates from the Vizmo community",
@@ -751,59 +871,266 @@ private fun FeedPaginationFooter(
 }
 
 @Composable
-private fun MatchingChannelsSearchRow(
+private fun MatchingCreatorsSearchSection(
     channels: List<Channel>,
-    onChannelClick: (String) -> Unit
+    subscribedChannelIds: Set<String>,
+    currentUserId: String,
+    onChannelClick: (String) -> Unit,
+    onToggleSubscribe: (String) -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp)
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .testTag("search_creators_section"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text(
-            text = "Matching Creator Channels",
-            style = MaterialTheme.typography.labelLarge.copy(
-                color = VizmoTextSecondary,
-                fontWeight = FontWeight.SemiBold
-            ),
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
-        )
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(items = channels, key = { "search_ch_${it.id}" }) { channel ->
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(VizmoOrange.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Person,
+                    contentDescription = null,
+                    tint = VizmoOrange,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Text(
+                text = "People & Channels",
+                style = MaterialTheme.typography.titleSmall.copy(
+                    color = VizmoTextPrimary,
+                    fontWeight = FontWeight.Bold
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = VizmoChipSurface
+            ) {
+                Text(
+                    text = "${channels.size}",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        color = VizmoTextSecondary,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+        }
+
+        channels.forEach { channel ->
+            val isOwnChannel = currentUserId.isNotBlank() && channel.id == currentUserId
+            val isSubscribed = subscribedChannelIds.contains(channel.id)
+            val normalizedHandle = channel.handle.trim().let { h ->
+                when {
+                    h.isBlank() -> "@${channel.name.lowercase().replace(Regex("[^a-z0-9]+"), "")}"
+                    h.startsWith("@") -> h
+                    else -> "@$h"
+                }
+            }
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { onChannelClick(channel.id) }
+                    .testTag("search_channel_card_${channel.id}"),
+                shape = RoundedCornerShape(14.dp),
+                color = VizmoSurfaceElevated,
+                border = BorderStroke(1.dp, VizmoDivider)
+            ) {
                 Row(
                     modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(VizmoSurfaceElevated)
-                        .clickable { onChannelClick(channel.id) }
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                        .testTag("search_channel_card_${channel.id}"),
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    ChannelAvatar(channel = channel, size = 38.dp)
-                    Column {
+                    ChannelAvatar(channel = channel, size = 46.dp)
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = channel.name,
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    color = VizmoTextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (channel.isVerified) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = "Verified creator",
+                                    tint = VizmoOrange,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                            if (channel.isLiveNow) {
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = Color(0xFFE53935)
+                                ) {
+                                    Text(
+                                        text = "LIVE",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 9.5.sp
+                                        ),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
                         Text(
-                            text = channel.name,
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                color = VizmoTextPrimary,
-                                fontWeight = FontWeight.Bold
+                            text = normalizedHandle,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                color = VizmoOrange,
+                                fontWeight = FontWeight.SemiBold
                             ),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${channel.handle} · ${channel.subscriberCountLabel}",
-                            style = MaterialTheme.typography.bodySmall,
+                            text = channel.subscriberCountLabel,
+                            style = MaterialTheme.typography.labelSmall,
                             color = VizmoTextSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    if (isOwnChannel) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = VizmoChipSurface
+                        ) {
+                            Text(
+                                text = "You",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    color = VizmoTextSecondary,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            )
+                        }
+                    } else {
+                        Button(
+                            onClick = { onToggleSubscribe(channel.id) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isSubscribed) VizmoChipSurface else VizmoOrange,
+                                contentColor = if (isSubscribed) VizmoTextPrimary else Color.White
+                            ),
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(36.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("search_subscribe_button_${channel.id}")
+                        ) {
+                            Text(
+                                text = if (isSubscribed) "Subscribed" else "Subscribe",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RelatedSearchSectionHeader(
+    searchQuery: String,
+    hasDirectMatches: Boolean
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 10.dp, bottom = 6.dp)
+            .testTag("related_search_section_header")
+    ) {
+        if (hasDirectMatches) {
+            HorizontalDivider(
+                color = VizmoDivider,
+                thickness = 1.dp,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 6.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(VizmoSurfaceElevated)
+                .border(1.dp, VizmoDivider, RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(VizmoOrange.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.AutoAwesome,
+                    contentDescription = null,
+                    tint = VizmoOrange,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Related Videos & Shorts",
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        color = VizmoTextPrimary,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (hasDirectMatches) {
+                        "More picks related to \"$searchQuery\""
+                    } else {
+                        "No exact match for \"$searchQuery\" — explore similar picks"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VizmoTextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -813,6 +1140,8 @@ private fun MatchingChannelsSearchRow(
 private fun ShortsHomeShelf(
     shorts: List<ShortItem>,
     onShortClick: (ShortItem) -> Unit,
+    sectionTitle: String = "Shorts",
+    keyPrefix: String = "home_short",
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -842,11 +1171,14 @@ private fun ShortsHomeShelf(
             }
             Spacer(modifier = Modifier.width(10.dp))
             Text(
-                text = "Shorts",
+                text = sectionTitle,
                 style = MaterialTheme.typography.titleLarge.copy(
                     color = VizmoTextPrimary,
                     fontWeight = FontWeight.Bold
-                )
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
         }
 
@@ -856,7 +1188,7 @@ private fun ShortsHomeShelf(
         ) {
             itemsIndexed(
                 items = shorts,
-                key = { _, item -> item.id }
+                key = { _, item -> "${keyPrefix}_${item.id}" }
             ) { _, shortItem ->
                 Box(
                     modifier = Modifier
@@ -865,7 +1197,7 @@ private fun ShortsHomeShelf(
                         .clip(RoundedCornerShape(12.dp))
                         .background(VizmoSurfaceElevated)
                         .clickable { onShortClick(shortItem) }
-                        .testTag("home_short_card_${shortItem.id}")
+                        .testTag("${keyPrefix}_card_${shortItem.id}")
                 ) {
                     ShortThumbnailArtwork(
                         short = shortItem,
@@ -917,7 +1249,9 @@ private fun ShortsHomeShelf(
                             style = MaterialTheme.typography.labelSmall.copy(
                                 color = Color.White.copy(alpha = 0.8f),
                                 fontSize = 11.sp
-                            )
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

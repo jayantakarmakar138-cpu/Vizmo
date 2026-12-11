@@ -44,6 +44,7 @@ data class VizmoAppSettings(
     // Languages
     val appLanguage: String = "English (US)",
     val preferredAudioLanguage: String = "Original audio",
+    val preferredContentLanguage: String = "All languages",
     // Time management
     val remindBreakEnabled: Boolean = false,
     val breakReminderMinutes: Int = 60,
@@ -123,3 +124,43 @@ data class LocalChannelPostItem(
     val selectedPollOptionId: String? = null,
     val scheduledForLabel: String? = null
 )
+
+object VizmoSupportedLanguages {
+    val appLanguages: List<String> = listOf(
+        "English (India)",
+        "English (US)",
+        "English (UK)",
+        "Bengali (বাংলা)",
+        "Hindi (हिन्दी)",
+        "Assamese (অসমীয়া)",
+        "Tamil (தமிழ்)",
+        "Telugu (తెలుగు)",
+        "Marathi (मराठी)",
+        "Gujarati (ગુજરાતી)",
+        "Kannada (ಕನ್ನಡ)",
+        "Malayalam (മലയാളം)",
+        "Punjabi (ਪੰਜਾਬੀ)",
+        "Odia (ଓଡ଼ିଆ)",
+        "Urdu (اردو)",
+        "Nepali (नेपाली)",
+        "Arabic (العربية)",
+        "Spanish (Español)",
+        "French (Français)",
+        "Japanese (日本語)"
+    )
+
+    val audioTrackLanguages: List<String> = listOf("Original audio") + appLanguages
+
+    val contentLanguages: List<String> = listOf("All languages") + appLanguages
+
+    val captionLanguages: List<String> = listOf("Auto-translate") + appLanguages
+
+    val bedtimeSchedules: List<String> = listOf(
+        "10:00 PM – 6:00 AM",
+        "10:30 PM – 6:30 AM",
+        "11:00 PM – 7:00 AM",
+        "11:30 PM – 7:30 AM",
+        "12:00 AM – 8:00 AM"
+    )
+}
+

@@ -213,6 +213,7 @@
     return VIZMO_CATALOG.filter((item) => {
       if (state.activeTab === "shorts" && item.tab !== "shorts") return false;
       if (state.activeTab === "live" && !item.live) return false;
+      if (state.activeTab === "subscriptions" && state.subscribedIds.size > 0 && !state.subscribedIds.has(item.id)) return false;
       if (state.activeCategory !== "All" && item.category !== state.activeCategory) {
         if (!(state.activeCategory === "Live" && item.live)) return false;
       }
@@ -224,19 +225,27 @@
     });
   }
 
+  const SAFE_GRADIENT_PATTERN = /^linear-gradient\(\d{1,3}deg,\s*#[0-9a-fA-F]{6},\s*#[0-9a-fA-F]{6}\)$/;
+  function safeGradient(value) {
+    return typeof value === "string" && SAFE_GRADIENT_PATTERN.test(value.trim())
+      ? value.trim()
+      : "linear-gradient(135deg, #1e293b, #0f172a)";
+  }
+
   function renderFeed() {
     const list = getFilteredVideos();
     const tabTitleMap = {
       home: state.activeCategory === "All" ? "Recommended for you" : `${state.activeCategory} on Vizmo`,
       shorts: "Vizmo Shorts",
       live: "Live Streams Right Now",
+      subscriptions: state.subscribedIds.size > 0 ? `Your Subscriptions (${state.subscribedIds.size})` : "Subscribed Channels & Creators",
       studio: "Creator Studio & Monetization Hub"
     };
     els.feedHeading.textContent = state.searchQuery.trim()
       ? `Results for "${state.searchQuery.trim()}"`
       : tabTitleMap[state.activeTab] || "Recommended for you";
 
-    els.videoGrid.innerHTML = "";
+    els.videoGrid.replaceChildren();
     if (!list.length) {
       els.emptyState.classList.remove("hidden");
       return;
@@ -250,19 +259,42 @@
       card.dataset.videoId = video.id;
       card.dataset.navGroup = "grid";
       card.setAttribute("aria-label", `${video.title} by ${video.channel}`);
-      card.innerHTML = `
-        <div class="thumb-wrap" style="background: ${video.gradient}">
-          <span class="thumb-art-title">${video.title}</span>
-          <span class="duration-badge ${video.live ? "live" : ""}">${video.duration}</span>
-        </div>
-        <div class="card-meta">
-          <div class="avatar-circle" aria-hidden="true">${video.initials}</div>
-          <div>
-            <h2 class="card-title">${video.title}</h2>
-            <p class="card-sub">${video.channel} &bull; ${video.views} &bull; ${video.ago}</p>
-          </div>
-        </div>
-      `;
+
+      const thumbWrap = document.createElement("div");
+      thumbWrap.className = "thumb-wrap";
+      thumbWrap.style.background = safeGradient(video.gradient);
+
+      const artTitle = document.createElement("span");
+      artTitle.className = "thumb-art-title";
+      artTitle.textContent = video.title;
+
+      const durationBadge = document.createElement("span");
+      durationBadge.className = video.live ? "duration-badge live" : "duration-badge";
+      durationBadge.textContent = video.duration;
+
+      thumbWrap.append(artTitle, durationBadge);
+
+      const meta = document.createElement("div");
+      meta.className = "card-meta";
+
+      const avatar = document.createElement("div");
+      avatar.className = "avatar-circle";
+      avatar.setAttribute("aria-hidden", "true");
+      avatar.textContent = video.initials;
+
+      const textCol = document.createElement("div");
+      const titleEl = document.createElement("h2");
+      titleEl.className = "card-title";
+      titleEl.textContent = video.title;
+
+      const subEl = document.createElement("p");
+      subEl.className = "card-sub";
+      subEl.textContent = `${video.channel} \u2022 ${video.views} \u2022 ${video.ago}`;
+
+      textCol.append(titleEl, subEl);
+      meta.append(avatar, textCol);
+      card.append(thumbWrap, meta);
+
       card.addEventListener("click", () => openWatchModal(video.id));
       els.videoGrid.appendChild(card);
     });
@@ -272,7 +304,7 @@
     const pct = Math.min(100, Math.max(0, (state.progressSec / Math.max(1, video.durationSec)) * 100));
     els.playerTimeLabel.textContent = `${formatTime(state.progressSec)} / ${video.live ? "LIVE" : formatTime(video.durationSec)}`;
     els.playerProgressFill.style.width = `${pct}%`;
-    els.playerPlayBtn.innerHTML = state.isPlaying ? "&#10074;&#10074; Pause" : "&#9654; Play";
+    els.playerPlayBtn.textContent = state.isPlaying ? "\u275A\u275A Pause" : "\u25B6 Play";
   }
 
   function openWatchModal(videoId) {
@@ -282,7 +314,7 @@
     state.isPlaying = true;
     state.progressSec = Math.min(45, Math.floor(video.durationSec * 0.15));
 
-    els.playerPoster.style.background = video.gradient;
+    els.playerPoster.style.background = safeGradient(video.gradient);
     els.playerBadge.classList.toggle("hidden", !video.live);
     els.watchTitle.textContent = video.title;
     els.watchChannel.textContent = video.channel;
@@ -298,19 +330,27 @@
     els.watchTheaterToggle.classList.toggle("active", state.theaterMode);
     renderPlayerProgress(video);
 
-    els.watchUpnextList.innerHTML = "";
+    els.watchUpnextList.replaceChildren();
     VIZMO_CATALOG.filter((v) => v.id !== video.id).slice(0, 4).forEach((nextVid) => {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "upnext-item focusable";
       btn.dataset.navGroup = "player";
-      btn.innerHTML = `
-        <div class="upnext-thumb" style="background: ${nextVid.gradient}"></div>
-        <div>
-          <p class="upnext-title">${nextVid.title}</p>
-          <p class="upnext-meta">${nextVid.channel} • ${nextVid.views}</p>
-        </div>
-      `;
+
+      const thumb = document.createElement("div");
+      thumb.className = "upnext-thumb";
+      thumb.style.background = safeGradient(nextVid.gradient);
+
+      const info = document.createElement("div");
+      const nextTitle = document.createElement("p");
+      nextTitle.className = "upnext-title";
+      nextTitle.textContent = nextVid.title;
+      const nextMeta = document.createElement("p");
+      nextMeta.className = "upnext-meta";
+      nextMeta.textContent = `${nextVid.channel} \u2022 ${nextVid.views}`;
+
+      info.append(nextTitle, nextMeta);
+      btn.append(thumb, info);
       btn.addEventListener("click", () => openWatchModal(nextVid.id));
       els.watchUpnextList.appendChild(btn);
     });

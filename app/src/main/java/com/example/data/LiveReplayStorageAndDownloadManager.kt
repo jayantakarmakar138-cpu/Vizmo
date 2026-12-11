@@ -375,37 +375,70 @@ object LiveReplayStorageAndDownloadManager {
         var remoteVideoDownloadUrl: String? = null
         var remoteThumbDownloadUrl: String? = null
 
-        try {
-            val storage = FirebaseStorage.getInstance()
-            val videoRef = storage.reference.child(videoStoragePath)
-            val videoMetadata = StorageMetadata.Builder()
-                .setContentType(mimeType)
-                .setCustomMetadata("creatorId", userId)
-                .setCustomMetadata("liveId", liveId)
-                .setCustomMetadata("isLiveReplay", "true")
-                .build()
-            videoRef.putFile(Uri.fromFile(recordedVideoFile), videoMetadata).await()
-            remoteVideoDownloadUrl = videoRef.downloadUrl.await().toString()
+        // 1. Try low-cost Bunny Stream CDN first (~10x cheaper video egress than Firebase Storage)
+        val bunnyVideo = VizmoMediaCdnManager.uploadVideoToBunnyStream(
+            title = "vizmo_live_$liveId",
+            videoFile = recordedVideoFile
+        )
+        if (bunnyVideo != null) {
+            remoteVideoDownloadUrl = bunnyVideo.hlsPlaylistUrl
+            remoteThumbDownloadUrl = bunnyVideo.thumbnailUrl
+        }
 
-            if (recordedThumbnailFile != null && recordedThumbnailFile.exists() && recordedThumbnailFile.length() > 0L) {
-                runCatching {
-                    val thumbRef = storage.reference.child(thumbStoragePath)
-                    val thumbMeta = StorageMetadata.Builder()
-                        .setContentType("image/jpeg")
-                        .setCustomMetadata("creatorId", userId)
-                        .setCustomMetadata("liveId", liveId)
-                        .build()
-                    thumbRef.putFile(Uri.fromFile(recordedThumbnailFile), thumbMeta).await()
-                    remoteThumbDownloadUrl = thumbRef.downloadUrl.await().toString()
-                }.onFailure { err ->
-                    if (err is CancellationException) throw err
-                    Log.w(TAG, "Live replay thumbnail upload skipped: ${err.message}")
-                }
+        // Upload custom extracted thumbnail to Bunny Edge Storage if configured
+        if (recordedThumbnailFile != null &&
+            recordedThumbnailFile.exists() &&
+            recordedThumbnailFile.length() > 0L &&
+            VizmoMediaCdnManager.isBunnyStorageConfigured()
+        ) {
+            val bunnyThumb = VizmoMediaCdnManager.uploadImageToBunnyStorage(
+                remotePath = thumbStoragePath,
+                imageFile = recordedThumbnailFile,
+                contentType = "image/jpeg"
+            )
+            if (bunnyThumb != null) {
+                remoteThumbDownloadUrl = bunnyThumb.publicCdnUrl
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            Log.w(TAG, "Firebase Storage upload fallback to local live replay file ($videoStoragePath): ${t.message}")
+        }
+
+        // 2. Graceful fallback to Firebase Storage when Bunny CDN keys are not configured yet
+        if (remoteVideoDownloadUrl == null) {
+            try {
+                val storage = FirebaseStorage.getInstance()
+                val videoRef = storage.reference.child(videoStoragePath)
+                val videoMetadata = StorageMetadata.Builder()
+                    .setContentType(mimeType)
+                    .setCustomMetadata("creatorId", userId)
+                    .setCustomMetadata("liveId", liveId)
+                    .setCustomMetadata("isLiveReplay", "true")
+                    .build()
+                videoRef.putFile(Uri.fromFile(recordedVideoFile), videoMetadata).await()
+                remoteVideoDownloadUrl = videoRef.downloadUrl.await().toString()
+
+                if (remoteThumbDownloadUrl == null &&
+                    recordedThumbnailFile != null &&
+                    recordedThumbnailFile.exists() &&
+                    recordedThumbnailFile.length() > 0L
+                ) {
+                    runCatching {
+                        val thumbRef = storage.reference.child(thumbStoragePath)
+                        val thumbMeta = StorageMetadata.Builder()
+                            .setContentType("image/jpeg")
+                            .setCustomMetadata("creatorId", userId)
+                            .setCustomMetadata("liveId", liveId)
+                            .build()
+                        thumbRef.putFile(Uri.fromFile(recordedThumbnailFile), thumbMeta).await()
+                        remoteThumbDownloadUrl = thumbRef.downloadUrl.await().toString()
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                        Log.w(TAG, "Live replay thumbnail upload skipped: ${err.message}")
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w(TAG, "Firebase Storage upload fallback to local live replay file ($videoStoragePath): ${t.message}")
+            }
         }
 
         val resolvedVideoUrl = remoteVideoDownloadUrl ?: localVideoUri
@@ -469,18 +502,28 @@ object LiveReplayStorageAndDownloadManager {
             }
         }
 
-        if (cleanStoragePath.isNotEmpty()) {
+        if (VizmoMediaCdnManager.isBunnyCdnUrl(cleanUrl)) {
+            if (VizmoMediaCdnManager.deleteBunnyVideoIfApplicable(cleanUrl)) {
+                deletedAny = true
+            }
+        } else if (cleanStoragePath.isNotEmpty()) {
             deleteStoragePathSafe(cleanStoragePath)
         } else if (isFirebaseStorageUrl(cleanUrl)) {
             deleteStorageUrlSafe(cleanUrl)
         }
 
-        // 2. Delete replay thumbnail object from Firebase Storage
-        if (isFirebaseStorageUrl(cleanThumbUrl)) {
-            deleteStorageUrlSafe(cleanThumbUrl)
-        }
-        if (!derivedThumbPath.isNullOrBlank()) {
-            deleteStoragePathSafe(derivedThumbPath)
+        // 2. Delete replay thumbnail object from Bunny CDN or Firebase Storage
+        if (VizmoMediaCdnManager.isBunnyCdnUrl(cleanThumbUrl) && !derivedThumbPath.isNullOrBlank()) {
+            if (VizmoMediaCdnManager.deleteBunnyStorageFileIfApplicable(derivedThumbPath)) {
+                deletedAny = true
+            }
+        } else {
+            if (isFirebaseStorageUrl(cleanThumbUrl)) {
+                deleteStorageUrlSafe(cleanThumbUrl)
+            }
+            if (!derivedThumbPath.isNullOrBlank()) {
+                deleteStoragePathSafe(derivedThumbPath)
+            }
         }
 
         // 3. Delete app-owned local recording & thumbnail files if stored inside app filesDir/cacheDir

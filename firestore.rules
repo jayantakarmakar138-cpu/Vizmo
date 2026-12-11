@@ -27,9 +27,9 @@ service cloud.firestore {
 
     function isMasterAdmin() {
       return isSignedIn() && (
-        request.auth.token.get('admin', false) == true ||
-        request.auth.token.get('role', '') == 'master_admin' ||
-        (request.auth.token.get('email_verified', false) == true && request.auth.token.get('email', '') == 'karmakarsonali769@gmail.com') ||
+        ('admin' in request.auth.token && request.auth.token.admin == true) ||
+        ('role' in request.auth.token && request.auth.token.role == 'master_admin') ||
+        ('email_verified' in request.auth.token && request.auth.token.email_verified == true && 'email' in request.auth.token && request.auth.token.email == 'karmakarsonali769@gmail.com') ||
         exists(/databases/$(database)/documents/admin_users/$(request.auth.uid))
       );
     }
@@ -37,9 +37,8 @@ service cloud.firestore {
     function isSupportStaff() {
       return isSignedIn() && (
         isMasterAdmin() ||
-        request.auth.token.get('support_staff', false) == true ||
-        request.auth.token.get('role', '') == 'support_staff' ||
-        request.auth.token.get('role', '') == 'support' ||
+        ('support_staff' in request.auth.token && request.auth.token.support_staff == true) ||
+        ('role' in request.auth.token && (request.auth.token.role == 'support_staff' || request.auth.token.role == 'support')) ||
         exists(/databases/$(database)/documents/support_staff/$(request.auth.uid))
       );
     }
@@ -82,6 +81,25 @@ service cloud.firestore {
 
     function isValidBankAccountNumber(num) {
       return num is string && num.matches('^[0-9]{9,18}$');
+    }
+
+    function isValidUpiId(upi) {
+      return upi is string && upi.matches('^[a-zA-Z0-9._\\-]{2,64}@[a-zA-Z0-9]{2,32}$');
+    }
+
+    function isValidCreatorPayoutDetails(data) {
+      let hasBank = ('accountNumber' in data) && ('ifscCode' in data);
+      let hasUpi = ('upiId' in data) && data.upiId is string && data.upiId.size() > 0;
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             (!('creatorId' in data) || (data.creatorId is string && data.creatorId == data.userId)) &&
+             data.accountHolderName is string && data.accountHolderName.size() >= 2 && data.accountHolderName.size() <= 100 &&
+             (hasBank || hasUpi) &&
+             (!('bankName' in data) || (data.bankName is string && data.bankName.size() >= 2 && data.bankName.size() <= 100)) &&
+             (!('accountNumber' in data) || isValidBankAccountNumber(data.accountNumber)) &&
+             (!('ifscCode' in data) || isValidIndianIfsc(data.ifscCode)) &&
+             (!('upiId' in data) || isValidUpiId(data.upiId)) &&
+             (!('panNumber' in data) || isValidIndianPan(data.panNumber)) &&
+             (!('kycStatus' in data) || data.kycStatus in ['PENDING', 'APPROVED', 'REJECTED']);
     }
 
     function isValidSetupStatus(status) {
@@ -153,7 +171,7 @@ service cloud.firestore {
     }
 
     function isValidAppSettingsMap(settings) {
-      return settings is map && settings.size() <= 50;
+      return settings is map && settings.size() <= 64;
     }
 
     function isValidUserLibraryState(data) {
@@ -176,6 +194,7 @@ service cloud.firestore {
              isValidBankAccountNumber(data.accountNumber) &&
              isValidIndianIfsc(data.ifscCode) &&
              isValidIndianPan(data.panNumber) &&
+             (!('upiId' in data) || isValidUpiId(data.upiId)) &&
              data.streetAddress is string && data.streetAddress.size() >= 5 && data.streetAddress.size() <= 200 &&
              data.cityDistrict is string && data.cityDistrict.size() >= 2 && data.cityDistrict.size() <= 80 &&
              data.state is string && data.state.size() >= 2 && data.state.size() <= 80 &&
@@ -205,6 +224,7 @@ service cloud.firestore {
              data.maskedAccountNumber is string && data.maskedAccountNumber.size() >= 4 && data.maskedAccountNumber.size() <= 24 &&
              isValidIndianIfsc(data.ifscCode) &&
              isValidIndianPan(data.panNumber) &&
+             (!('upiId' in data) || isValidUpiId(data.upiId)) &&
              data.streetAddress is string && data.streetAddress.size() >= 5 && data.streetAddress.size() <= 200 &&
              data.cityDistrict is string && data.cityDistrict.size() >= 2 && data.cityDistrict.size() <= 80 &&
              data.state is string && data.state.size() >= 2 && data.state.size() <= 80 &&
@@ -224,6 +244,7 @@ service cloud.firestore {
     }
 
     function isValidRevenueLedgerEntry(data) {
+      let expectedCreator = data.grossRevenueUsd * (data.creatorSharePercent / 100.0);
       return data.entryId is string && data.entryId.size() >= 1 && data.entryId.size() <= 128 &&
              data.videoId is string && data.videoId.size() >= 1 && data.videoId.size() <= 128 &&
              data.creatorId is string && data.creatorId.size() >= 1 && data.creatorId.size() <= 128 &&
@@ -237,9 +258,13 @@ service cloud.firestore {
                (data.beneficiary == 'CREATOR_PARTNER' && data.formatType == 'SHORTS' && data.creatorSharePercent == 70 && data.platformSharePercent == 30) ||
                (data.beneficiary == 'CREATOR_PARTNER' && data.formatType == 'LONG_FORMAT' && data.creatorSharePercent == 65 && data.platformSharePercent == 35)
              ) &&
-             isNonNegNumber(data.grossRevenueUsd) && data.grossRevenueUsd <= 5.0 &&
-             isNonNegNumber(data.creatorRevenueUsd) && data.creatorRevenueUsd <= data.grossRevenueUsd + 0.0001 &&
-             isNonNegNumber(data.platformRevenueUsd) && data.platformRevenueUsd <= data.grossRevenueUsd + 0.0001 &&
+             isNonNegNumber(data.grossRevenueUsd) && data.grossRevenueUsd > 0 && data.grossRevenueUsd <= 0.50 &&
+             isNonNegNumber(data.creatorRevenueUsd) &&
+             isNonNegNumber(data.platformRevenueUsd) &&
+             (data.creatorRevenueUsd + data.platformRevenueUsd) >= data.grossRevenueUsd - 0.001 &&
+             (data.creatorRevenueUsd + data.platformRevenueUsd) <= data.grossRevenueUsd + 0.001 &&
+             data.creatorRevenueUsd >= expectedCreator - 0.001 &&
+             data.creatorRevenueUsd <= expectedCreator + 0.001 &&
              data.adUnitType is string && (data.adUnitType == 'BANNER' || data.adUnitType == 'INTERSTITIAL');
     }
 
@@ -400,6 +425,9 @@ service cloud.firestore {
     }
 
     function isValidAdReport(data) {
+      let expectedCreator = data.beneficiary == 'PLATFORM_ADMOB'
+        ? 0.0
+        : (data.formatType == 'SHORTS' ? data.grossRevenueUsd * 0.70 : data.grossRevenueUsd * 0.65);
       return data.reportId is string && data.reportId.size() >= 1 && data.reportId.size() <= 128 &&
              data.adUnitId is string && data.adUnitId.size() >= 1 && data.adUnitId.size() <= 256 &&
              data.adFormat is string && data.adFormat.size() >= 1 && data.adFormat.size() <= 64 &&
@@ -409,10 +437,14 @@ service cloud.firestore {
              data.viewerUserId is string && data.viewerUserId.size() >= 1 && data.viewerUserId.size() <= 128 &&
              data.formatType is string && (data.formatType == 'LONG_FORMAT' || data.formatType == 'SHORTS') &&
              data.beneficiary is string && (data.beneficiary == 'CREATOR_PARTNER' || data.beneficiary == 'PLATFORM_ADMOB') &&
-             isNonNegNumber(data.grossRevenueUsd) && data.grossRevenueUsd <= 5.0 &&
-             isNonNegNumber(data.creatorRevenueUsd) && data.creatorRevenueUsd <= data.grossRevenueUsd + 0.0001 &&
-             isNonNegNumber(data.platformRevenueUsd) && data.platformRevenueUsd <= data.grossRevenueUsd + 0.0001 &&
-             data.impressionsCount is int && data.impressionsCount >= 1 && data.impressionsCount <= 10;
+             isNonNegNumber(data.grossRevenueUsd) && data.grossRevenueUsd > 0 && data.grossRevenueUsd <= 0.50 &&
+             isNonNegNumber(data.creatorRevenueUsd) &&
+             isNonNegNumber(data.platformRevenueUsd) &&
+             (data.creatorRevenueUsd + data.platformRevenueUsd) >= data.grossRevenueUsd - 0.001 &&
+             (data.creatorRevenueUsd + data.platformRevenueUsd) <= data.grossRevenueUsd + 0.001 &&
+             data.creatorRevenueUsd >= expectedCreator - 0.001 &&
+             data.creatorRevenueUsd <= expectedCreator + 0.001 &&
+             data.impressionsCount is int && data.impressionsCount == 1;
     }
 
     function isValidCreatorEarnings(data) {
@@ -454,7 +486,7 @@ service cloud.firestore {
              (!('payoutStream' in data) || data.payoutStream in ['ad_revenue', 'fan_funding']) &&
              (!('scheduleDay' in data) || data.scheduleDay in [5, 15]) &&
              (!('currency' in data) || data.currency in ['USD', 'INR']) &&
-             (!('amountInr' in data) || isNonNegNumber(data.amountInr)) &&
+             (!('amountInr' in data) || (isNonNegNumber(data.amountInr) && data.amountInr <= 10000000.0)) &&
              (!('billingCycle' in data) || (data.billingCycle is string && data.billingCycle.size() <= 16)) &&
              (!('autoTriggered' in data) || data.autoTriggered is bool) &&
              (!('payoutStatusSnapshot' in data) || isValidPayoutStatus(data.payoutStatusSnapshot)) &&
@@ -464,15 +496,15 @@ service cloud.firestore {
                  ? (
                      data.get('scheduleDay', 15) == 15 &&
                      data.get('currency', 'INR') == 'INR' &&
-                     ('amountInr' in data) && isNonNegNumber(data.amountInr) && data.amountInr >= 2000.0 &&
-                     isNonNegNumber(data.amountUsd) && data.amountUsd >= 23.0 &&
-                     (!('transferAmountUsd' in data) || (isNonNegNumber(data.transferAmountUsd) && data.transferAmountUsd >= 23.0))
+                     ('amountInr' in data) && isNonNegNumber(data.amountInr) && data.amountInr >= 2000.0 && data.amountInr <= 10000000.0 &&
+                     isNonNegNumber(data.amountUsd) && data.amountUsd >= 23.0 && data.amountUsd <= 100000.0 &&
+                     (!('transferAmountUsd' in data) || (isNonNegNumber(data.transferAmountUsd) && data.transferAmountUsd >= 23.0 && data.transferAmountUsd <= 100000.0))
                    )
                  : (
                      data.get('scheduleDay', 5) == 5 &&
                      data.get('currency', 'USD') == 'USD' &&
-                     isNonNegNumber(data.amountUsd) && data.amountUsd >= 50.0 &&
-                     (!('transferAmountUsd' in data) || (isNonNegNumber(data.transferAmountUsd) && data.transferAmountUsd >= 50.0))
+                     isNonNegNumber(data.amountUsd) && data.amountUsd >= 50.0 && data.amountUsd <= 100000.0 &&
+                     (!('transferAmountUsd' in data) || (isNonNegNumber(data.transferAmountUsd) && data.transferAmountUsd >= 50.0 && data.transferAmountUsd <= 100000.0))
                    )
              ) &&
              (!('shortsSplitPercent' in data) || data.shortsSplitPercent == 70) &&
@@ -486,6 +518,7 @@ service cloud.firestore {
              (!('ifscCode' in data) || isValidIndianIfsc(data.ifscCode)) &&
              (!('maskedAccountNumber' in data) || (data.maskedAccountNumber is string && data.maskedAccountNumber.size() <= 24)) &&
              (!('panNumber' in data) || isValidIndianPan(data.panNumber)) &&
+             (!('upiId' in data) || isValidUpiId(data.upiId)) &&
              (!('transactionRef' in data) || (data.transactionRef is string && data.transactionRef.size() <= 128)) &&
              (!('reviewNotes' in data) || (data.reviewNotes is string && data.reviewNotes.size() <= 500)) &&
              (!('processedBy' in data) || (data.processedBy is string && data.processedBy.size() <= 160)) &&
@@ -884,6 +917,7 @@ service cloud.firestore {
              data.maskedAccountNumber is string && data.maskedAccountNumber.size() >= 4 && data.maskedAccountNumber.size() <= 24 &&
              isValidIndianIfsc(data.ifscCode) &&
              isValidIndianPan(data.panNumber) &&
+             (!('upiId' in data) || isValidUpiId(data.upiId)) &&
              data.streetAddress is string && data.streetAddress.size() >= 5 && data.streetAddress.size() <= 200 &&
              data.cityDistrict is string && data.cityDistrict.size() >= 2 && data.cityDistrict.size() <= 80 &&
              data.state is string && data.state.size() >= 2 && data.state.size() <= 80 &&
@@ -980,79 +1014,76 @@ service cloud.firestore {
                        isValidTimestamp(incoming().updatedAt) &&
                        isValidUserCreator(incoming());
 
-      function canOwnerUpdateUser(userId) {
-        let affected = request.resource.data.diff(resource.data).affectedKeys();
+      function canUpdateUserDoc(userId) {
         let cur = resource.data;
         let next = request.resource.data;
-        return isOwner(userId) &&
-               next.get('strikeCount', 0) >= cur.get('strikeCount', 0) &&
-               (cur.get('accountSuspended', false) == false || next.get('accountSuspended', false) == true) &&
+        let affected = next.diff(cur).affectedKeys();
+        return next.userId == cur.userId &&
+               next.createdAt == cur.createdAt &&
+               isValidTimestamp(next.updatedAt) &&
                (
-                 !('monetizationSetupStatus' in next) ||
-                 (cur.get('monetizationSetupStatus', 'NOT_SUBMITTED') != 'APPROVED' && next.monetizationSetupStatus in ['NOT_SUBMITTED', 'PENDING']) ||
-                 (('monetizationSetupStatus' in cur) && next.monetizationSetupStatus == cur.monetizationSetupStatus)
-               ) &&
-               (
-                 !('payoutStatus' in next) ||
-                 (cur.get('payoutStatus', 'unverified') != 'verified' && next.payoutStatus in ['unverified', 'pending']) ||
-                 (('payoutStatus' in cur) && next.payoutStatus == cur.payoutStatus)
-               ) &&
-               affected.hasOnly([
-                 'uid', 'displayName', 'name', 'handle', 'email', 'avatar',
-                 'avatarInitials', 'avatarColorHex',
-                 'bio', 'avatarPhotoUri', 'coverPhotoUri',
-                 'publicCreator',
-                 'monetizationSetupCompleted', 'monetizationSetupStatus', 'payoutStatus',
-                 'streetAddress', 'cityDistrict', 'state', 'pinCode', 'contactPhone', 'fullAddress',
-                 'strikeCount', 'accountSuspended', 'suspensionReason', 'lastStrikeReason',
-                 'updatedAt'
-               ]);
+                 (
+                   request.auth.uid == userId &&
+                   next.get('strikeCount', 0) >= cur.get('strikeCount', 0) &&
+                   (cur.get('accountSuspended', false) == false || next.get('accountSuspended', false) == true) &&
+                   (
+                     !('monetizationSetupStatus' in next) ||
+                     (cur.get('monetizationSetupStatus', 'NOT_SUBMITTED') != 'APPROVED' && next.monetizationSetupStatus in ['NOT_SUBMITTED', 'PENDING']) ||
+                     (('monetizationSetupStatus' in cur) && next.monetizationSetupStatus == cur.monetizationSetupStatus)
+                   ) &&
+                   (
+                     !('payoutStatus' in next) ||
+                     (cur.get('payoutStatus', 'unverified') != 'verified' && next.payoutStatus in ['unverified', 'pending']) ||
+                     (('payoutStatus' in cur) && next.payoutStatus == cur.payoutStatus)
+                   ) &&
+                   affected.hasOnly([
+                     'uid', 'displayName', 'name', 'handle', 'email', 'avatar',
+                     'avatarInitials', 'avatarColorHex',
+                     'bio', 'avatarPhotoUri', 'coverPhotoUri',
+                     'publicCreator',
+                     'monetizationSetupCompleted', 'monetizationSetupStatus', 'payoutStatus',
+                     'streetAddress', 'cityDistrict', 'state', 'pinCode', 'contactPhone', 'fullAddress',
+                     'strikeCount', 'monetizationEnabled', 'shortsMonetized', 'longFormatMonetized',
+                     'accountSuspended', 'suspensionReason', 'lastStrikeReason',
+                     'updatedAt'
+                   ]) &&
+                   (
+                     !affected.hasAny(['monetizationEnabled', 'shortsMonetized', 'longFormatMonetized']) ||
+                     (next.get('strikeCount', 0) >= 3 && next.get('accountSuspended', false) == true && next.get('monetizationEnabled', false) == false && next.shortsMonetized == false && next.longFormatMonetized == false)
+                   ) &&
+                   next.displayName is string && next.displayName.size() >= 1 && next.displayName.size() <= 80 &&
+                   next.handle is string && next.handle.size() >= 2 && next.handle.size() <= 60 &&
+                   next.avatarInitials is string && next.avatarInitials.size() >= 1 && next.avatarInitials.size() <= 4 &&
+                   next.publicCreator is bool &&
+                   (!('bio' in next) || (next.bio is string && next.bio.size() <= 500)) &&
+                   (!('avatarPhotoUri' in next) || (next.avatarPhotoUri is string && next.avatarPhotoUri.size() <= 1000)) &&
+                   (!('coverPhotoUri' in next) || (next.coverPhotoUri is string && next.coverPhotoUri.size() <= 1000)) &&
+                   (!('pinCode' in next) || isValidIndianPin(next.pinCode)) &&
+                   (!('strikeCount' in next) || (next.strikeCount is int && next.strikeCount >= 0 && next.strikeCount <= 10)) &&
+                   (next.get('strikeCount', 0) < 3 || (next.get('monetizationEnabled', false) == false && next.get('accountSuspended', false) == true && next.shortsMonetized == false && next.longFormatMonetized == false))
+                 ) ||
+                 (
+                   request.auth.uid != userId &&
+                   cur.publicCreator == true &&
+                   (
+                     (
+                       affected.hasOnly(['subscriberCount', 'subscribersCount', 'updatedAt']) &&
+                       next.subscriberCount is int && next.subscriberCount >= 0 &&
+                       (next.subscriberCount == cur.subscriberCount + 1 || next.subscriberCount == cur.subscriberCount - 1) &&
+                       (!('subscribersCount' in next) || next.subscribersCount == next.subscriberCount)
+                     ) ||
+                     (
+                       affected.hasOnly(['totalViews', 'shortsViews', 'watchHours', 'updatedAt']) &&
+                       next.totalViews is int && next.totalViews >= cur.totalViews && next.totalViews <= cur.totalViews + 1 &&
+                       next.shortsViews is int && next.shortsViews >= cur.shortsViews && next.shortsViews <= cur.shortsViews + 1 &&
+                       isNonNegNumber(next.watchHours) && next.watchHours >= cur.watchHours && next.watchHours <= cur.watchHours + 1.0
+                     )
+                   )
+                 )
+               );
       }
 
-      function canNonOwnerSubUpdate(affected, cur, next) {
-        return cur.publicCreator == true &&
-               affected.hasOnly(['subscriberCount', 'subscribersCount', 'updatedAt']) &&
-               next.subscriberCount is int && next.subscriberCount >= 0 &&
-               (next.subscriberCount == cur.subscriberCount + 1 || next.subscriberCount == cur.subscriberCount - 1) &&
-               (!('subscribersCount' in next) || next.subscribersCount == next.subscriberCount);
-      }
-
-      function canNonOwnerViewUpdate(affected, cur, next) {
-        return cur.publicCreator == true &&
-               affected.hasOnly([
-                 'totalViews', 'shortsViews', 'watchHours', 'updatedAt'
-               ]) &&
-               next.totalViews is int && next.totalViews >= cur.totalViews && next.totalViews <= cur.totalViews + 1 &&
-               next.shortsViews is int && next.shortsViews >= cur.shortsViews && next.shortsViews <= cur.shortsViews + 1 &&
-               isNonNegNumber(next.watchHours) && next.watchHours >= cur.watchHours && next.watchHours <= cur.watchHours + 1.0;
-      }
-
-      allow update: if isMasterAdmin() &&
-                       isValidId(userId) &&
-                       incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt &&
-                       isValidTimestamp(incoming().updatedAt) &&
-                       isValidUserCreator(incoming());
-
-      allow update: if isSignedIn() &&
-                       isOwner(userId) &&
-                       isValidId(userId) &&
-                       incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt &&
-                       isValidTimestamp(incoming().updatedAt) &&
-                       canOwnerUpdateUser(userId) &&
-                       isValidUserCreator(incoming());
-
-      allow update: if isSignedIn() &&
-                       !isOwner(userId) &&
-                       isValidId(userId) &&
-                       incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt &&
-                       isValidTimestamp(incoming().updatedAt) &&
-                       (
-                         canNonOwnerSubUpdate(request.resource.data.diff(resource.data).affectedKeys(), resource.data, request.resource.data) ||
-                         canNonOwnerViewUpdate(request.resource.data.diff(resource.data).affectedKeys(), resource.data, request.resource.data)
-                       );
+      allow update: if isSignedIn() && isValidId(userId) && canUpdateUserDoc(userId);
 
       allow delete: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isMasterAdmin());
 
@@ -1074,7 +1105,7 @@ service cloud.firestore {
                          ]) &&
                          incoming().keys().hasOnly([
                            'userId', 'creatorId', 'accountHolderName', 'bankName', 'accountNumber',
-                           'ifscCode', 'panNumber', 'streetAddress', 'cityDistrict', 'state',
+                           'ifscCode', 'panNumber', 'upiId', 'streetAddress', 'cityDistrict', 'state',
                            'pinCode', 'contactPhone', 'fullAddress',
                            'addressProofType', 'addressProofNumber', 'termsAccepted', 'termsAcceptedAt',
                            'kycStatus', 'createdAt', 'updatedAt'
@@ -1098,13 +1129,92 @@ service cloud.firestore {
                              existing().kycStatus != 'APPROVED' &&
                              incoming().kycStatus == 'PENDING' &&
                              incoming().diff(existing()).affectedKeys().hasOnly([
-                               'accountHolderName', 'bankName', 'accountNumber', 'ifscCode', 'panNumber',
+                               'accountHolderName', 'bankName', 'accountNumber', 'ifscCode', 'panNumber', 'upiId',
                                'streetAddress', 'cityDistrict', 'state', 'pinCode', 'contactPhone',
                                'fullAddress', 'addressProofType', 'addressProofNumber', 'termsAccepted', 'termsAcceptedAt',
                                'kycStatus', 'updatedAt'
                              ])
                            )
                          );
+
+        allow delete: if isMasterAdmin();
+      }
+
+      // Dedicated owner-private creator payout details (Bank Account, IFSC, UPI ID, PAN).
+      // Strictly readable/writable only by the owner (until KYC approval) and readable by Master Admin for payouts.
+      match /payout_details/{docId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(docId) && (isOwner(userId) || isMasterAdmin());
+        allow list: if isSignedIn() && (isOwner(userId) || isMasterAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(docId) &&
+                         isOwner(userId) &&
+                         incoming().userId == request.auth.uid &&
+                         (!('creatorId' in incoming()) || incoming().creatorId == request.auth.uid) &&
+                         incoming().get('kycStatus', 'PENDING') == 'PENDING' &&
+                         incoming().keys().hasAll(['userId', 'accountHolderName', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'creatorId', 'accountHolderName', 'bankName', 'accountNumber',
+                           'ifscCode', 'upiId', 'panNumber', 'kycStatus', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidCreatorPayoutDetails(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(docId) &&
+                         isValidCreatorPayoutDetails(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         (
+                           isMasterAdmin() ||
+                           (
+                             isOwner(userId) &&
+                             existing().get('kycStatus', 'PENDING') != 'APPROVED' &&
+                             incoming().get('kycStatus', 'PENDING') == 'PENDING' &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'accountHolderName', 'bankName', 'accountNumber', 'ifscCode',
+                               'upiId', 'panNumber', 'kycStatus', 'updatedAt'
+                             ])
+                           )
+                         );
+
+        allow delete: if isMasterAdmin();
+      }
+
+      // Server-clock rate-limit ledger to throttle sensitive client actions (ad impressions, KYC, payouts)
+      match /rate_limits/{actionKey} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(actionKey) && (isOwner(userId) || isMasterAdmin());
+        allow list: if isMasterAdmin();
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(actionKey) &&
+                         isOwner(userId) &&
+                         incoming().keys().hasAll(['userId', 'actionKey', 'lastActionAt', 'cooldownSeconds', 'actionCount']) &&
+                         incoming().keys().hasOnly(['userId', 'actionKey', 'lastActionAt', 'cooldownSeconds', 'actionCount']) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().actionKey == actionKey &&
+                         incoming().lastActionAt == request.time &&
+                         incoming().cooldownSeconds is int &&
+                         incoming().cooldownSeconds >= 5 &&
+                         incoming().cooldownSeconds <= 3600 &&
+                         incoming().actionCount == 1;
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(actionKey) &&
+                         isOwner(userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().actionKey == existing().actionKey &&
+                         incoming().cooldownSeconds == existing().cooldownSeconds &&
+                         incoming().lastActionAt == request.time &&
+                         request.time >= existing().lastActionAt + duration.value(existing().cooldownSeconds, 's') &&
+                         incoming().actionCount == existing().actionCount + 1 &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['lastActionAt', 'actionCount']);
 
         allow delete: if isMasterAdmin();
       }
@@ -1276,7 +1386,7 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'applicationId', 'userId', 'creatorId', 'creatorName', 'creatorHandle', 'creatorEmail',
                          'subscriberCount', 'totalViews', 'shortsViews', 'watchHours',
-                         'accountHolderName', 'bankName', 'maskedAccountNumber', 'ifscCode', 'panNumber',
+                         'accountHolderName', 'bankName', 'maskedAccountNumber', 'ifscCode', 'panNumber', 'upiId',
                          'streetAddress', 'cityDistrict', 'state', 'pinCode', 'contactPhone', 'fullAddress',
                          'addressProofType', 'addressProofNumber', 'termsAccepted', 'termsAcceptedAt',
                          'status', 'shortsSplitPercent', 'longSplitPercent', 'payoutThresholdUsd',
@@ -1308,7 +1418,7 @@ service cloud.firestore {
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'creatorName', 'creatorHandle', 'creatorEmail',
                              'subscriberCount', 'totalViews', 'shortsViews', 'watchHours',
-                             'accountHolderName', 'bankName', 'maskedAccountNumber', 'ifscCode', 'panNumber',
+                             'accountHolderName', 'bankName', 'maskedAccountNumber', 'ifscCode', 'panNumber', 'upiId',
                              'streetAddress', 'cityDistrict', 'state', 'pinCode', 'contactPhone', 'fullAddress',
                              'addressProofType', 'addressProofNumber', 'termsAccepted', 'termsAcceptedAt',
                              'status', 'updatedAt'
@@ -1356,6 +1466,7 @@ service cloud.firestore {
       allow create: if isSignedIn() &&
                        isValidId(entryId) &&
                        incoming().viewerUserId == request.auth.uid &&
+                       (incoming().creatorId != request.auth.uid || isMasterAdmin()) &&
                        incoming().entryId == entryId &&
                        incoming().keys().hasAll([
                          'entryId', 'videoId', 'creatorId', 'viewerUserId', 'formatType',
@@ -1387,6 +1498,7 @@ service cloud.firestore {
       allow create: if isSignedIn() &&
                        isValidId(entryId) &&
                        incoming().viewerUserId == request.auth.uid &&
+                       (incoming().creatorId != request.auth.uid || isMasterAdmin()) &&
                        incoming().entryId == entryId &&
                        incoming().keys().hasAll([
                          'entryId', 'videoId', 'creatorId', 'viewerUserId', 'formatType',
@@ -1522,6 +1634,7 @@ service cloud.firestore {
                        isValidId(reportId) &&
                        incoming().reportId == reportId &&
                        incoming().viewerUserId == request.auth.uid &&
+                       (incoming().creatorId != request.auth.uid || isMasterAdmin()) &&
                        incoming().keys().hasAll([
                          'reportId', 'adUnitId', 'adFormat', 'surface', 'videoId', 'creatorId',
                          'viewerUserId', 'formatType', 'beneficiary', 'grossRevenueUsd',
@@ -1621,7 +1734,7 @@ service cloud.firestore {
                          'billingCycle', 'autoTriggered', 'payoutStatusSnapshot', 'batchId',
                          'shortsSplitPercent', 'longSplitPercent',
                          'paymentMethod', 'linkedEmail', 'accountHolderName', 'bankName',
-                         'ifscCode', 'maskedAccountNumber', 'panNumber',
+                         'ifscCode', 'maskedAccountNumber', 'panNumber', 'upiId',
                          'status', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidTimestamp(incoming().createdAt) &&
@@ -1712,50 +1825,68 @@ service cloud.firestore {
                        isValidTimestamp(incoming().updatedAt) &&
                        isValidVideo(incoming());
 
-      allow update: if isSignedIn() &&
-                       isValidId(videoId) &&
-                       incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt &&
-                       isValidTimestamp(incoming().updatedAt) &&
-                       (
-                         (
-                           (
-                             (
-                               existing().userId == request.auth.uid &&
-                               !incoming().diff(existing()).affectedKeys().hasAny([
-                                 'userId', 'creatorId', 'createdAt', 'isBoosted',
-                                 'boostExpiresAt', 'boostPackageId', 'boostPaymentId',
-                                 'youtubeVideoId', 'originalUpload',
-                                 'viewCount', 'watchSeconds', 'baseLikesCount'
-                               ])
-                             ) ||
-                             isMasterAdmin()
-                           ) &&
-                           isValidVideo(incoming())
-                         ) ||
-                         (
-                           existing().userId == request.auth.uid &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'isBoosted', 'boostExpiresAt', 'boostPackageId', 'boostPaymentId', 'updatedAt'
-                           ]) &&
-                           incoming().isBoosted == true &&
-                           incoming().boostExpiresAt is timestamp &&
-                           incoming().boostExpiresAt > request.time &&
-                           incoming().boostExpiresAt <= request.time + duration.value(31, 'd') &&
-                           incoming().boostPackageId in ['STARTER_24H', 'GROWTH_3D', 'VIRAL_7D', 'MAX_14D'] &&
-                           incoming().boostPaymentId is string &&
-                           incoming().boostPaymentId.size() >= 6 &&
-                           incoming().boostPaymentId.size() <= 128 &&
-                           isValidVideo(incoming())
-                         ) ||
-                         (
-                           existing().visibility == 'PUBLIC' &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['viewCount', 'watchSeconds', 'updatedAt']) &&
-                           incoming().viewCount == existing().viewCount + 1 &&
-                           incoming().watchSeconds >= existing().watchSeconds &&
-                           incoming().watchSeconds <= existing().watchSeconds + 3600
-                         )
-                       );
+      function isValidVideoOwnerUpdate(data) {
+        return data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+               data.description is string && data.description.size() <= 2000 &&
+               data.videoUrl is string && data.videoUrl.size() >= 1 && data.videoUrl.size() <= 1000 &&
+               data.visibility in ['PUBLIC', 'PRIVATE', 'UNLISTED'] &&
+               data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+               (!('status' in data) || data.status in ['public', 'unlisted']) &&
+               (!('isPublic' in data) || data.isPublic is bool) &&
+               (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 1000)) &&
+               (!('location' in data) || (data.location is string && data.location.size() <= 120)) &&
+               (!('keywords' in data) || isValidBoundedStringList(data.keywords, 250)) &&
+               (!('tags' in data) || isValidBoundedTagList(data.tags, 250, 500)) &&
+               (!('searchableText' in data) || (data.searchableText is string && data.searchableText.size() <= 3500)) &&
+               (!('moderationStatus' in data) || data.moderationStatus in ['CLEAN', 'FLAGGED', 'UNDER_REVIEW', 'STRIKE_LOCKED']) &&
+               (!('appealNote' in data) || (data.appealNote is string && data.appealNote.size() <= 500)) &&
+               (!('sponsorBrandName' in data) || (data.sponsorBrandName is string && data.sponsorBrandName.size() <= 80)) &&
+               (!('isLiveReplay' in data) || data.isLiveReplay is bool) &&
+               (!('liveReplayExpired' in data) || data.liveReplayExpired is bool) &&
+               (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 500));
+      }
+
+      function canUpdateVideoItem() {
+        let cur = resource.data;
+        let next = request.resource.data;
+        let affected = next.diff(cur).affectedKeys();
+        return next.userId == cur.userId &&
+               next.createdAt == cur.createdAt &&
+               isValidTimestamp(next.updatedAt) &&
+               (
+                 (
+                   cur.visibility == 'PUBLIC' &&
+                   affected.hasOnly(['viewCount', 'watchSeconds', 'updatedAt']) &&
+                   next.viewCount == cur.viewCount + 1 &&
+                   next.watchSeconds >= cur.watchSeconds &&
+                   next.watchSeconds <= cur.watchSeconds + 3600
+                 ) ||
+                 (
+                   cur.userId == request.auth.uid &&
+                   affected.hasOnly(['isBoosted', 'boostExpiresAt', 'boostPackageId', 'boostPaymentId', 'updatedAt']) &&
+                   next.isBoosted == true &&
+                   next.boostExpiresAt is timestamp &&
+                   next.boostExpiresAt > request.time &&
+                   next.boostExpiresAt <= request.time + duration.value(31, 'd') &&
+                   next.boostPackageId in ['STARTER_24H', 'GROWTH_3D', 'VIRAL_7D', 'MAX_14D'] &&
+                   next.boostPaymentId is string &&
+                   next.boostPaymentId.size() >= 6 &&
+                   next.boostPaymentId.size() <= 128
+                 ) ||
+                 (
+                   cur.userId == request.auth.uid &&
+                   !affected.hasAny([
+                     'userId', 'creatorId', 'createdAt', 'isBoosted',
+                     'boostExpiresAt', 'boostPackageId', 'boostPaymentId',
+                     'youtubeVideoId', 'originalUpload',
+                     'viewCount', 'watchSeconds', 'baseLikesCount'
+                   ]) &&
+                   isValidVideoOwnerUpdate(next)
+                 )
+               );
+      }
+
+      allow update: if isSignedIn() && isValidId(videoId) && canUpdateVideoItem();
 
       allow delete: if isSignedIn() && isValidId(videoId) && (existing().userId == request.auth.uid || isMasterAdmin());
     }
@@ -1804,50 +1935,65 @@ service cloud.firestore {
                        isValidTimestamp(incoming().updatedAt) &&
                        isValidVideo(incoming());
 
-      allow update: if isSignedIn() &&
-                       isValidId(shortId) &&
-                       incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt &&
-                       isValidTimestamp(incoming().updatedAt) &&
-                       (
-                         (
-                           (
-                             (
-                               existing().userId == request.auth.uid &&
-                               !incoming().diff(existing()).affectedKeys().hasAny([
-                                 'userId', 'creatorId', 'createdAt', 'isBoosted',
-                                 'boostExpiresAt', 'boostPackageId', 'boostPaymentId',
-                                 'youtubeVideoId', 'originalUpload',
-                                 'viewCount', 'watchSeconds', 'baseLikesCount'
-                               ])
-                             ) ||
-                             isMasterAdmin()
-                           ) &&
-                           isValidVideo(incoming())
-                         ) ||
-                         (
-                           existing().userId == request.auth.uid &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'isBoosted', 'boostExpiresAt', 'boostPackageId', 'boostPaymentId', 'updatedAt'
-                           ]) &&
-                           incoming().isBoosted == true &&
-                           incoming().boostExpiresAt is timestamp &&
-                           incoming().boostExpiresAt > request.time &&
-                           incoming().boostExpiresAt <= request.time + duration.value(31, 'd') &&
-                           incoming().boostPackageId in ['STARTER_24H', 'GROWTH_3D', 'VIRAL_7D', 'MAX_14D'] &&
-                           incoming().boostPaymentId is string &&
-                           incoming().boostPaymentId.size() >= 6 &&
-                           incoming().boostPaymentId.size() <= 128 &&
-                           isValidVideo(incoming())
-                         ) ||
-                         (
-                           existing().visibility == 'PUBLIC' &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['viewCount', 'watchSeconds', 'updatedAt']) &&
-                           incoming().viewCount == existing().viewCount + 1 &&
-                           incoming().watchSeconds >= existing().watchSeconds &&
-                           incoming().watchSeconds <= existing().watchSeconds + 3600
-                         )
-                       );
+      function isValidShortOwnerUpdate(data) {
+        return data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+               data.description is string && data.description.size() <= 2000 &&
+               data.videoUrl is string && data.videoUrl.size() >= 1 && data.videoUrl.size() <= 1000 &&
+               data.visibility in ['PUBLIC', 'PRIVATE', 'UNLISTED'] &&
+               data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+               (!('status' in data) || data.status in ['public', 'unlisted']) &&
+               (!('isPublic' in data) || data.isPublic is bool) &&
+               (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 1000)) &&
+               (!('location' in data) || (data.location is string && data.location.size() <= 120)) &&
+               (!('keywords' in data) || isValidBoundedStringList(data.keywords, 250)) &&
+               (!('tags' in data) || isValidBoundedTagList(data.tags, 250, 500)) &&
+               (!('searchableText' in data) || (data.searchableText is string && data.searchableText.size() <= 3500)) &&
+               (!('moderationStatus' in data) || data.moderationStatus in ['CLEAN', 'FLAGGED', 'UNDER_REVIEW', 'STRIKE_LOCKED']) &&
+               (!('appealNote' in data) || (data.appealNote is string && data.appealNote.size() <= 500)) &&
+               (!('sponsorBrandName' in data) || (data.sponsorBrandName is string && data.sponsorBrandName.size() <= 80));
+      }
+
+      function canUpdateShortItem() {
+        let cur = resource.data;
+        let next = request.resource.data;
+        let affected = next.diff(cur).affectedKeys();
+        return next.userId == cur.userId &&
+               next.createdAt == cur.createdAt &&
+               isValidTimestamp(next.updatedAt) &&
+               (
+                 (
+                   cur.visibility == 'PUBLIC' &&
+                   affected.hasOnly(['viewCount', 'watchSeconds', 'updatedAt']) &&
+                   next.viewCount == cur.viewCount + 1 &&
+                   next.watchSeconds >= cur.watchSeconds &&
+                   next.watchSeconds <= cur.watchSeconds + 3600
+                 ) ||
+                 (
+                   cur.userId == request.auth.uid &&
+                   affected.hasOnly(['isBoosted', 'boostExpiresAt', 'boostPackageId', 'boostPaymentId', 'updatedAt']) &&
+                   next.isBoosted == true &&
+                   next.boostExpiresAt is timestamp &&
+                   next.boostExpiresAt > request.time &&
+                   next.boostExpiresAt <= request.time + duration.value(31, 'd') &&
+                   next.boostPackageId in ['STARTER_24H', 'GROWTH_3D', 'VIRAL_7D', 'MAX_14D'] &&
+                   next.boostPaymentId is string &&
+                   next.boostPaymentId.size() >= 6 &&
+                   next.boostPaymentId.size() <= 128
+                 ) ||
+                 (
+                   cur.userId == request.auth.uid &&
+                   !affected.hasAny([
+                     'userId', 'creatorId', 'createdAt', 'isBoosted',
+                     'boostExpiresAt', 'boostPackageId', 'boostPaymentId',
+                     'youtubeVideoId', 'originalUpload',
+                     'viewCount', 'watchSeconds', 'baseLikesCount'
+                   ]) &&
+                   isValidShortOwnerUpdate(next)
+                 )
+               );
+      }
+
+      allow update: if isSignedIn() && isValidId(shortId) && canUpdateShortItem();
 
       allow delete: if isSignedIn() && isValidId(shortId) && (existing().userId == request.auth.uid || isMasterAdmin());
     }
@@ -1979,6 +2125,7 @@ service cloud.firestore {
                        isValidId(cheerId) &&
                        incoming().cheerId == cheerId &&
                        incoming().senderUserId == request.auth.uid &&
+                       (incoming().creatorId != request.auth.uid || isMasterAdmin()) &&
                        incoming().keys().hasAll([
                          'cheerId', 'videoId', 'creatorId', 'creatorName', 'senderUserId', 'senderName',
                          'senderColorHex', 'giftId', 'giftName', 'giftEmoji', 'coinsAmount', 'grossAmountUsd',
@@ -2016,6 +2163,7 @@ service cloud.firestore {
                        isValidId(membershipId) &&
                        incoming().membershipId == membershipId &&
                        incoming().memberUserId == request.auth.uid &&
+                       (incoming().creatorId != request.auth.uid || isMasterAdmin()) &&
                        incoming().status == 'ACTIVE' &&
                        incoming().keys().hasAll([
                          'membershipId', 'creatorId', 'creatorName', 'creatorHandle', 'memberUserId', 'memberName',
@@ -2606,6 +2754,9 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        isValidTimestamp(incoming().updatedAt) &&
                        isValidStrikeRecord(incoming()) &&
+                       !(incoming().status in ['dismissed', 'resolved']) &&
+                       incoming().get('strikeNumber', 0) >= existing().get('strikeNumber', 0) &&
+                       (existing().get('strikeLocked', false) == false || incoming().get('strikeLocked', false) == true) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'status', 'reason', 'strikeLocked', 'strikeNumber', 'correctionDeadlineAt', 'updatedAt'
                        ]);
@@ -2647,6 +2798,7 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        isValidTimestamp(incoming().updatedAt) &&
                        isValidSafetyReport(incoming()) &&
+                       !(incoming().status in ['dismissed', 'resolved']) &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'status', 'reason', 'severity', 'correctionDeadlineAt', 'updatedAt'
                        ]);
@@ -2674,7 +2826,7 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'uid', 'userId', 'creatorId', 'creatorName', 'creatorHandle', 'creatorEmail',
                          'subscriberCount', 'totalViews', 'shortsViews', 'watchHours',
-                         'accountHolderName', 'bankName', 'maskedAccountNumber', 'ifscCode', 'panNumber',
+                         'accountHolderName', 'bankName', 'maskedAccountNumber', 'ifscCode', 'panNumber', 'upiId',
                          'streetAddress', 'cityDistrict', 'state', 'pinCode', 'contactPhone', 'fullAddress',
                          'addressProofType', 'addressProofNumber', 'termsAccepted', 'termsAcceptedAt',
                          'status', 'createdAt', 'updatedAt'
@@ -2686,6 +2838,7 @@ service cloud.firestore {
       allow update: if isSignedIn() &&
                        isValidId(uid) &&
                        isOwner(uid) &&
+                       !(existing().status in ['approved', 'APPROVED']) &&
                        incoming().uid == existing().uid &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().status in ['pending', 'PENDING'] &&
@@ -2694,7 +2847,7 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'creatorName', 'creatorHandle', 'creatorEmail',
                          'subscriberCount', 'totalViews', 'shortsViews', 'watchHours',
-                         'accountHolderName', 'bankName', 'maskedAccountNumber', 'ifscCode', 'panNumber',
+                         'accountHolderName', 'bankName', 'maskedAccountNumber', 'ifscCode', 'panNumber', 'upiId',
                          'streetAddress', 'cityDistrict', 'state', 'pinCode', 'contactPhone', 'fullAddress',
                          'addressProofType', 'addressProofNumber', 'termsAccepted', 'termsAcceptedAt',
                          'status', 'updatedAt'
@@ -2852,6 +3005,49 @@ service cloud.firestore {
                        isValidPlatformRevenueEntry(incoming());
 
       allow update, delete: if isMasterAdmin();
+    }
+
+    // Dedicated top-level creator payout details vault (Bank Account, IFSC, UPI ID, PAN).
+    // Strictly restricted: only the owner can view/write (locked once KYC approved), and only Master Admin can read for payout processing.
+    match /creator_payout_details/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isMasterAdmin());
+      allow list: if isMasterAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isOwner(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       (!('creatorId' in incoming()) || incoming().creatorId == request.auth.uid) &&
+                       incoming().get('kycStatus', 'PENDING') == 'PENDING' &&
+                       incoming().keys().hasAll(['userId', 'accountHolderName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'creatorId', 'accountHolderName', 'bankName', 'accountNumber',
+                         'ifscCode', 'upiId', 'panNumber', 'kycStatus', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidCreatorPayoutDetails(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidCreatorPayoutDetails(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       (
+                         isMasterAdmin() ||
+                         (
+                           isOwner(userId) &&
+                           existing().get('kycStatus', 'PENDING') != 'APPROVED' &&
+                           incoming().get('kycStatus', 'PENDING') == 'PENDING' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'accountHolderName', 'bankName', 'accountNumber', 'ifscCode',
+                             'upiId', 'panNumber', 'kycStatus', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isMasterAdmin();
     }
 
     // Live OTA release & feature-flag configuration (read-only for users, Master Admin write only)

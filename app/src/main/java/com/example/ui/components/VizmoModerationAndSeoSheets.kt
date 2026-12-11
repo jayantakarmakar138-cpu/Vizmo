@@ -13,10 +13,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -786,7 +788,14 @@ fun FixFlaggedMediaBottomSheet(
                 fieldColors = fieldColors,
                 inputTestTag = "fix_media_tags_input",
                 addButtonTestTag = "fix_media_tags_input_add_button",
-                counterTestTag = "fix_media_tags_char_counter"
+                counterTestTag = "fix_media_tags_char_counter",
+                suggestedTitle = title,
+                onQuickAddSuggestion = { suggestion ->
+                    addedTags = VizmoSearchHelper.mergeTagsWithPendingInput(
+                        addedTags = addedTags,
+                        pendingInput = suggestion
+                    )
+                }
             )
 
             OutlinedTextField(
@@ -1003,7 +1012,14 @@ fun EditVideoSeoBottomSheet(
                 fieldColors = fieldColors,
                 inputTestTag = "edit_seo_tags_input",
                 addButtonTestTag = "edit_seo_tags_input_add_button",
-                counterTestTag = "edit_seo_tags_char_counter"
+                counterTestTag = "edit_seo_tags_char_counter",
+                suggestedTitle = title,
+                onQuickAddSuggestion = { suggestion ->
+                    addedTags = VizmoSearchHelper.mergeTagsWithPendingInput(
+                        addedTags = addedTags,
+                        pendingInput = suggestion
+                    )
+                }
             )
 
             Button(
@@ -1052,13 +1068,16 @@ internal data class KeywordInputUpdateResult(
     val disallowedUrlDetected: Boolean = false
 )
 
+private val KEYWORD_DELIMITER_CHARS = charArrayOf(',', ';', '\n', '\r', '।', '،')
+
 internal fun processKeywordInputChange(
     currentTags: List<String>,
     incoming: String,
     isDisallowed: (String) -> Boolean = { false }
 ): KeywordInputUpdateResult {
-    if (incoming.contains(',') || incoming.contains('\n') || incoming.contains('\r')) {
-        val segments = incoming.split(',', '\n', '\r')
+    val hasDelimiter = incoming.any { ch -> KEYWORD_DELIMITER_CHARS.contains(ch) }
+    if (hasDelimiter) {
+        val segments = incoming.split(*KEYWORD_DELIMITER_CHARS)
         val completeSegments = segments.dropLast(1)
             .map { it.trim().removePrefix("#").trim() }
             .filter { it.isNotBlank() }
@@ -1093,9 +1112,44 @@ internal fun processKeywordInputChange(
     val remaining = VizmoSearchHelper.remainingKeywordInputBudget(currentTags)
     return KeywordInputUpdateResult(
         updatedTags = currentTags,
-        updatedInput = incoming.take(remaining),
+        updatedInput = if (incoming.length <= remaining) incoming else incoming.take(remaining),
         disallowedUrlDetected = false
     )
+}
+
+internal fun buildSmartKeywordSuggestions(
+    title: String,
+    categoryLabel: String?,
+    existingTags: List<String>
+): List<String> {
+    val existingNorm = existingTags.map { VizmoSearchHelper.normalizeUnicode(it) }.toSet()
+    val suggestions = LinkedHashSet<String>()
+    val cleanTitle = title.trim()
+    if (cleanTitle.length in 3..60) {
+        val normTitle = VizmoSearchHelper.normalizeUnicode(cleanTitle)
+        if (normTitle !in existingNorm) {
+            suggestions.add(cleanTitle)
+        }
+        val words = VizmoSearchHelper.extractSearchTokens(cleanTitle, maxTokens = 8)
+            .filter { it.length >= 2 }
+        // Add adjacent 2-word phrases (great for Bengali/English dishes & topics like "চিকেন বিরিয়ানি")
+        for (i in 0 until (words.size - 1)) {
+            val bigram = "${words[i]} ${words[i + 1]}"
+            if (bigram.length <= 40 && VizmoSearchHelper.normalizeUnicode(bigram) !in existingNorm) {
+                suggestions.add(bigram)
+            }
+        }
+        words.forEach { w ->
+            if (VizmoSearchHelper.normalizeUnicode(w) !in existingNorm) {
+                suggestions.add(w)
+            }
+        }
+    }
+    val cleanCategory = categoryLabel?.trim().orEmpty()
+    if (cleanCategory.length >= 3 && VizmoSearchHelper.normalizeUnicode(cleanCategory) !in existingNorm) {
+        suggestions.add(cleanCategory)
+    }
+    return suggestions.take(6)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1111,18 +1165,34 @@ internal fun SearchKeywordsChipEditor(
     inputTestTag: String,
     addButtonTestTag: String = "${inputTestTag}_add_button",
     counterTestTag: String = "${inputTestTag}_char_counter",
+    suggestedTitle: String = "",
+    suggestedCategory: String? = null,
+    onQuickAddSuggestion: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val maxChars = VizmoSearchHelper.MAX_KEYWORDS_TOTAL_CHARS
     val totalChars = VizmoSearchHelper.calculateTotalKeywordChars(addedTags, tagInput).coerceAtMost(maxChars)
     val isAtLimit = totalChars >= maxChars
-    val canCommitInput = enabled && tagInput.trim().removePrefix("#").isNotBlank()
+    val remainingChars = VizmoSearchHelper.remainingKeywordInputBudget(addedTags)
+    val canCommitInput = enabled && tagInput.trim().removePrefix("#").isNotBlank() && remainingChars > 0
+    val quickSuggestions = remember(suggestedTitle, suggestedCategory, addedTags) {
+        buildSmartKeywordSuggestions(
+            title = suggestedTitle,
+            categoryLabel = suggestedCategory,
+            existingTags = addedTags
+        )
+    }
 
     Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(VizmoSurfaceElevated)
+            .border(1.dp, VizmoDivider, RoundedCornerShape(14.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Vertically stacked header: Title + 0/500 counter on top row, subtitle cleanly below
+        // Header: Title + character counter cleanly aligned without wrapping or clipping
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -1133,106 +1203,225 @@ internal fun SearchKeywordsChipEditor(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Search Keywords / Tags (সার্চ কিওয়ার্ড)",
+                    text = "Search Keywords (সার্চ কিওয়ার্ড)",
                     style = MaterialTheme.typography.labelLarge.copy(
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.Bold
                     ),
                     color = VizmoTextPrimary,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f)
                         .padding(end = 8.dp)
                 )
-                Text(
-                    text = "$totalChars/$maxChars",
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = when {
-                        isAtLimit -> VizmoLiveRed
-                        totalChars >= 450 -> VizmoActionOrange
-                        else -> VizmoTextSecondary
-                    },
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.testTag(counterTestTag)
-                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            when {
+                                isAtLimit -> VizmoLiveRed.copy(alpha = 0.14f)
+                                totalChars >= 450 -> VizmoActionOrange.copy(alpha = 0.14f)
+                                else -> VizmoSurface
+                            }
+                        )
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = "$totalChars/$maxChars",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = when {
+                            isAtLimit -> VizmoLiveRed
+                            totalChars >= 450 -> VizmoActionOrange
+                            else -> VizmoTextSecondary
+                        },
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.testTag(counterTestTag)
+                    )
+                }
             }
             Text(
-                text = "Ranks in English & বাংলা search",
+                text = "Type multi-word phrases (e.g. চিকেন বিরিয়ানি, চিকেন রোস্ট) then tap Add or comma (,)",
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.Medium,
+                    lineHeight = 16.sp
                 ),
-                color = VizmoActionOrange,
-                maxLines = 1,
+                color = VizmoTextSecondary,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
 
+        // Full-width Keyword Input Box (avoids narrow-width label clipping & Bengali IME KeyDown bugs)
+        OutlinedTextField(
+            value = tagInput,
+            onValueChange = onTagInputChange,
+            label = {
+                Text(
+                    text = "Keyword phrase (বাংলা / English)",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            placeholder = {
+                Text(
+                    text = "চিকেন বিরিয়ানি, চিকেন রোস্ট, biryani",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            singleLine = false,
+            minLines = 1,
+            maxLines = 3,
+            enabled = enabled && !isAtLimit,
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Filled.Tag,
+                    contentDescription = "Search keywords",
+                    tint = VizmoActionOrange,
+                    modifier = Modifier.size(20.dp)
+                )
+            },
+            trailingIcon = {
+                if (tagInput.isNotEmpty()) {
+                    IconButton(
+                        onClick = { onTagInputChange("") },
+                        enabled = enabled
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Clear keyword text",
+                            tint = VizmoTextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            },
+            keyboardOptions = KeyboardOptions(
+                imeAction = ImeAction.Done
+            ),
+            keyboardActions = KeyboardActions(
+                onDone = {
+                    if (canCommitInput) onCommitTag()
+                }
+            ),
+            colors = fieldColors,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(inputTestTag)
+        )
+
+        // Explicit 48dp Add Keyword Action Row (never clips, crystal clear tap target)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            OutlinedTextField(
-                value = tagInput,
-                onValueChange = onTagInputChange,
-                label = { Text("Add keywords / tags (comma separated)") },
-                placeholder = { Text("e.g. chicken biryani, চিকেন বিরিয়ানি, recipe") },
-                singleLine = true,
-                enabled = enabled,
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Filled.Tag,
-                        contentDescription = "Search keywords and tags",
-                        tint = VizmoActionOrange
-                    )
+            Text(
+                text = if (addedTags.isEmpty()) {
+                    "Boosts #1 top search ranking"
+                } else {
+                    "${addedTags.size} keyword${if (addedTags.size == 1) "" else "s"} ready for top search"
                 },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { onCommitTag() }),
-                colors = fieldColors,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    color = VizmoActionOrange,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .weight(1f)
-                    .onPreviewKeyEvent { keyEvent ->
-                        if (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) {
-                            if (keyEvent.type == KeyEventType.KeyUp && canCommitInput) {
-                                onCommitTag()
-                                true
-                            } else {
-                                canCommitInput
-                            }
-                        } else {
-                            false
-                        }
-                    }
-                    .testTag(inputTestTag)
+                    .padding(end = 8.dp)
             )
-
-            Box(
+            Button(
+                onClick = onCommitTag,
+                enabled = canCommitInput,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = VizmoActionOrange,
+                    contentColor = Color.White,
+                    disabledContainerColor = VizmoActionOrange.copy(alpha = 0.32f),
+                    disabledContentColor = Color.White.copy(alpha = 0.72f)
+                ),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 modifier = Modifier
-                    .padding(top = 6.dp)
-                    .size(52.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(
-                        if (canCommitInput) VizmoActionOrange else VizmoActionOrange.copy(alpha = 0.42f)
-                    )
-                    .clickable(enabled = canCommitInput) { onCommitTag() }
-                    .testTag(addButtonTestTag),
-                contentAlignment = Alignment.Center
+                    .heightIn(min = 48.dp)
+                    .testTag(addButtonTestTag)
             ) {
                 Icon(
                     imageVector = Icons.Filled.Add,
                     contentDescription = "Add search keyword",
                     tint = Color.White,
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(18.dp)
                 )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Add Keyword",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.Bold
+                    ),
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+
+        // One-tap Smart Keyword Suggestions from Title & Category
+        if (quickSuggestions.isNotEmpty() && !isAtLimit && onQuickAddSuggestion != null) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "Quick SEO suggestions (ট্যাপ করে যোগ করুন):",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VizmoTextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    quickSuggestions.forEach { suggestion ->
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(VizmoSurface)
+                                .border(1.dp, VizmoDivider, RoundedCornerShape(16.dp))
+                                .clickable(enabled = enabled) { onQuickAddSuggestion(suggestion) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = "Add suggested keyword $suggestion",
+                                tint = VizmoActionOrange,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = suggestion,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = VizmoTextPrimary,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                        }
+                    }
+                }
             }
         }
 
         if (isAtLimit) {
             Text(
-                text = "Maximum $maxChars characters reached. Remove a tag to add more.",
+                text = "Maximum $maxChars characters reached. Remove a keyword to add more.",
                 style = MaterialTheme.typography.labelSmall,
                 color = VizmoLiveRed
             )
@@ -1241,7 +1430,8 @@ internal fun SearchKeywordsChipEditor(
         if (addedTags.isNotEmpty()) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
                 addedTags.forEach { tag ->
                     Row(
@@ -1250,18 +1440,19 @@ internal fun SearchKeywordsChipEditor(
                             .background(VizmoActionOrange.copy(alpha = 0.14f))
                             .border(1.dp, VizmoActionOrange.copy(alpha = 0.48f), RoundedCornerShape(16.dp))
                             .clickable(enabled = enabled) { onRemoveTag(tag) }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "#$tag",
+                            text = tag,
                             style = MaterialTheme.typography.labelMedium.copy(
                                 color = VizmoTextPrimary,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.SemiBold
                             ),
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         Icon(
                             imageVector = Icons.Filled.Close,

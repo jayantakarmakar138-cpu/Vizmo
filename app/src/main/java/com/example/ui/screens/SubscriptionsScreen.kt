@@ -27,13 +27,17 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.Subscriptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,11 +59,14 @@ import com.example.data.model.VideoItem
 import com.example.ui.components.ChannelAvatar
 import com.example.ui.components.SubscriptionsManageBottomSheet
 import com.example.ui.components.VideoCard
+import com.example.ui.components.resolveVizmoLayoutMetrics
+import com.example.ui.components.vizmoFocusHighlight
 import com.example.ui.theme.VizmoBackground
 import com.example.ui.theme.VizmoChipSurface
 import com.example.ui.theme.VizmoDivider
 import com.example.ui.theme.VizmoLiveRed
 import com.example.ui.theme.VizmoOrange
+import com.example.ui.theme.VizmoSurfaceElevated
 import com.example.ui.theme.VizmoTextPrimary
 import com.example.ui.theme.VizmoTextSecondary
 
@@ -82,6 +89,9 @@ fun SubscriptionsScreen(
     modifier: Modifier = Modifier
 ) {
     var showManageSubscriptionsSheet by remember { mutableStateOf(false) }
+    val selectedChannel = remember(subscribedChannels, selectedChannelId) {
+        subscribedChannels.firstOrNull { it.id == selectedChannelId }
+    }
 
     Column(
         modifier = modifier
@@ -112,19 +122,21 @@ fun SubscriptionsScreen(
                         color = VizmoTextPrimary
                     )
                     Text(
-                        text = "Subscribe to creators to see their latest uploads and live streams here.",
+                        text = "Subscribe to creators to see all their channels and jump straight to their profile anytime.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = VizmoTextSecondary
                     )
                     Spacer(modifier = Modifier.height(6.dp))
-                    allChannels.take(3).forEach { channel ->
+                    allChannels.take(4).forEach { channel ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .widthIn(max = 420.dp)
+                                .widthIn(max = 460.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(VizmoChipSurface)
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                .clickable { onOpenCreatorChannel(channel.id) }
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .testTag("sub_suggested_channel_${channel.id}"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -138,22 +150,28 @@ fun SubscriptionsScreen(
                                     Text(
                                         text = channel.name,
                                         style = MaterialTheme.typography.titleSmall,
-                                        color = VizmoTextPrimary
+                                        color = VizmoTextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = channel.subscriberCountLabel,
+                                        text = "${channel.handle} · ${channel.subscriberCountLabel}",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = VizmoTextSecondary
+                                        color = VizmoTextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
+                            Spacer(modifier = Modifier.width(8.dp))
                             Button(
                                 onClick = { onToggleSubscribe(channel.id) },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = VizmoOrange,
                                     contentColor = Color.White
                                 ),
-                                shape = RoundedCornerShape(18.dp)
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier.minimumInteractiveComponentSize()
                             ) {
                                 Text("Subscribe")
                             }
@@ -162,13 +180,13 @@ fun SubscriptionsScreen(
                 }
             }
         } else {
-            // Top horizontal Subscribed Creators strip (centered in responsive container)
+            // Top horizontal Subscribed Creators strip + always-accessible "All" button
             Row(
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
-                    .widthIn(max = 1360.dp)
+                    .widthIn(max = 1920.dp)
                     .fillMaxWidth()
-                    .padding(top = 6.dp, bottom = 4.dp),
+                    .padding(top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 LazyRow(
@@ -183,8 +201,26 @@ fun SubscriptionsScreen(
                         val isSelected = selectedChannelId == channel.id
                         Column(
                             modifier = Modifier
-                                .width(66.dp)
-                                .clickable { onChannelSelected(channel.id) }
+                                .width(68.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .vizmoFocusHighlight(
+                                    shape = RoundedCornerShape(12.dp),
+                                    onActivate = {
+                                        if (isSelected) {
+                                            onOpenCreatorChannel(channel.id)
+                                        } else {
+                                            onChannelSelected(channel.id)
+                                        }
+                                    }
+                                )
+                                .clickable {
+                                    if (isSelected) {
+                                        onOpenCreatorChannel(channel.id)
+                                    } else {
+                                        onChannelSelected(channel.id)
+                                    }
+                                }
+                                .padding(vertical = 2.dp)
                                 .testTag("sub_channel_${channel.id}"),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
@@ -236,31 +272,128 @@ fun SubscriptionsScreen(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.padding(end = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                // Always-visible "All" button to view every subscribed channel and open any channel ID
+                Box(
+                    modifier = Modifier
+                        .padding(end = 10.dp)
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(10.dp))
+                        .vizmoFocusHighlight(
+                            shape = RoundedCornerShape(10.dp),
+                            onActivate = { showManageSubscriptionsSheet = true }
+                        )
+                        .background(VizmoOrange.copy(alpha = 0.12f))
+                        .clickable { showManageSubscriptionsSheet = true }
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("sub_all_channels_button"),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                if (selectedChannelId != null) {
-                                    onChannelSelected(null)
-                                } else {
-                                    showManageSubscriptionsSheet = true
+                    Text(
+                        text = "All (${subscribedChannels.size})",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            color = VizmoOrange,
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                }
+            }
+
+            // Direct "View Channel" banner whenever a subscribed creator is selected in the top strip
+            if (selectedChannel != null) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .widthIn(max = 1920.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(VizmoSurfaceElevated)
+                        .border(1.dp, VizmoDivider, RoundedCornerShape(14.dp))
+                        .clickable { onOpenCreatorChannel(selectedChannel.id) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("sub_selected_channel_banner"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        ChannelAvatar(channel = selectedChannel, size = 40.dp)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = selectedChannel.name,
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        color = VizmoTextPrimary,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (selectedChannel.isVerified) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CheckCircle,
+                                        contentDescription = "Verified channel",
+                                        tint = VizmoOrange,
+                                        modifier = Modifier.size(14.dp)
+                                    )
                                 }
                             }
-                            .padding(horizontal = 8.dp, vertical = 10.dp)
-                            .testTag("sub_all_channels_button")
-                    ) {
-                        Text(
-                            text = if (selectedChannelId == null) "All (${subscribedChannels.size})" else "Reset",
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                color = VizmoOrange,
-                                fontWeight = FontWeight.Bold
+                            Text(
+                                text = "${selectedChannel.handle} · ${selectedChannel.subscriberCountLabel}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = VizmoTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                        )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { onChannelSelected(null) },
+                            shape = RoundedCornerShape(18.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("sub_reset_channel_filter")
+                        ) {
+                            Text(
+                                text = "All Feed",
+                                style = MaterialTheme.typography.labelMedium.copy(color = VizmoTextPrimary)
+                            )
+                        }
+                        Button(
+                            onClick = { onOpenCreatorChannel(selectedChannel.id) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = VizmoOrange,
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(18.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("sub_visit_selected_channel")
+                        ) {
+                            Text(
+                                text = "View Channel",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -271,7 +404,7 @@ fun SubscriptionsScreen(
             LazyRow(
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
-                    .widthIn(max = 1360.dp)
+                    .widthIn(max = 1920.dp)
                     .fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -287,8 +420,12 @@ fun SubscriptionsScreen(
                     )
                     Box(
                         modifier = Modifier
-                            .height(34.dp)
+                            .height(36.dp)
                             .clip(RoundedCornerShape(8.dp))
+                            .vizmoFocusHighlight(
+                                shape = RoundedCornerShape(8.dp),
+                                onActivate = { onFilterSelected(filter) }
+                            )
                             .background(bg)
                             .clickable { onFilterSelected(filter) }
                             .padding(horizontal = 14.dp)
@@ -315,7 +452,7 @@ fun SubscriptionsScreen(
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
                             text = "No videos match this filter",
@@ -323,10 +460,27 @@ fun SubscriptionsScreen(
                             color = VizmoTextPrimary
                         )
                         Text(
-                            text = "Switch to 'All' to browse every upload from your subscriptions.",
+                            text = if (selectedChannel != null) {
+                                "Visit ${selectedChannel.name}'s channel directly or switch back to all subscriptions."
+                            } else {
+                                "Switch to 'All' to browse every upload from your subscriptions."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = VizmoTextSecondary
                         )
+                        if (selectedChannel != null) {
+                            Button(
+                                onClick = { onOpenCreatorChannel(selectedChannel.id) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = VizmoOrange,
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Text("Open ${selectedChannel.name}'s Channel")
+                            }
+                        }
                     }
                 }
             } else {
@@ -334,26 +488,25 @@ fun SubscriptionsScreen(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.TopCenter
                 ) {
-                    if (maxWidth >= 640.dp) {
-                        val columns = when {
-                            maxWidth >= 1240.dp -> 4
-                            maxWidth >= 900.dp -> 3
-                            else -> 2
-                        }
+                    val layoutMetrics = resolveVizmoLayoutMetrics(
+                        widthDp = maxWidth.value.toInt(),
+                        isSidebarExpanded = false
+                    )
+                    if (layoutMetrics.gridColumns > 1) {
                         LazyVerticalGrid(
-                            columns = GridCells.Fixed(columns),
+                            columns = GridCells.Fixed(layoutMetrics.gridColumns),
                             modifier = Modifier
-                                .widthIn(max = 1360.dp)
+                                .widthIn(max = layoutMetrics.maxContentWidthDp.dp)
                                 .fillMaxSize()
                                 .testTag("subscriptions_feed"),
                             contentPadding = PaddingValues(
-                                start = 16.dp,
-                                end = 16.dp,
-                                top = 8.dp,
+                                start = layoutMetrics.horizontalPaddingDp.dp,
+                                end = layoutMetrics.horizontalPaddingDp.dp,
+                                top = if (layoutMetrics.isTvHighContrast) 16.dp else 10.dp,
                                 bottom = bottomPadding + 20.dp
                             ),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(layoutMetrics.cardSpacingDp.dp),
+                            verticalArrangement = Arrangement.spacedBy(layoutMetrics.cardSpacingDp.dp)
                         ) {
                             items(
                                 items = videos,
@@ -364,9 +517,10 @@ fun SubscriptionsScreen(
                                     isInlinePlaying = inlinePlayingVideoId == video.id,
                                     onInlinePlayClick = { onInlinePlayClick(video) },
                                     onVideoClick = { onVideoClick(video) },
-                                    onChannelClick = { onChannelSelected(video.channel.id) },
+                                    onChannelClick = { onOpenCreatorChannel(video.channel.id) },
                                     onOptionsClick = { onOptionsClick(video) },
-                                    isGridCard = true
+                                    isGridCard = true,
+                                    isTvLargeCard = layoutMetrics.isTvHighContrast
                                 )
                             }
                         }
@@ -388,7 +542,7 @@ fun SubscriptionsScreen(
                                         isInlinePlaying = inlinePlayingVideoId == video.id,
                                         onInlinePlayClick = { onInlinePlayClick(video) },
                                         onVideoClick = { onVideoClick(video) },
-                                        onChannelClick = { onChannelSelected(video.channel.id) },
+                                        onChannelClick = { onOpenCreatorChannel(video.channel.id) },
                                         onOptionsClick = { onOptionsClick(video) }
                                     )
                                 }

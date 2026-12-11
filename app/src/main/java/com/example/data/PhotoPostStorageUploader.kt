@@ -184,8 +184,18 @@ object PhotoPostStorageUploader {
             val storagePath = buildStoragePath(userId, postId)
             val localFileUri = Uri.fromFile(prepared.file).toString()
 
-            // Upload compressed JPEG to Firebase Storage at community_posts/{userId}/{postId}.jpg
-            val downloadUrl = try {
+            // 1. Try low-cost Bunny Edge Storage CDN first (~10x cheaper bandwidth than Firebase Storage)
+            val bunnyUploaded = VizmoMediaCdnManager.uploadImageToBunnyStorage(
+                remotePath = storagePath,
+                imageFile = prepared.file,
+                contentType = "image/jpeg"
+            )
+            if (bunnyUploaded != null) {
+                onProgress?.invoke(0.95f)
+            }
+
+            // 2. Fallback to Firebase Storage when CDN keys are not configured yet
+            val downloadUrl = bunnyUploaded?.publicCdnUrl ?: try {
                 val storageRef = FirebaseStorage.getInstance().reference.child(storagePath)
                 val metadata = StorageMetadata.Builder()
                     .setContentType("image/jpeg")
@@ -246,7 +256,14 @@ object PhotoPostStorageUploader {
         storagePath: String?
     ) = withContext(Dispatchers.IO) {
         val cleanPath = storagePath?.trim().orEmpty()
-        if (cleanPath.isNotBlank()) {
+        if (cleanPath.isNotBlank() && VizmoMediaCdnManager.isBunnyCdnUrl(imageUrl)) {
+            runCatching {
+                VizmoMediaCdnManager.deleteBunnyStorageFileIfApplicable(cleanPath)
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                Log.d(TAG, "Bunny CDN delete skipped for $cleanPath: ${err.message}")
+            }
+        } else if (cleanPath.isNotBlank()) {
             runCatching {
                 FirebaseStorage.getInstance().reference.child(cleanPath).delete().await()
             }.onFailure { err ->
@@ -342,9 +359,9 @@ object PhotoPostStorageUploader {
 
         return try {
             val baos = ByteArrayOutputStream()
-            var quality = 84
+            var quality = 78
             scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)
-            while (baos.size() > TARGET_MAX_BYTES && quality > 64) {
+            while (baos.size() > TARGET_MAX_BYTES && quality > 58) {
                 baos.reset()
                 quality -= 8
                 scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)

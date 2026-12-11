@@ -106,6 +106,10 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("RAZORPAY_KEY_SECRET")
+  ignoreList.add("BUNNY_STREAM_API_KEY")
+  ignoreList.add("BUNNY_STORAGE_API_KEY")
+  ignoreList.add("CLOUDFLARE_STREAM_API_TOKEN")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

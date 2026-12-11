@@ -49,9 +49,11 @@ class VizmoPreferencesRepository(private val context: Context) {
         val CONTENT_AGE_FILTER = stringPreferencesKey("set_content_age_filter")
         val APP_LANGUAGE = stringPreferencesKey("set_app_language")
         val AUDIO_LANGUAGE = stringPreferencesKey("set_audio_language")
+        val CONTENT_LANGUAGE = stringPreferencesKey("set_content_language")
         val REMIND_BREAK = booleanPreferencesKey("set_remind_break")
         val BREAK_MINUTES = intPreferencesKey("set_break_minutes")
         val BEDTIME_REMINDER = booleanPreferencesKey("set_bedtime_reminder")
+        val BEDTIME_WINDOW_LABEL = stringPreferencesKey("set_bedtime_window_label")
         val NOTIFY_SUBS = booleanPreferencesKey("set_notify_subs")
         val NOTIFY_RECOMMENDED = booleanPreferencesKey("set_notify_recommended")
         val NOTIFY_COMMENTS = booleanPreferencesKey("set_notify_comments")
@@ -107,9 +109,11 @@ class VizmoPreferencesRepository(private val context: Context) {
                 contentAgeFilter = prefs[Keys.CONTENT_AGE_FILTER] ?: defaults.contentAgeFilter,
                 appLanguage = prefs[Keys.APP_LANGUAGE] ?: defaults.appLanguage,
                 preferredAudioLanguage = prefs[Keys.AUDIO_LANGUAGE] ?: defaults.preferredAudioLanguage,
+                preferredContentLanguage = prefs[Keys.CONTENT_LANGUAGE] ?: defaults.preferredContentLanguage,
                 remindBreakEnabled = prefs[Keys.REMIND_BREAK] ?: defaults.remindBreakEnabled,
                 breakReminderMinutes = prefs[Keys.BREAK_MINUTES] ?: defaults.breakReminderMinutes,
                 bedtimeReminderEnabled = prefs[Keys.BEDTIME_REMINDER] ?: defaults.bedtimeReminderEnabled,
+                bedtimeWindowLabel = prefs[Keys.BEDTIME_WINDOW_LABEL] ?: defaults.bedtimeWindowLabel,
                 notifySubscriptions = prefs[Keys.NOTIFY_SUBS] ?: defaults.notifySubscriptions,
                 notifyRecommended = prefs[Keys.NOTIFY_RECOMMENDED] ?: defaults.notifyRecommended,
                 notifyCommentsReplies = prefs[Keys.NOTIFY_COMMENTS] ?: defaults.notifyCommentsReplies,
@@ -309,9 +313,11 @@ class VizmoPreferencesRepository(private val context: Context) {
             prefs[Keys.CONTENT_AGE_FILTER] = settings.contentAgeFilter
             prefs[Keys.APP_LANGUAGE] = settings.appLanguage
             prefs[Keys.AUDIO_LANGUAGE] = settings.preferredAudioLanguage
+            prefs[Keys.CONTENT_LANGUAGE] = settings.preferredContentLanguage
             prefs[Keys.REMIND_BREAK] = settings.remindBreakEnabled
             prefs[Keys.BREAK_MINUTES] = settings.breakReminderMinutes
             prefs[Keys.BEDTIME_REMINDER] = settings.bedtimeReminderEnabled
+            prefs[Keys.BEDTIME_WINDOW_LABEL] = settings.bedtimeWindowLabel
             prefs[Keys.NOTIFY_SUBS] = settings.notifySubscriptions
             prefs[Keys.NOTIFY_RECOMMENDED] = settings.notifyRecommended
             prefs[Keys.NOTIFY_COMMENTS] = settings.notifyCommentsReplies

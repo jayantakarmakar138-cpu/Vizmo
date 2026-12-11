@@ -61,6 +61,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -160,9 +161,12 @@ fun VizmoTopBar(
                     ) {
                         if (searchQuery.isEmpty()) {
                             Text(
-                                text = "Search titles, creators, topics...",
+                                text = "Search videos, keywords, @handle...",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = VizmoTextSecondary
+                                color = VizmoTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                softWrap = false
                             )
                         }
                         BasicTextField(

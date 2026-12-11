@@ -499,49 +499,169 @@ data class VizmoUiState(
                 }
                 catMatches && queryMatches
             }
-            return VideoRankingEngine.rankShortsFeed(
-                shorts = matched,
-                userCategoryInterests = userCategoryInterests
-            )
+            return if (tokens.isEmpty()) {
+                VideoRankingEngine.rankShortsFeed(
+                    shorts = matched,
+                    userCategoryInterests = userCategoryInterests
+                )
+            } else {
+                VideoRankingEngine.rankSearchShorts(
+                    matchedShorts = matched,
+                    tokens = tokens,
+                    userCategoryInterests = userCategoryInterests
+                )
+            }
         }
 
     val matchingSearchChannels: List<Channel>
         get() {
-            val query = VizmoSearchHelper.normalizeUnicode(searchQuery).removePrefix("@")
-            if (query.isBlank()) return emptyList()
-            val tokens = VizmoSearchHelper.extractSearchTokens(query)
+            val rawTrimmed = searchQuery.trim()
+            if (rawTrimmed.isEmpty()) return emptyList()
+            val normalizedQuery = VizmoSearchHelper.normalizeUnicode(rawTrimmed)
+            val cleanQuery = normalizedQuery.removePrefix("@").trim()
+            if (cleanQuery.isEmpty()) return emptyList()
+            val compactQuery = cleanQuery.replace(Regex("""[\s._\-]+"""), "")
+            val tokens = VizmoSearchHelper.extractSearchTokens(cleanQuery)
+            val isExplicitHandleQuery = rawTrimmed.startsWith("@")
+
+            // Combine all public channels + any creator channels discovered on videos/Shorts
+            val allChannelsMap = LinkedHashMap<String, Channel>()
+            channels.forEach { ch ->
+                if (ch.id.isNotBlank()) allChannelsMap[ch.id] = ch
+            }
+            videos.forEach { v ->
+                if (v.channel.id.isNotBlank() && !allChannelsMap.containsKey(v.channel.id)) {
+                    allChannelsMap[v.channel.id] = v.channel
+                }
+            }
+            shorts.forEach { s ->
+                if (s.creator.id.isNotBlank() && !allChannelsMap.containsKey(s.creator.id)) {
+                    allChannelsMap[s.creator.id] = s.creator
+                }
+            }
+
+            return allChannelsMap.values
+                .mapNotNull { channel ->
+                    val normName = VizmoSearchHelper.normalizeUnicode(channel.name)
+                    val normHandleWithAt = VizmoSearchHelper.normalizeUnicode(channel.handle)
+                    val normHandle = normHandleWithAt.removePrefix("@").trim()
+                    val compactHandle = normHandle.replace(Regex("""[\s._\-]+"""), "")
+                    val compactName = normName.replace(Regex("""[\s._\-]+"""), "")
+                    val normBio = VizmoSearchHelper.normalizeUnicode(channel.bio)
+                    val searchable = "$normName $normHandle $normHandleWithAt $normBio"
+
+                    val score = when {
+                        normHandle == cleanQuery || (compactQuery.isNotEmpty() && compactHandle == compactQuery) -> 200
+                        normName == cleanQuery || (compactQuery.isNotEmpty() && compactName == compactQuery) -> 180
+                        normHandle.startsWith(cleanQuery) || (compactQuery.length >= 2 && compactHandle.startsWith(compactQuery)) -> 150
+                        normName.startsWith(cleanQuery) -> 130
+                        normHandle.contains(cleanQuery) || (compactQuery.length >= 2 && compactHandle.contains(compactQuery)) -> 110
+                        !isExplicitHandleQuery && normName.contains(cleanQuery) -> 95
+                        !isExplicitHandleQuery && tokens.isNotEmpty() && tokens.all { token -> searchable.contains(token) } -> 75
+                        !isExplicitHandleQuery && compactQuery.length >= 2 && compactName.contains(compactQuery) -> 65
+                        else -> 0
+                    }
+                    if (score > 0) channel to score else null
+                }
+                .sortedWith(
+                    compareByDescending<Pair<Channel, Int>> { it.second }
+                        .thenByDescending { it.first.subscriberCount }
+                )
+                .map { it.first }
+                .take(10)
+        }
+
+    val relatedSearchVideos: List<VideoItem>
+        get() {
+            if (!isSearchActive || searchQuery.isBlank()) return emptyList()
+            val tokens = VizmoSearchHelper.extractSearchTokens(searchQuery)
             if (tokens.isEmpty()) return emptyList()
-            return channels.filter { channel ->
-                val searchable = VizmoSearchHelper.normalizeUnicode("${channel.name} ${channel.handle} ${channel.bio}")
-                tokens.all { token -> searchable.contains(token) }
-            }.sortedWith(
-                compareByDescending<Channel> { VizmoSearchHelper.normalizeUnicode(it.name).startsWith(query) }
-                    .thenByDescending { it.subscriberCount }
-            ).take(8)
+            return VideoRankingEngine.findRelatedSearchVideos(
+                allVideos = videos,
+                directMatches = filteredHomeVideos,
+                queryTokens = tokens,
+                matchedChannelIds = matchingSearchChannels.map { it.id }.toSet(),
+                maxResults = 8
+            )
+        }
+
+    val relatedSearchShorts: List<ShortItem>
+        get() {
+            if (!isSearchActive || searchQuery.isBlank()) return emptyList()
+            val tokens = VizmoSearchHelper.extractSearchTokens(searchQuery)
+            if (tokens.isEmpty()) return emptyList()
+            return VideoRankingEngine.findRelatedSearchShorts(
+                allShorts = shorts,
+                directMatchShorts = filteredHomeShorts,
+                directMatchVideos = filteredHomeVideos,
+                queryTokens = tokens,
+                matchedChannelIds = matchingSearchChannels.map { it.id }.toSet(),
+                maxResults = 8
+            )
         }
 
     val liveSearchSuggestions: List<String>
         get() {
-            val q = searchQuery.trim().lowercase()
-            if (q.isBlank()) return searchSuggestions
-            val localMatches = LinkedHashSet<String>()
-            channels.forEach { ch ->
-                if (ch.name.lowercase().contains(q) || ch.handle.lowercase().contains(q)) {
-                    localMatches.add(ch.name)
-                }
-            }
+            val rawTrimmed = searchQuery.trim()
+            val q = VizmoSearchHelper.normalizeUnicode(rawTrimmed)
+            val cleanQ = q.removePrefix("@").trim()
+            if (cleanQ.isBlank()) return searchSuggestions
+            val exactTagMatches = LinkedHashSet<String>()
+            val handleAndCreatorMatches = LinkedHashSet<String>()
+            val titleAndKeywordMatches = LinkedHashSet<String>()
+
+            // 1. Exact/prefix creator keyword & tag matches first (e.g. "চিকেন বিরিয়ানি", "চিকেন রোস্ট")
             videos.forEach { vid ->
-                if (vid.title.lowercase().contains(q)) {
-                    localMatches.add(vid.title.take(36))
-                }
-                vid.keywords.forEach { kw ->
-                    if (kw.lowercase().contains(q)) {
-                        localMatches.add(kw)
+                if (!vid.isPubliclyDiscoverable) return@forEach
+                (vid.tags + vid.keywords).forEach { kw ->
+                    val normKw = VizmoSearchHelper.normalizeUnicode(kw)
+                    if (normKw.isNotBlank() && normKw != "vizmo") {
+                        when {
+                            normKw == cleanQ || normKw.startsWith(cleanQ) -> exactTagMatches.add(kw.trim())
+                            normKw.contains(cleanQ) -> titleAndKeywordMatches.add(kw.trim())
+                        }
                     }
                 }
+                val normTitle = VizmoSearchHelper.normalizeUnicode(vid.title)
+                if (normTitle.contains(cleanQ)) {
+                    titleAndKeywordMatches.add(vid.title.trim().take(42))
+                }
             }
-            searchSuggestions.forEach { localMatches.add(it) }
-            return localMatches.take(10)
+
+            // 2. Shorts tags, keywords & titles
+            shorts.forEach { sh ->
+                if (!sh.isPubliclyDiscoverable) return@forEach
+                (sh.tags + sh.keywords).forEach { kw ->
+                    val normKw = VizmoSearchHelper.normalizeUnicode(kw)
+                    if (normKw.isNotBlank() && normKw != "vizmo" && normKw != "shorts") {
+                        when {
+                            normKw == cleanQ || normKw.startsWith(cleanQ) -> exactTagMatches.add(kw.trim())
+                            normKw.contains(cleanQ) -> titleAndKeywordMatches.add(kw.trim())
+                        }
+                    }
+                }
+                val normTitle = VizmoSearchHelper.normalizeUnicode(sh.title)
+                if (normTitle.contains(cleanQ)) {
+                    titleAndKeywordMatches.add(sh.title.trim().take(42))
+                }
+            }
+
+            // 3. Matching user names & @handles
+            matchingSearchChannels.take(4).forEach { ch ->
+                if (rawTrimmed.startsWith("@") && ch.handle.isNotBlank()) {
+                    handleAndCreatorMatches.add(ch.handle)
+                } else {
+                    if (ch.name.isNotBlank()) handleAndCreatorMatches.add(ch.name)
+                    if (ch.handle.isNotBlank()) handleAndCreatorMatches.add(ch.handle)
+                }
+            }
+
+            val merged = LinkedHashSet<String>()
+            exactTagMatches.forEach { merged.add(it) }
+            handleAndCreatorMatches.forEach { merged.add(it) }
+            titleAndKeywordMatches.forEach { merged.add(it) }
+            searchSuggestions.forEach { merged.add(it) }
+            return merged.take(10)
         }
 
     val trendingVideos: List<VideoItem>
@@ -2713,6 +2833,10 @@ class VizmoViewModel(
     ) {
         if (!MonetizationEngine.isAdSurfaceAllowed(surface)) return
         viewModelScope.launch {
+            val viewerUid = currentUserId.ifBlank { uiState.value.userProfile.uid }
+            // Anti-tampering: creators cannot farm ad impressions on their own videos.
+            if (viewerUid.isNotBlank() && viewerUid == creator.id) return@launch
+
             val isFormatEligible = MonetizationEngine.isFormatMonetized(creator, formatType)
             val grossUsd = MonetizationEngine.evaluateAdImpressionGrossUsd(
                 formatType = formatType,
@@ -2725,6 +2849,19 @@ class VizmoViewModel(
                 grossRevenueUsd = grossUsd
             )
             if (split.beneficiary == RevenueBeneficiary.AD_FREE_BELOW_THRESHOLD) return@launch
+
+            val adCheck = com.example.data.VizmoSecurityGuard.validateAdImpressionEvent(
+                viewerUserId = viewerUid.ifBlank { "guest_viewer" },
+                creatorId = creator.id,
+                videoId = videoId,
+                formatType = formatType.name,
+                beneficiary = split.beneficiary.name,
+                grossRevenueUsd = split.grossRevenueUsd,
+                creatorRevenueUsd = split.creatorRevenueUsd,
+                platformRevenueUsd = split.platformRevenueUsd,
+                impressionsCount = 1
+            )
+            if (adCheck is com.example.data.VizmoSecurityGuard.ValidationResult.Rejected) return@launch
 
             val snapshot = uiState.value
             transientState.update { state ->
@@ -5790,17 +5927,17 @@ class VizmoViewModel(
             videoUrl = videoUrl,
             fallbackStreamUrl = fallbackUrl,
             durationLabel = resolvedDuration,
-            viewsCountLabel = if (isLive) "128 watching" else "1 view",
+            viewsCountLabel = if (isLive) "LIVE now" else "0 views",
             timeAgoLabel = if (isLive) "Streaming now" else "Just now",
             category = resolvedCategory,
             formatType = VideoFormatType.LONG_FORMAT,
-            viewCount = 1L,
-            watchSeconds = 60L,
+            viewCount = 0L,
+            watchSeconds = 0L,
             isLive = isLive,
             isToday = true,
-            liveViewersLabel = if (isLive) "128 watching" else null,
+            liveViewersLabel = if (isLive) "LIVE" else null,
             description = cleanDesc,
-            baseLikesCount = 1,
+            baseLikesCount = 0,
             subtitleBadge = if (isLive) "LIVE" else "ORIGINAL",
             accentGradientColors = listOf(0xFF261206, 0xFFFF6600),
             keywords = cleanKeywords,
@@ -5926,6 +6063,24 @@ class VizmoViewModel(
             )
 
             if (currentUserId.isNotBlank()) {
+                val cloudflareLiveInput = if (isLive && com.example.data.VizmoMediaCdnManager.isCloudflareLiveConfigured()) {
+                    com.example.data.VizmoMediaCdnManager.createCloudflareLiveInput(
+                        streamTitle = cleanTitle,
+                        creatorId = creatorId
+                    )
+                } else null
+                val publishedVideoUrl = cloudflareLiveInput?.hlsPlaybackUrl
+                    ?.takeIf { it.isNotBlank() }
+                    ?: videoUrl
+                if (cloudflareLiveInput != null) {
+                    transientState.update { st ->
+                        st.copy(
+                            videos = st.videos.map { v ->
+                                if (v.id == docId) v.copy(videoUrl = publishedVideoUrl) else v
+                            }
+                        )
+                    }
+                }
                 val record = FirestoreVideoRecord(
                     userId = currentUserId,
                     creatorId = creatorId,
@@ -5935,7 +6090,7 @@ class VizmoViewModel(
                     title = cleanTitle,
                     titleLowercase = titleLower,
                     description = cleanDesc,
-                    videoUrl = videoUrl,
+                    videoUrl = publishedVideoUrl,
                     fallbackStreamUrl = fallbackUrl,
                     youtubeVideoId = null,
                     thumbnailUrl = resolvedThumbnailUrl,
@@ -5944,9 +6099,9 @@ class VizmoViewModel(
                     visibility = "PUBLIC",
                     status = "public",
                     isPublic = true,
-                    viewCount = 1L,
-                    watchSeconds = 60L,
-                    baseLikesCount = 1L,
+                    viewCount = 0L,
+                    watchSeconds = 0L,
+                    baseLikesCount = 0L,
                     durationLabel = resolvedDuration,
                     liveStream = isLive,
                     subtitleBadge = if (isLive) "LIVE" else "ORIGINAL",
@@ -7422,10 +7577,10 @@ class VizmoViewModel(
             fallbackStreamUrl = directUriString,
             coverUri = resolvedThumbnailUrl,
             coverGradient = listOf(0xFF1F1006, 0xFFFF6600),
-            viewCount = 1L,
+            viewCount = 0L,
             timeAgoLabel = "Just now",
             formatType = VideoFormatType.SHORTS,
-            baseLikesCount = 1,
+            baseLikesCount = 0,
             commentsCount = 0,
             sharesCount = 0,
             location = cleanLocation,
@@ -7546,9 +7701,9 @@ class VizmoViewModel(
                     visibility = "PUBLIC",
                     status = "public",
                     isPublic = true,
-                    viewCount = 1L,
-                    watchSeconds = 15L,
-                    baseLikesCount = 1L,
+                    viewCount = 0L,
+                    watchSeconds = 0L,
+                    baseLikesCount = 0L,
                     durationLabel = resolvedDuration,
                     liveStream = false,
                     subtitleBadge = "ORIGINAL",
@@ -7656,9 +7811,10 @@ class VizmoViewModel(
         val byId = LinkedHashMap<String, Channel>()
         baseChannels.forEach { byId[it.id] = it }
         (remoteCreators + listOfNotNull(currentCreator)).forEach { creator ->
-            if (creator.userId.isNotBlank()) {
-                val existing = byId[creator.userId]
-                byId[creator.userId] = creator.toChannel(existing?.posts ?: emptyList())
+            val resolvedId = creator.userId.ifBlank { creator.id }
+            if (resolvedId.isNotBlank()) {
+                val existing = byId[resolvedId]
+                byId[resolvedId] = creator.toChannel(existing?.posts ?: emptyList())
             }
         }
         return byId.values.map { ch ->
@@ -7870,7 +8026,10 @@ class VizmoViewModel(
         viewModelScope.launch {
             preferencesRepository.saveAppSettings(updated)
             if (currentUserId.isNotBlank() && currentUserId != "guest_creator") {
-                firestoreRepository.saveUserAppSettings(currentUserId, updated)
+                val res = firestoreRepository.saveUserAppSettings(currentUserId, updated)
+                if (res.isFailure) {
+                    showMessage("Saved on device — cloud sync will retry automatically")
+                }
             }
         }
     }

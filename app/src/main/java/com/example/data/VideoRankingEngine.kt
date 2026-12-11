@@ -602,8 +602,10 @@ object VideoRankingEngine {
         }
         val fullPhrase = normalizedTokens.joinToString(" ")
         return matchedVideos.sortedByDescending { video ->
-            val lowerTags = video.tags.map { VizmoSearchHelper.normalizeUnicode(it) }
-            val lowerKeywords = (lowerTags + video.keywords.map { VizmoSearchHelper.normalizeUnicode(it) }).distinct()
+            val lowerTags = video.tags.map { VizmoSearchHelper.normalizeUnicode(it) }.filter { it.isNotBlank() }
+            val lowerKeywords = (lowerTags + video.keywords.map { VizmoSearchHelper.normalizeUnicode(it) })
+                .filter { it.isNotBlank() }
+                .distinct()
             val lowerTitle = video.titleLowercase.takeIf { it.isNotBlank() }
                 ?.let { VizmoSearchHelper.normalizeUnicode(it) }
                 ?: VizmoSearchHelper.normalizeUnicode(video.title)
@@ -612,22 +614,29 @@ object VideoRankingEngine {
             val lowerLocation = VizmoSearchHelper.normalizeUnicode(video.location.orEmpty())
 
             var keywordScore = 0.0
-            if (normalizedTokens.size > 1) {
-                if (lowerTags.any { it == fullPhrase }) keywordScore += 32.0
-                if (lowerTitle.contains(fullPhrase)) keywordScore += 26.0
-                if (lowerKeywords.any { it == fullPhrase || it.contains(fullPhrase) }) keywordScore += 22.0
-                if (lowerDescription.contains(fullPhrase)) keywordScore += 10.0
-            }
+            // Exact full-phrase match in creator's explicit SEO Tags/Keywords always dominates #1 ranking
+            if (lowerTags.any { it == fullPhrase }) keywordScore += 160.0
+            else if (lowerTags.any { it.contains(fullPhrase) }) keywordScore += 105.0
+
+            if (lowerKeywords.any { it == fullPhrase }) keywordScore += 120.0
+            else if (lowerKeywords.any { it.contains(fullPhrase) }) keywordScore += 75.0
+
+            if (lowerTitle == fullPhrase) keywordScore += 110.0
+            else if (lowerTitle.startsWith(fullPhrase)) keywordScore += 95.0
+            else if (lowerTitle.contains(fullPhrase)) keywordScore += 80.0
+
+            if (lowerDescription.contains(fullPhrase)) keywordScore += 22.0
+
             keywordScore += normalizedTokens.sumOf { token ->
                 var score = 0.0
-                if (lowerTags.any { it == token }) score += 26.0
-                else if (lowerTags.any { it.contains(token) }) score += 16.0
-                if (lowerKeywords.any { it == token }) score += 18.0
-                else if (lowerKeywords.any { it.contains(token) }) score += 10.0
-                if (lowerTitle.contains(token)) score += 16.0
-                if (lowerDescription.contains(token)) score += 7.0
-                if (lowerCreator.contains(token)) score += 6.0
-                if (lowerLocation.contains(token)) score += 5.0
+                if (lowerTags.any { it == token }) score += 45.0
+                else if (lowerTags.any { it.contains(token) }) score += 28.0
+                if (lowerKeywords.any { it == token }) score += 32.0
+                else if (lowerKeywords.any { it.contains(token) }) score += 18.0
+                if (lowerTitle.contains(token)) score += 26.0
+                if (lowerDescription.contains(token)) score += 8.0
+                if (lowerCreator.contains(token)) score += 12.0
+                if (lowerLocation.contains(token)) score += 6.0
                 score
             }
             val tierBonus = when (video.distributionTier) {
@@ -641,8 +650,193 @@ object VideoRankingEngine {
                 categories = resolveVideoInterestCategories(video),
                 userCategoryInterests = userCategoryInterests
             ) * 6.0
-            keywordScore + (video.rankingScore * 0.35) + tierBonus + paidBoostBonus + interestTieBreaker
+            keywordScore + (video.rankingScore * 0.25) + tierBonus + paidBoostBonus + interestTieBreaker
         }
+    }
+
+    /**
+     * Ranks searched Shorts so exact creator keyword/tag and title matches rank #1 at the top.
+     */
+    fun rankSearchShorts(
+        matchedShorts: List<ShortItem>,
+        tokens: List<String>,
+        userCategoryInterests: Map<String, Int> = emptyMap(),
+        nowMillis: Long = System.currentTimeMillis()
+    ): List<ShortItem> {
+        val normalizedTokens = tokens.map { VizmoSearchHelper.normalizeUnicode(it) }.filter { it.isNotBlank() }
+        if (normalizedTokens.isEmpty()) {
+            return rankShortsFeed(matchedShorts, userCategoryInterests, nowMillis)
+        }
+        val fullPhrase = normalizedTokens.joinToString(" ")
+        return matchedShorts.sortedByDescending { shortItem ->
+            val lowerTags = shortItem.tags.map { VizmoSearchHelper.normalizeUnicode(it) }.filter { it.isNotBlank() }
+            val lowerKeywords = (lowerTags + shortItem.keywords.map { VizmoSearchHelper.normalizeUnicode(it) })
+                .filter { it.isNotBlank() }
+                .distinct()
+            val lowerTitle = shortItem.titleLowercase.takeIf { it.isNotBlank() }
+                ?.let { VizmoSearchHelper.normalizeUnicode(it) }
+                ?: VizmoSearchHelper.normalizeUnicode(shortItem.title)
+            val lowerCaption = VizmoSearchHelper.normalizeUnicode(shortItem.caption)
+            val lowerCreator = VizmoSearchHelper.normalizeUnicode("${shortItem.creator.name} ${shortItem.creator.handle}")
+
+            var keywordScore = 0.0
+            if (lowerTags.any { it == fullPhrase }) keywordScore += 160.0
+            else if (lowerTags.any { it.contains(fullPhrase) }) keywordScore += 105.0
+
+            if (lowerKeywords.any { it == fullPhrase }) keywordScore += 120.0
+            else if (lowerKeywords.any { it.contains(fullPhrase) }) keywordScore += 75.0
+
+            if (lowerTitle.contains(fullPhrase)) keywordScore += 85.0
+            if (lowerCaption.contains(fullPhrase)) keywordScore += 22.0
+
+            keywordScore += normalizedTokens.sumOf { token ->
+                var score = 0.0
+                if (lowerTags.any { it == token }) score += 45.0
+                else if (lowerTags.any { it.contains(token) }) score += 28.0
+                if (lowerKeywords.any { it == token }) score += 32.0
+                else if (lowerKeywords.any { it.contains(token) }) score += 18.0
+                if (lowerTitle.contains(token)) score += 26.0
+                if (lowerCaption.contains(token)) score += 8.0
+                if (lowerCreator.contains(token)) score += 12.0
+                score
+            }
+            val boostBonus = if (shortItem.isActivelyBoosted(nowMillis)) 18.0 else 0.0
+            keywordScore + (shortItem.rankingScore * 0.25) + boostBonus
+        }
+    }
+
+    /**
+     * Suggests related public videos for a search query based on partial keyword/token overlap
+     * (e.g., searching "চিকেন বিরিয়ানি" also suggests "চিকেন রোস্ট"), shared creator tags,
+     * matched categories, and matched creators, excluding videos already in direct results.
+     */
+    fun findRelatedSearchVideos(
+        allVideos: List<VideoItem>,
+        directMatches: List<VideoItem>,
+        queryTokens: List<String>,
+        matchedChannelIds: Set<String> = emptySet(),
+        maxResults: Int = 8
+    ): List<VideoItem> {
+        val directIds = directMatches.map { it.id }.toSet()
+        val normalizedTokens = queryTokens.map { VizmoSearchHelper.normalizeUnicode(it) }
+            .filter { it.length >= 2 }
+            .distinct()
+        val matchedCategories = directMatches.map { it.category }.toSet()
+        val matchedCreators = (directMatches.map { it.channel.id } + matchedChannelIds).toSet()
+        val directTags = directMatches
+            .flatMap { it.tags + it.keywords }
+            .map { VizmoSearchHelper.normalizeUnicode(it) }
+            .filter { it.length >= 2 && it != "vizmo" && it != "shorts" }
+            .toSet()
+
+        val scored = allVideos
+            .asSequence()
+            .filter { it.isPubliclyDiscoverable && it.id !in directIds }
+            .mapNotNull { candidate ->
+                val candTags = (candidate.tags + candidate.keywords)
+                    .map { VizmoSearchHelper.normalizeUnicode(it) }
+                    .filter { it.isNotBlank() }
+                val candText = VizmoSearchHelper.normalizeUnicode(
+                    "${candidate.title} ${candidate.description} ${candTags.joinToString(" ")} ${candidate.channel.name} ${candidate.category.label} ${candidate.uploadCategoryLabel.orEmpty()}"
+                )
+
+                var relevance = 0.0
+                // Partial query word matches (e.g. "চিকেন" matches "চিকেন রোস্ট"!)
+                normalizedTokens.forEach { token ->
+                    if (candTags.any { it == token || it.contains(token) }) relevance += 38.0
+                    else if (candText.contains(token)) relevance += 24.0
+                }
+                // Shared tags/keywords with direct search results
+                val sharedTagCount = candTags.count { it in directTags }
+                relevance += sharedTagCount * 18.0
+                // Same creator as direct hits or matched handle/name
+                if (candidate.channel.id in matchedCreators) relevance += 30.0
+                // Same category as direct hits
+                if (candidate.category in matchedCategories) relevance += 12.0
+
+                if (relevance > 0.0) {
+                    candidate to (relevance + candidate.rankingScore * 0.15)
+                } else {
+                    null
+                }
+            }
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .take(maxResults)
+            .toList()
+
+        if (scored.isNotEmpty()) return scored
+
+        // Friendly fallback: if query had zero direct & zero partial hits, show top trending public videos as related suggestions
+        return if (directMatches.isEmpty()) {
+            allVideos
+                .filter { it.isPubliclyDiscoverable && it.id !in directIds }
+                .sortedByDescending { it.rankingScore }
+                .take(4)
+        } else {
+            emptyList()
+        }
+    }
+
+    /**
+     * Suggests related public Shorts for a search query based on partial keyword/token overlap,
+     * shared creator tags, and matched creators, excluding Shorts already in direct results.
+     */
+    fun findRelatedSearchShorts(
+        allShorts: List<ShortItem>,
+        directMatchShorts: List<ShortItem>,
+        directMatchVideos: List<VideoItem>,
+        queryTokens: List<String>,
+        matchedChannelIds: Set<String> = emptySet(),
+        maxResults: Int = 8
+    ): List<ShortItem> {
+        val directIds = directMatchShorts.map { it.id }.toSet()
+        val normalizedTokens = queryTokens.map { VizmoSearchHelper.normalizeUnicode(it) }
+            .filter { it.length >= 2 }
+            .distinct()
+        val matchedCreators = (
+            directMatchShorts.map { it.creator.id } +
+                directMatchVideos.map { it.channel.id } +
+                matchedChannelIds
+            ).toSet()
+        val directTags = (
+            directMatchShorts.flatMap { it.tags + it.keywords } +
+                directMatchVideos.flatMap { it.tags + it.keywords }
+            )
+            .map { VizmoSearchHelper.normalizeUnicode(it) }
+            .filter { it.length >= 2 && it != "vizmo" && it != "shorts" }
+            .toSet()
+
+        return allShorts
+            .asSequence()
+            .filter { it.isPubliclyDiscoverable && it.id !in directIds }
+            .mapNotNull { candidate ->
+                val candTags = (candidate.tags + candidate.keywords)
+                    .map { VizmoSearchHelper.normalizeUnicode(it) }
+                    .filter { it.isNotBlank() }
+                val candText = VizmoSearchHelper.normalizeUnicode(
+                    "${candidate.title} ${candidate.caption} ${candTags.joinToString(" ")} ${candidate.creator.name} ${candidate.uploadCategoryLabel.orEmpty()}"
+                )
+
+                var relevance = 0.0
+                normalizedTokens.forEach { token ->
+                    if (candTags.any { it == token || it.contains(token) }) relevance += 38.0
+                    else if (candText.contains(token)) relevance += 24.0
+                }
+                val sharedTagCount = candTags.count { it in directTags }
+                relevance += sharedTagCount * 18.0
+                if (candidate.creator.id in matchedCreators) relevance += 30.0
+
+                if (relevance > 0.0) {
+                    candidate to (relevance + candidate.rankingScore * 0.15)
+                } else {
+                    null
+                }
+            }
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .take(maxResults)
+            .toList()
     }
 
     /**

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -265,7 +266,7 @@ fun CreateContentBottomSheet(
     }
 
     val commitTagInput: () -> Unit = {
-        val parsed = tagInput.split(',', '\n', '\r')
+        val parsed = tagInput.split(',', ';', '\n', '\r', '।', '،')
             .map { it.trim().removePrefix("#").trim() }
             .filter { it.isNotBlank() }
         if (parsed.any { containsDisallowedUrl(it) }) {
@@ -299,6 +300,8 @@ fun CreateContentBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp)
@@ -743,7 +746,16 @@ fun CreateContentBottomSheet(
                         fieldColors = fieldColors,
                         inputTestTag = "upload_tags_input",
                         addButtonTestTag = "add_tag_button",
-                        counterTestTag = "upload_tags_char_counter"
+                        counterTestTag = "upload_tags_char_counter",
+                        suggestedTitle = title,
+                        suggestedCategory = selectedCategory?.displayLabel,
+                        onQuickAddSuggestion = { suggestion ->
+                            addedTags = com.example.data.VizmoSearchHelper.mergeTagsWithPendingInput(
+                                addedTags = addedTags,
+                                pendingInput = suggestion,
+                                isDisallowed = ::containsDisallowedUrl
+                            )
+                        }
                     )
 
                     Spacer(modifier = Modifier.height(12.dp))
@@ -850,7 +862,7 @@ fun CreateContentBottomSheet(
 
                     Button(
                         onClick = {
-                            val rawPending = tagInput.split(',', '\n', '\r')
+                            val rawPending = tagInput.split(',', ';', '\n', '\r', '।', '،')
                                 .map { it.trim().removePrefix("#").trim() }
                                 .filter { it.isNotBlank() }
                             val finalTags = com.example.data.VizmoSearchHelper.mergeTagsWithPendingInput(
@@ -2402,7 +2414,8 @@ fun SubscriptionsManageBottomSheet(
                                     onOpenChannel(channel.id)
                                     onDismiss()
                                 }
-                                .padding(horizontal = 18.dp, vertical = 12.dp),
+                                .padding(horizontal = 18.dp, vertical = 12.dp)
+                                .testTag("sub_manage_row_${channel.id}"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -2431,19 +2444,38 @@ fun SubscriptionsManageBottomSheet(
                                     )
                                 }
                             }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            OutlinedButton(
-                                onClick = { onToggleSubscribe(channel.id) },
-                                border = androidx.compose.foundation.BorderStroke(1.dp, VizmoDivider),
-                                shape = RoundedCornerShape(18.dp),
-                                modifier = Modifier.minimumInteractiveComponentSize()
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text(
-                                    text = "Subscribed",
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        color = VizmoTextPrimary,
-                                        fontWeight = FontWeight.SemiBold
+                                Button(
+                                    onClick = {
+                                        onOpenChannel(channel.id)
+                                        onDismiss()
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = VizmoOrange,
+                                        contentColor = Color.White
+                                    ),
+                                    shape = RoundedCornerShape(18.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("sub_manage_open_${channel.id}")
+                                ) {
+                                    Text(
+                                        text = "Channel",
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     )
+                                }
+                                SubscribeControlButton(
+                                    isSubscribed = true,
+                                    channelName = channel.name,
+                                    onToggleSubscribe = { onToggleSubscribe(channel.id) },
+                                    testTagPrefix = "sub_manage_${channel.id}"
                                 )
                             }
                         }

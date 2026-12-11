@@ -192,22 +192,6 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                     missingStandardFields["avatar"] = existingUser.getString("avatarPhotoUri")
                         ?: user.photoUrl?.toString()?.take(1000).orEmpty()
                 }
-                if (existingUser.get("subscribersCount") == null) {
-                    missingStandardFields["subscribersCount"] = (existingUser.getLong("subscriberCount") ?: 0L).coerceAtLeast(0L)
-                }
-                if (existingUser.getString("monetizationStatus").isNullOrBlank()) {
-                    val setupStatus = existingUser.getString("monetizationSetupStatus") ?: "NOT_SUBMITTED"
-                    val isSuspended = existingUser.getBoolean("accountSuspended") == true
-                    val isMonetized = existingUser.getBoolean("shortsMonetized") == true ||
-                        existingUser.getBoolean("longFormatMonetized") == true
-                    missingStandardFields["monetizationStatus"] = when {
-                        isSuspended -> "suspended"
-                        isMonetized || setupStatus.equals("APPROVED", true) -> "approved"
-                        setupStatus.equals("PENDING", true) -> "pending"
-                        setupStatus.equals("REJECTED", true) -> "rejected"
-                        else -> "not_monetized"
-                    }
-                }
                 if (missingStandardFields.isNotEmpty()) {
                     missingStandardFields["updatedAt"] = FieldValue.serverTimestamp()
                     runCatching { userRef.update(missingStandardFields).await() }
@@ -450,9 +434,25 @@ class VizmoFirestoreRepository(private val appContext: Context) {
         formInput: MonetizationSetupFormInput
     ): Result<Unit> {
         val cleanUid = sanitizeId(uid)
+        val kycRateCheck = VizmoSecurityGuard.checkKycSubmissionRateLimit(cleanUid)
+        if (kycRateCheck is VizmoSecurityGuard.ValidationResult.Rejected) {
+            return Result.failure(IllegalStateException(kycRateCheck.reason))
+        }
         val validation = MonetizationFormValidator.validate(formInput)
         if (!validation.isValid) {
             return Result.failure(IllegalArgumentException("Please fix all highlighted Bank, PAN, and Address fields before submitting."))
+        }
+        val guardValidation = VizmoSecurityGuard.validatePayoutDetails(
+            accountHolderName = formInput.accountHolderName,
+            bankName = formInput.bankName,
+            accountNumber = formInput.accountNumber,
+            ifscCode = formInput.ifscCode,
+            panNumber = formInput.panNumber,
+            pinCode = formInput.pinCode,
+            contactPhone = formInput.contactPhone
+        )
+        if (guardValidation is VizmoSecurityGuard.ValidationResult.Rejected) {
+            return Result.failure(IllegalArgumentException(guardValidation.reason))
         }
         val effectiveTotalViews = maxOf(totalViews, shortsViews)
         if (!MonetizationEngine.isMonetizationSetupUnlocked(subscriberCount, effectiveTotalViews)) {
@@ -687,6 +687,10 @@ class VizmoFirestoreRepository(private val appContext: Context) {
         payoutSettings: FirestorePayoutSettings?
     ): Result<String> {
         val cleanUid = sanitizeId(uid)
+        val withdrawalRateCheck = VizmoSecurityGuard.checkWithdrawalRateLimit(cleanUid)
+        if (withdrawalRateCheck is VizmoSecurityGuard.ValidationResult.Rejected) {
+            return Result.failure(IllegalStateException(withdrawalRateCheck.reason))
+        }
         if (!MonetizationEngine.isPayoutThresholdReached(amountUsd)) {
             return Result.failure(IllegalStateException("Minimum payout threshold is $50.00 USD."))
         }
@@ -694,8 +698,33 @@ class VizmoFirestoreRepository(private val appContext: Context) {
         val requestId = sanitizeId("preq_$suffix")
         val path = "${VizmoFirestoreCollections.PAYOUT_REQUESTS}/$requestId"
         return try {
+            // Anti-tampering: verify requested withdrawal against authoritative Firestore balance & KYC status.
+            val earningsSnap = runCatching {
+                db.collection(VizmoFirestoreCollections.CREATOR_EARNINGS).document(cleanUid).get().await()
+            }.getOrNull()
+            val userSnap = runCatching {
+                db.collection(VizmoFirestoreCollections.USERS).document(cleanUid).get().await()
+            }.getOrNull()
+            val serverBalanceUsd = earningsSnap?.getDouble("balanceUsd")
+                ?: userSnap?.getDouble("creatorBalanceUsd")
+                ?: 0.0
+            val serverPayoutStatus = earningsSnap?.getString("payoutStatus")
+                ?: userSnap?.getString("payoutStatus")
+                ?: "unverified"
+            val withdrawalValidation = VizmoSecurityGuard.validateWithdrawalRequest(
+                requestedAmountUsd = amountUsd,
+                requestedAmountInr = null,
+                payoutStream = "ad_revenue",
+                verifiedServerBalanceUsd = serverBalanceUsd,
+                verifiedServerBalanceInr = null,
+                verifiedPayoutStatus = serverPayoutStatus
+            )
+            if (withdrawalValidation is VizmoSecurityGuard.ValidationResult.Rejected) {
+                return Result.failure(SecurityException(withdrawalValidation.reason))
+            }
             val safeAmount = MonetizationEngine.roundMicroUsd(amountUsd)
                 .coerceAtLeast(MonetizationEngine.PAYOUT_THRESHOLD_USD)
+                .coerceAtMost(serverBalanceUsd)
             val requestModel = FirestorePayoutRequest(
                 requestId = requestId,
                 uid = cleanUid,
@@ -1806,19 +1835,34 @@ class VizmoFirestoreRepository(private val appContext: Context) {
         return try {
             val ref = db.collection("users").document(uid)
                 .collection("library").document("state")
-            val payload = mutableMapOf<String, Any>(
-                "subscribedChannelIds" to subscribedChannelIds.take(250),
-                "likedVideoIds" to likedVideoIds.take(250),
-                "dislikedVideoIds" to dislikedVideoIds.take(250),
-                "watchLaterIds" to watchLaterIds.take(250),
-                "likedShortIds" to likedShortIds.take(250),
-                "historyVideoIds" to historyVideoIds.take(250),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            if (categoryInterests != null) {
-                payload["categoryInterests"] = sanitizeCategoryInterestsForFirestore(categoryInterests)
+            val snap = ref.get().await()
+            if (snap.exists()) {
+                val payload = mutableMapOf<String, Any>(
+                    "subscribedChannelIds" to subscribedChannelIds.take(250),
+                    "likedVideoIds" to likedVideoIds.take(250),
+                    "dislikedVideoIds" to dislikedVideoIds.take(250),
+                    "watchLaterIds" to watchLaterIds.take(250),
+                    "likedShortIds" to likedShortIds.take(250),
+                    "historyVideoIds" to historyVideoIds.take(250),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (categoryInterests != null) {
+                    payload["categoryInterests"] = sanitizeCategoryInterestsForFirestore(categoryInterests)
+                }
+                ref.update(payload).await()
+            } else {
+                val initial = FirestoreUserLibrary(
+                    userId = uid,
+                    subscribedChannelIds = subscribedChannelIds.take(250),
+                    likedVideoIds = likedVideoIds.take(250),
+                    dislikedVideoIds = dislikedVideoIds.take(250),
+                    watchLaterIds = watchLaterIds.take(250),
+                    likedShortIds = likedShortIds.take(250),
+                    historyVideoIds = historyVideoIds.take(250),
+                    categoryInterests = categoryInterests?.let(::sanitizeCategoryInterestsForFirestore) ?: emptyMap()
+                )
+                ref.set(initial.toCreateMap()).await()
             }
-            ref.update(payload).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1837,12 +1881,22 @@ class VizmoFirestoreRepository(private val appContext: Context) {
         return try {
             val ref = db.collection("users").document(uid)
                 .collection("library").document("state")
-            ref.update(
-                mapOf(
-                    "categoryInterests" to sanitizeCategoryInterestsForFirestore(categoryInterests),
-                    "updatedAt" to FieldValue.serverTimestamp()
+            val sanitized = sanitizeCategoryInterestsForFirestore(categoryInterests)
+            val snap = ref.get().await()
+            if (snap.exists()) {
+                ref.update(
+                    mapOf(
+                        "categoryInterests" to sanitized,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                val initial = FirestoreUserLibrary(
+                    userId = uid,
+                    categoryInterests = sanitized
                 )
-            ).await()
+                ref.set(initial.toCreateMap()).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2378,6 +2432,29 @@ class VizmoFirestoreRepository(private val appContext: Context) {
 
         if (finalAllocation.beneficiary != RevenueBeneficiary.AD_FREE_BELOW_THRESHOLD) {
             val resolvedCreatorId = cleanCreatorId.ifBlank { viewerUid }
+            val adValidation = VizmoSecurityGuard.validateAdImpressionEvent(
+                viewerUserId = viewerUid,
+                creatorId = resolvedCreatorId,
+                videoId = cleanVideoId,
+                formatType = formatType.name,
+                beneficiary = finalAllocation.beneficiary.name,
+                grossRevenueUsd = finalAllocation.grossRevenueUsd,
+                creatorRevenueUsd = finalAllocation.creatorRevenueUsd,
+                platformRevenueUsd = finalAllocation.platformRevenueUsd,
+                impressionsCount = 1
+            )
+            if (adValidation is VizmoSecurityGuard.ValidationResult.Rejected) {
+                Log.w("VizmoFirestore", "Blocked ad impression ledger write: ${adValidation.reason}")
+                return Result.success(finalAllocation)
+            }
+            val adRateCheck = VizmoSecurityGuard.checkAdImpressionRateLimit(
+                userId = viewerUid,
+                videoId = cleanVideoId
+            )
+            if (adRateCheck is VizmoSecurityGuard.ValidationResult.Rejected) {
+                Log.w("VizmoFirestore", "Rate-limited ad impression write: ${adRateCheck.reason}")
+                return Result.success(finalAllocation)
+            }
             val entryId = sanitizeId("rev_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}")
             val ledgerPath = "${VizmoFirestoreCollections.REVENUE_LEDGER}/$entryId"
             try {
@@ -3447,18 +3524,19 @@ class VizmoFirestoreRepository(private val appContext: Context) {
                     else -> record.category == category.name
                 }
             }.filter { record ->
+                val combinedKeywords = (record.tags.orEmpty() + record.keywords.orEmpty()).distinct()
                 VizmoSearchHelper.matchesQuery(
                     rawQuery = rawQuery,
                     title = record.title,
                     description = record.description,
-                    keywords = record.keywords.orEmpty(),
+                    keywords = combinedKeywords,
                     searchableText = record.searchableText,
                     creatorName = record.creatorName,
                     creatorHandle = record.creatorHandle,
                     categoryLabel = record.category,
                     uploadCategoryLabel = record.uploadCategory,
                     location = record.location,
-                    extraText = record.youtubeVideoId
+                    extraText = record.titleLowercase ?: record.youtubeVideoId
                 )
             }
 
